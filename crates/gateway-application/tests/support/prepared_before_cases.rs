@@ -7,15 +7,24 @@ use crate::{
 use gateway_application::{
     PlanningCapabilitySnapshot,
     closed_loop::{ClosedLoop, LoopRules, VerifiedOutcomeReceipt},
+    connector_proposals::{ProposalBatch, ProposalBatchBinding, ProposalError},
+    connectors::{ConnectorEffect, ConnectorFailure, ConnectorFailureCode},
     context_application::CompiledStep,
+    output_verification::VerifiedOutput,
     sessions::{scoped_snapshots::*, *},
 };
-use gateway_domain::*;
+use gateway_domain::{
+    invocation_resilience::InvocationRunLimits, output_verification::OutputProposalData, *,
+};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[allow(dead_code)]
+#[path = "../../../../tests/fixtures/prompt-rendering-v1/support.rs"]
+mod prompt_fixture;
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -25,6 +34,7 @@ enum Mode {
     WrongOwner,
     WrongFence,
     After,
+    UnexpectedAfter,
     ForeignRuntime,
     LateLease,
     LateAge,
@@ -37,6 +47,71 @@ enum Mode {
     ReadOutage,
     BasisBefore,
     BasisAfter,
+    EffectClaim,
+}
+#[derive(Clone, Copy)]
+enum EffectResult {
+    NotDispatched,
+    Unknown,
+    InvalidBinding,
+    Unavailable,
+    UnconfiguredAdapter,
+}
+
+#[derive(Clone, Copy)]
+enum ModelAttempt {
+    Current,
+    ExpiringLease,
+    StaleAdmission,
+    LateResult,
+}
+
+fn model_admission() -> SessionProposalAdmission {
+    SessionProposalAdmission {
+        profile_digest: context_content_digest(b"qualified-fixture-model"),
+        limits: InvocationRunLimits {
+            schema_version: SchemaVersion::V1,
+            max_attempts: 1,
+            timeout_ms: 5_000,
+            invocation_input_tokens: 512,
+            invocation_output_tokens: 512,
+            run_input_tokens: 512,
+            run_output_tokens: 512,
+            cost_microunits: 0,
+            output_bytes: 8192,
+            reconciliation_tolerance: 0,
+        },
+    }
+}
+
+#[derive(Default)]
+struct ProposalOnlyAdapter {
+    verified: Cell<bool>,
+}
+
+impl SessionProposalRuntimePort for ProposalOnlyAdapter {
+    fn admission(&self, _: &SessionCheckpoint) -> Result<SessionProposalAdmission, SessionError> {
+        Err(SessionError::UnsupportedCapability)
+    }
+
+    fn generate(
+        &self,
+        _: &FencedSession,
+        _: &CompleteScopedSnapshot,
+        _: std::time::Instant,
+    ) -> Result<VerifiedOutput, SessionError> {
+        Err(SessionError::UnsupportedCapability)
+    }
+
+    fn verify_retained(
+        &self,
+        _: &FencedSession,
+        _: &CompleteScopedSnapshot,
+        _: &OutputProposalData,
+    ) -> Result<(), SessionError> {
+        self.verified.set(true);
+        Ok(())
+    }
 }
 struct Host<'a> {
     owner: OwnerBinding,
@@ -48,19 +123,177 @@ struct Host<'a> {
     captured: Cell<bool>,
     validation_clock_read: Cell<bool>,
     capture_clock_reads: Cell<usize>,
+    grant: RefCell<Option<VerifiedConsent>>,
+    release_calls: Cell<usize>,
+    effect_result: Cell<EffectResult>,
+    model_attempt: Cell<Option<ModelAttempt>>,
+    model_invoked: Cell<bool>,
 }
 impl InteractionAuthorityPort for Host<'_> {
     fn load_consent(
         &self,
         _: &OwnerBinding,
-        _: &ConsentRecordRef,
+        reference: &ConsentRecordRef,
     ) -> Result<ConsentStatus, SessionError> {
-        Err(SessionError::UnsupportedCapability)
+        self.grant
+            .borrow()
+            .as_ref()
+            .filter(|g| g.record() == reference)
+            .map(|g| ConsentStatus::Granted(Box::new(g.clone())))
+            .ok_or(SessionError::UnsupportedCapability)
     }
-    fn live_status(&self, _: &VerifiedConsent) -> Result<ConsentStatus, SessionError> {
-        Err(SessionError::UnsupportedCapability)
+    fn live_status(&self, grant: &VerifiedConsent) -> Result<ConsentStatus, SessionError> {
+        self.load_consent(&self.owner, grant.record())
     }
 }
+impl SessionProposalRuntimePort for Host<'_> {
+    fn admission(&self, _: &SessionCheckpoint) -> Result<SessionProposalAdmission, SessionError> {
+        let attempt = self
+            .model_attempt
+            .get()
+            .ok_or(SessionError::UnsupportedCapability)?;
+        let mut admission = model_admission();
+        if matches!(attempt, ModelAttempt::ExpiringLease) {
+            admission.limits.timeout_ms = 10;
+        }
+        if matches!(attempt, ModelAttempt::StaleAdmission) && self.model_invoked.get() {
+            admission.profile_digest = context_content_digest(b"replaced-fixture-model");
+        }
+        Ok(admission)
+    }
+    fn generate(
+        &self,
+        claim: &FencedSession,
+        _: &CompleteScopedSnapshot,
+        _: std::time::Instant,
+    ) -> Result<VerifiedOutput, SessionError> {
+        let attempt = self
+            .model_attempt
+            .get()
+            .expect("a model attempt was requested");
+        self.model_invoked.set(true);
+        if matches!(attempt, ModelAttempt::LateResult) {
+            self.now.set(self.now.get() + 6_000);
+        }
+        Ok(verified_model_fixture(
+            claim
+                .checkpoint
+                .model_proposal
+                .as_ref()
+                .unwrap()
+                .invocation
+                .clone(),
+        ))
+    }
+    fn verify_retained(
+        &self,
+        _: &FencedSession,
+        _: &CompleteScopedSnapshot,
+        _: &OutputProposalData,
+    ) -> Result<(), SessionError> {
+        Ok(())
+    }
+    fn prepare_effect(
+        &self,
+        _: &FencedSession,
+        _: &CompleteScopedSnapshot,
+        output: &OutputProposalData,
+    ) -> Result<PreparedConnectorEffect, SessionError> {
+        let batch: ProposalBatchBinding = serde_json::from_value(json!({
+            "invocation": output.invocation,
+            "ordered_requests": [context_content_digest(b"fixture-exact-mutation")],
+        }))
+        .unwrap();
+        Ok(PreparedConnectorEffect {
+            batch,
+            authority: content_reference("fixture-native-policy", b"pinned")?,
+            resources: SessionResourceAmounts {
+                connector_calls: 1,
+                ..Default::default()
+            },
+        })
+    }
+    fn release_effect(
+        &self,
+        claim: &FencedSession,
+        before: &CompleteScopedSnapshot,
+        output: &OutputProposalData,
+        resources: &mut SessionPhaseResources,
+    ) -> Result<ProposalBatch, SessionError> {
+        assert_eq!(resources.phase(), SessionResourcePhase::ConnectorEffect);
+        assert_eq!(resources.fence(), claim.fence);
+        assert_eq!(resources.remaining().connector_calls, 1);
+        assert_eq!(claim.checkpoint.snapshot.state, SessionState::Dispatching);
+        assert_eq!(claim.checkpoint.budget.actions, 3);
+        assert_eq!(
+            claim
+                .checkpoint
+                .effect_claim
+                .as_ref()
+                .unwrap()
+                .claim_revision,
+            Some(claim.checkpoint.snapshot.revision)
+        );
+        self.release_calls.set(self.release_calls.get() + 1);
+        let (invocation, code, effect) = match self.effect_result.get() {
+            EffectResult::Unavailable => return Err(SessionError::Unavailable),
+            EffectResult::UnconfiguredAdapter => {
+                use gateway_application::connector_proposals::DispatchedProposal;
+                let adapter = ProposalOnlyAdapter::default();
+                assert_eq!(
+                    adapter.prepare_effect(claim, before, output),
+                    Err(SessionError::UnsupportedCapability)
+                );
+                assert!(adapter.verified.get());
+                let acquisition = &before.acquisitions()[0];
+                let read = DispatchedProposal {
+                    ordinal: 0,
+                    request: acquisition.request.clone(),
+                    observation: acquisition.observation.clone(),
+                };
+                assert!(
+                    adapter
+                        .capture_effect_after(claim, &read, resources)?
+                        .is_none()
+                );
+                assert!(matches!(
+                    adapter.effect_goal_rules(&claim.checkpoint),
+                    Err(SessionError::UnsupportedCapability)
+                ));
+                return adapter.release_effect(claim, before, output, resources);
+            }
+            EffectResult::NotDispatched => (
+                output.invocation.invocation_digest.clone(),
+                ConnectorFailureCode::PermissionDenied,
+                ConnectorEffect::NotDispatched,
+            ),
+            EffectResult::Unknown => (
+                output.invocation.invocation_digest.clone(),
+                ConnectorFailureCode::MutationUncertain,
+                ConnectorEffect::Unknown,
+            ),
+            EffectResult::InvalidBinding => (
+                context_content_digest(b"wrong invocation"),
+                ConnectorFailureCode::PermissionDenied,
+                ConnectorEffect::NotDispatched,
+            ),
+        };
+        Ok(ProposalBatch {
+            invocation,
+            all_calls_returned: false,
+            results: vec![],
+            failure: Some((
+                0,
+                ProposalError::Connector(ConnectorFailure {
+                    code,
+                    effect,
+                    correlation: NonEmptyText::new("fixture-exact-mutation").unwrap(),
+                }),
+            )),
+        })
+    }
+}
+
 impl StructuredSessionHost for Host<'_> {
     fn now_ms(&self) -> Result<u64, SessionError> {
         if self.captured.get() {
@@ -104,7 +337,11 @@ impl StructuredSessionHost for Host<'_> {
             SessionBudget {
                 actions: 0,
                 retries: 0,
-                max_actions: 1,
+                max_actions: if matches!(self.mode, Mode::EffectClaim) {
+                    3
+                } else {
+                    1
+                },
                 max_retries: 0,
                 deadline_ms: self.now.get() + 120_000,
             },
@@ -112,6 +349,13 @@ impl StructuredSessionHost for Host<'_> {
     }
     fn goal_observation_runtime(&self) -> Option<&dyn ReadonlyGoalObservationRuntimePort> {
         Some(self)
+    }
+    fn proposal_runtime(&self) -> Option<&dyn SessionProposalRuntimePort> {
+        if matches!(self.mode, Mode::EffectClaim) {
+            Some(self)
+        } else {
+            None
+        }
     }
     fn prepare(&self, _: &SessionCheckpoint) -> Result<PreparedTask, SessionError> {
         panic!("artifact preparation is not this path")
@@ -156,7 +400,14 @@ impl ReadonlyGoalObservationRuntimePort for Host<'_> {
     ) -> Result<SessionResourceLimits, SessionError> {
         Ok(SessionResourceLimits {
             cost_unit: ReferenceId::new("LOCAL").unwrap(),
-            amounts: amounts(),
+            amounts: if matches!(self.mode, Mode::EffectClaim) {
+                SessionResourceAmounts {
+                    connector_calls: amounts().connector_calls + 1,
+                    ..amounts()
+                }
+            } else {
+                amounts()
+            },
         })
     }
     fn preparation_budget(
@@ -236,7 +487,7 @@ impl ReadonlyGoalObservationRuntimePort for Host<'_> {
                     FenceToken::new(allocation.fence().value() + 1).unwrap();
                 captured.snapshot = f.validate().unwrap();
             }
-            Mode::After => {
+            Mode::After | Mode::UnexpectedAfter => {
                 f.binding.phase = SnapshotPhase::After;
                 captured.snapshot = f.validate().unwrap();
             }
@@ -246,6 +497,11 @@ impl ReadonlyGoalObservationRuntimePort for Host<'_> {
             _ => {}
         }
         self.captured.set(true);
+        if matches!(self.mode, Mode::UnexpectedAfter) {
+            return Ok(Some(ReadonlyPreparation::AfterCaptured(Box::new(
+                captured.snapshot,
+            ))));
+        }
         Ok(Some(ReadonlyPreparation::BeforeCaptured(Box::new(
             captured,
         ))))
@@ -338,6 +594,11 @@ fn coordinator<'a>(
             captured: Cell::new(false),
             validation_clock_read: Cell::new(false),
             capture_clock_reads: Cell::new(0),
+            grant: RefCell::new(None),
+            release_calls: Cell::new(0),
+            effect_result: Cell::new(EffectResult::Unknown),
+            model_attempt: Cell::new(None),
+            model_invoked: Cell::new(false),
         },
     )
 }
@@ -460,6 +721,7 @@ fn coordinator_rejects_foreign_capture_fence_after_phase_and_runtime_scope_befor
         Mode::WrongOwner,
         Mode::WrongFence,
         Mode::After,
+        Mode::UnexpectedAfter,
         Mode::ForeignRuntime,
     ] {
         let c = coordinator(&compiled, &native, mode);
@@ -617,6 +879,9 @@ enum ReadFault {
     CommittedFence,
     RecoveryFence,
     MissingCommittedBytes,
+    MissingModelBefore,
+    ModelClaimExpired,
+    PublishedProposalFence,
 }
 struct BoundaryJournal {
     inner: MemoryJournal,
@@ -641,7 +906,13 @@ impl SessionJournalPort for BoundaryJournal {
             let n = self.marker_reads.get() + 1;
             self.marker_reads.set(n);
             substitute = matches!(self.fault.get(), ReadFault::CommittedFence)
-                || (matches!(self.fault.get(), ReadFault::RecoveryFence) && n == 2);
+                || (matches!(self.fault.get(), ReadFault::RecoveryFence) && n == 2)
+                || (matches!(self.fault.get(), ReadFault::PublishedProposalFence)
+                    && current
+                        .checkpoint
+                        .model_proposal
+                        .as_ref()
+                        .is_some_and(|model| model.result.is_some()));
         }
         if substitute {
             // A fresh storage read reports a competing claim fence; the old
@@ -665,7 +936,22 @@ impl SessionJournalPort for BoundaryJournal {
         owner: &OwnerBinding,
         change: JournalAppend,
     ) -> Result<FencedSession, SessionError> {
-        self.inner.append(owner, change)
+        let committed = self.inner.append(owner, change)?;
+        if let Some(model) = &committed.checkpoint.model_proposal
+            && model.result.is_none()
+            && committed.checkpoint.snapshot.state == SessionState::Dispatching
+        {
+            match self.fault.get() {
+                ReadFault::MissingModelBefore => self.fault.set(ReadFault::MissingCommittedBytes),
+                ReadFault::ModelClaimExpired => {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        u64::from(model.admission.limits.timeout_ms) + 10,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(committed)
     }
 }
 impl ArtifactStoragePort for BoundaryJournal {
@@ -863,4 +1149,369 @@ fn live_before_basis_is_rechecked_before_commit_and_after_reload_without_reacqui
             );
         }
     }
+}
+
+#[test]
+fn exact_effect_claim_survives_restart_and_distinguishes_effect_uncertainty() {
+    for result in [
+        EffectResult::Unknown,
+        EffectResult::NotDispatched,
+        EffectResult::InvalidBinding,
+        EffectResult::Unavailable,
+        EffectResult::UnconfiguredAdapter,
+    ] {
+        exercise_effect_claim(result);
+    }
+}
+
+fn verified_model_fixture(invocation: ReferenceId) -> VerifiedOutput {
+    use gateway_application::{output_verification::*, prompt_ir::*};
+    use gateway_domain::{
+        output_verification::*, prompt_ir::InvocationIrError, semantic_output::CheckOutcome,
+    };
+
+    struct Proof;
+    impl SemanticReferenceValidator for Proof {
+        fn validate(
+            &self,
+            _: &SemanticTaskData,
+            _: &SemanticReferenceBinding,
+        ) -> Result<(), ValidationError> {
+            Ok(())
+        }
+    }
+    impl InvocationAdmissionPort for Proof {
+        fn validate_current(&self, _: &InvocationIr) -> Result<(), InvocationIrError> {
+            Ok(())
+        }
+    }
+    impl OutputVerificationPort for Proof {
+        fn resolve_reference(
+            &self,
+            _: &InvocationIr,
+            _: &OutputReference,
+        ) -> Result<(), VerificationError> {
+            Err(VerificationError::UnsupportedReference)
+        }
+        fn evaluate(
+            &self,
+            ir: &InvocationIr,
+            output: &ParsedOutput,
+        ) -> Result<ConstraintReport, VerificationError> {
+            let checks = ir
+                .prompt()
+                .handoff()
+                .task()
+                .data()
+                .verification_contract
+                .checks
+                .iter()
+                .filter(|check| **check != SemanticVerificationCheck::OutputSchemaValid)
+                .map(|check| (*check, CheckOutcome::Passed))
+                .collect();
+            Ok(ConstraintReport {
+                binding: output.binding(),
+                policy: CheckOutcome::Passed,
+                process: CheckOutcome::Passed,
+                task_completeness: CheckOutcome::Passed,
+                semantic_output: CheckOutcome::Passed,
+                checks,
+            })
+        }
+    }
+    let handoff = prompt_fixture::handoff();
+    let prepared = prompt_fixture::prepared_with_identity(&handoff, 100_000, false, invocation);
+    let ir = admit_invocation_ir(
+        SchemaVersion::V1,
+        handoff,
+        prepared,
+        Default::default(),
+        &Proof,
+    )
+    .unwrap();
+    let bytes = serde_json::to_vec(&OutputProposalData {
+        schema_version: SchemaVersion::V1,
+        invocation: ir.identity(),
+        result: json!("entity"),
+        references: vec![],
+        tools: vec![],
+    })
+    .unwrap();
+    verify_output(&ir, parse_output(&bytes).unwrap(), &Proof, vec![]).unwrap()
+}
+
+#[test]
+fn model_claim_rejects_missing_before_elapsed_lease_changed_admission_late_output_and_fence() {
+    let native = native();
+    let compiled = native.compile().unwrap();
+    for (attempt, fault, diagnostic, invoked, published) in [
+        (
+            ModelAttempt::Current,
+            ReadFault::MissingModelBefore,
+            SessionError::Unavailable,
+            false,
+            false,
+        ),
+        (
+            ModelAttempt::ExpiringLease,
+            ReadFault::ModelClaimExpired,
+            SessionError::ExpiredInteraction,
+            false,
+            false,
+        ),
+        (
+            ModelAttempt::StaleAdmission,
+            ReadFault::None,
+            SessionError::StaleRevision,
+            true,
+            false,
+        ),
+        (
+            ModelAttempt::LateResult,
+            ReadFault::None,
+            SessionError::ExpiredInteraction,
+            true,
+            false,
+        ),
+        (
+            ModelAttempt::Current,
+            ReadFault::PublishedProposalFence,
+            SessionError::StaleRevision,
+            true,
+            true,
+        ),
+    ] {
+        let c = coordinator(&compiled, &native, Mode::EffectClaim);
+        let before = acquire(&c, &begin(&c)).unwrap();
+        c.host.model_attempt.set(Some(attempt));
+        c.repository.fault.set(fault);
+        assert_eq!(
+            c.execute(
+                &c.host.owner,
+                SessionCommand::Continue {
+                    at: Mutation {
+                        session: before.session.clone(),
+                        command: CommandId::new("generate-qualified-proposal").unwrap(),
+                        expected_revision: before.revision,
+                    }
+                }
+            ),
+            Err(diagnostic)
+        );
+        assert_eq!(c.host.model_invoked.get(), invoked);
+        assert_eq!(c.host.release_calls.get(), 0);
+        assert_eq!(
+            records(&c.repository)
+                .iter()
+                .any(|(_, record)| record.kind == RecordKind::ModelProposal),
+            published
+        );
+    }
+}
+
+fn exercise_effect_claim(expected: EffectResult) {
+    use gateway_domain::{output_verification::ToolCallProposal, prompt_ir::InvocationIrIdentity};
+
+    let native = native();
+    let compiled = native.compile().unwrap();
+    let c = coordinator(&compiled, &native, Mode::EffectClaim);
+    c.host.effect_result.set(expected);
+    let start = begin(&c);
+    let before = acquire(&c, &start).unwrap();
+    let mut current = stored(&c, &before.session);
+    let append = |current: &FencedSession, next: SessionCheckpoint, records| {
+        c.repository
+            .append(
+                &c.host.owner,
+                JournalAppend {
+                    session: before.session.clone(),
+                    expected_revision: current.checkpoint.snapshot.revision,
+                    fence: current.fence,
+                    command: None,
+                    next,
+                    records,
+                },
+            )
+            .unwrap()
+    };
+
+    let admission = model_admission();
+    let mut next = current.checkpoint.clone();
+    let reference = next.prepared_before.as_ref().unwrap();
+    let revision = next.snapshot.revision.next().unwrap();
+    let invocation = ReferenceId::new(format!(
+        "proposal-{}",
+        context_content_digest(
+            &serde_json::to_vec(&(
+                "cg.session-model-proposal/1.0",
+                reference,
+                revision,
+                &admission
+            ))
+            .unwrap(),
+        )
+        .as_str(),
+    ))
+    .unwrap();
+    let model = SessionProposalClaim {
+        invocation: invocation.clone(),
+        revision,
+        before: reference.record.clone(),
+        admission,
+        result: None,
+    };
+    next.model_proposal = Some(model);
+    next.budget.reserve(c.host.now.get(), false).unwrap();
+    next.snapshot.revision = revision;
+    next.snapshot.state = SessionState::Dispatching;
+    next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
+    next.lease_until_ms = Some(c.host.now.get() + 5_000);
+    current = append(&current, next, vec![]);
+    let digest = context_content_digest(b"verified-fixture-invocation");
+    let output = OutputProposalData {
+        schema_version: SchemaVersion::V1,
+        invocation: InvocationIrIdentity {
+            schema_version: SchemaVersion::V1,
+            invocation_id: invocation.clone(),
+            invocation_digest: digest.clone(),
+            handoff_digest: digest.clone(),
+            tools_digest: digest.clone(),
+            ir_digest: digest.clone(),
+        },
+        result: json!(false),
+        references: Vec::new(),
+        tools: vec![ToolCallProposal {
+            capability: ResolvedReference {
+                id: CapabilityId::new("test.update").unwrap(),
+                scope: c.host.goal.scope().clone(),
+                contract: ReferenceId::new("test-capability").unwrap(),
+                contract_version: SchemaVersion::V1,
+                revision: ReferenceId::new("1").unwrap(),
+                digest,
+            },
+            arguments: json!({"value": true}),
+        }],
+    };
+    let bytes = serde_json::to_vec(&output).unwrap();
+    let record = content_reference(invocation.as_str(), &bytes).unwrap();
+    let mut next = current.checkpoint.clone();
+    next.model_proposal.as_mut().unwrap().result = Some(record.clone());
+    next.snapshot.revision = next.snapshot.revision.next().unwrap();
+    next.snapshot.state = SessionState::Runnable;
+    next.snapshot.dispatch_knowledge = DispatchKnowledge::Prepared;
+    next.lease_until_ms = None;
+    current = append(
+        &current,
+        next,
+        vec![RecordWrite {
+            reference: record,
+            kind: RecordKind::ModelProposal,
+            bytes,
+        }],
+    );
+
+    let at = |snapshot: &SessionSnapshot, id: &str| Mutation {
+        session: snapshot.session.clone(),
+        command: CommandId::new(id).unwrap(),
+        expected_revision: snapshot.revision,
+    };
+    let pending = c
+        .execute(
+            &c.host.owner,
+            SessionCommand::Continue {
+                at: at(&current.checkpoint.snapshot, "prepare-effect"),
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.state, SessionState::PendingConsent);
+    assert_eq!(c.host.release_calls.get(), 0);
+    assert_eq!(c.recover(&c.host.owner, &pending.session).unwrap(), pending);
+    let stored_pending = stored(&c, &pending.session).checkpoint;
+    if matches!(expected, EffectResult::UnconfiguredAdapter) {
+        let mut corrupt = stored_pending.clone();
+        corrupt.model_proposal.as_mut().unwrap().result = None;
+        assert_eq!(corrupt.validate(), Err(SessionError::InvalidState));
+        let mut excessive = stored_pending.clone();
+        excessive
+            .model_proposal
+            .as_mut()
+            .unwrap()
+            .admission
+            .limits
+            .output_bytes = 500_001;
+        assert_eq!(excessive.validate(), Err(SessionError::LimitExceeded));
+    }
+    let effect = stored_pending.effect_claim.unwrap();
+    assert_ne!(pending.dispatch, before.dispatch);
+    let consent_record =
+        ConsentRecordRef(content_reference("fixture-effect-grant", b"accepted").unwrap());
+    c.host
+        .grant
+        .replace(Some(VerifiedConsent::from_trusted_record(
+            consent_record.clone(),
+            effect.action.clone(),
+            PrincipalId::new("fixture-issuer").unwrap(),
+        )));
+    let approved = c
+        .execute(
+            &c.host.owner,
+            SessionCommand::Approve {
+                at: at(&pending, "approve-effect"),
+                pending: effect.action.pending.clone(),
+                consent: consent_record,
+            },
+        )
+        .unwrap();
+    assert_eq!(approved.state, SessionState::Runnable);
+    let result = c
+        .execute(
+            &c.host.owner,
+            SessionCommand::Continue {
+                at: at(&approved, "release-effect"),
+            },
+        )
+        .unwrap();
+    let expected_state = if matches!(expected, EffectResult::NotDispatched) {
+        SessionState::Failed
+    } else {
+        SessionState::OutcomeUnknown
+    };
+    assert_eq!(result.state, expected_state);
+    assert_eq!(c.host.release_calls.get(), 1);
+    let retained = stored(&c, &result.session).checkpoint.effect_claim.unwrap();
+    assert_eq!(retained.action, effect.action);
+    match expected {
+        EffectResult::NotDispatched | EffectResult::Unknown => {
+            let expected_effect = if matches!(expected, EffectResult::NotDispatched) {
+                ConnectorEffect::NotDispatched
+            } else {
+                ConnectorEffect::Unknown
+            };
+            assert!(matches!(
+                retained.report.unwrap().failure,
+                Some((0, ProposalError::Connector(ConnectorFailure { effect, .. })))
+                    if effect == expected_effect
+            ));
+        }
+        EffectResult::InvalidBinding
+        | EffectResult::Unavailable
+        | EffectResult::UnconfiguredAdapter => {
+            assert!(retained.report.is_none())
+        }
+    }
+    assert_eq!(c.recover(&c.host.owner, &result.session).unwrap(), result);
+    assert_eq!(
+        c.execute(
+            &c.host.owner,
+            SessionCommand::Continue {
+                at: at(&result, "forbidden-retry")
+            },
+        ),
+        Err(if expected_state == SessionState::Failed {
+            SessionError::InvalidState
+        } else {
+            SessionError::OutcomeUnknown
+        })
+    );
+    assert_eq!(c.host.release_calls.get(), 1);
 }

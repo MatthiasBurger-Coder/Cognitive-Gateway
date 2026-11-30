@@ -188,6 +188,7 @@ fn host_for_target(
 ) -> Result<QualifiedScalarHost, Error> {
     qualified_scalar_host(
         QualifiedScalarConfig {
+            effect_inventory: Default::default(),
             allocation: allocation.clone(),
             host: HostConfig {
                 target: expected,
@@ -649,6 +650,7 @@ fn route_quotes_and_actual_native_records_share_profiles_from_a_real_phase_child
                     assert_eq!(io.load(Ordering::SeqCst), 0);
                     let bundle = qualified_scalar_host(
                         QualifiedScalarConfig {
+                            effect_inventory: Default::default(),
                             allocation: view,
                             host: HostConfig {
                                 target: base.target.clone(),

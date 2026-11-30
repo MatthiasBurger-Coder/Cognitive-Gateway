@@ -230,10 +230,19 @@ fn evidence(
         {
             return Err(SnapshotError::BindingMismatch);
         }
-        if o.basis != ConnectorObservationBasis::SourceRead
+        let admitted_basis = match o.basis {
+            ConnectorObservationBasis::SourceRead => m.verifies.is_none(),
+            ConnectorObservationBasis::IndependentPostEffectRead => {
+                b.phase == SnapshotPhase::After
+                    && m.verifies
+                        .as_ref()
+                        .is_some_and(|original| original.step == b.capture.step)
+            }
+            ConnectorObservationBasis::ProviderAcknowledgement => false,
+        };
+        if !admitted_basis
             || m.effect != ConnectorEffect::NoMutation
             || m.partial
-            || m.verifies.is_some()
             || m.non_authoritative_raw.is_some()
             || matches!(
                 m.source_kind,

@@ -5,6 +5,7 @@ import sys
 
 EXPECTED = (
     "crates/gateway-daemon/src/model_adapters.rs",
+    "crates/gateway-daemon/src/model_adapters/proposals.rs",
 )
 
 

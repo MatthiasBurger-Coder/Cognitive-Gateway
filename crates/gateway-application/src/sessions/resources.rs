@@ -67,6 +67,7 @@ resource_amounts!(
 #[serde(rename_all = "snake_case")]
 pub enum SessionResourcePhase {
     Preparation,
+    ConnectorEffect,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

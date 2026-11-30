@@ -3,6 +3,7 @@ mod atomic_association;
 mod atomic_capture;
 mod claim;
 pub(super) mod definitions;
+mod proposal_model;
 pub(super) mod read_association;
 mod source;
 mod target;
@@ -63,10 +64,7 @@ fn metadata(
     {
         return Err(SessionError::StaleRevision);
     }
-    let runtime = config
-        .observed_goal_runtime
-        .as_ref()
-        .ok_or(SessionError::UnsupportedCapability)?;
+    let runtime = config.connector_runtime(cp)?;
     let definitions = runtime.capture(&host, goal, cp.execution)?;
     definitions.validate_current_metadata(&access.current()?)?;
     if claim::now_ms()? >= cp.budget.deadline_ms {
@@ -132,7 +130,11 @@ impl ReadonlyGoalObservationRuntimePort for ObservedGoalRuntime {
             .as_ref()
             .and_then(|c| c.resource_limits.as_ref())
             .ok_or(SessionError::UnsupportedCapability)?;
-        let amounts = target::preparation_budget(&defs)?;
+        let amounts = if cp.completed_steps.is_empty() {
+            target::preparation_budget(&defs)?
+        } else {
+            target::effect_after_budget(&defs)?
+        };
         if defs.quotes.cost_unit != limits.cost_unit || !amounts.within(&limits.amounts) {
             return Err(SessionError::LimitExceeded);
         }

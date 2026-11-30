@@ -521,10 +521,15 @@ fn stdio_handshake_discovery_dispatch_health_and_reconnect() {
 #[test]
 fn fails_closed_for_negotiation_and_pre_ready_calls() {
     for mode in ["version", "wrong-id", "slow-init"] {
+        let call_timeout = if mode == "slow-init" {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(2)
+        };
         let host = build(
             mode,
             Limits {
-                call_timeout: Duration::from_millis(100),
+                call_timeout,
                 shutdown: Duration::from_millis(5),
                 ..Limits::default()
             },

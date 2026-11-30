@@ -1,9 +1,9 @@
-//! One budgeted native discovery plus complete fixed read set; no model/effect path.
+//! Budgeted native goal reads and complete scoped capture before and after effects.
 use super::{
     claim::{GoalClaim, now_ms},
     definitions::*,
     read_association::*,
-    source::{GoalSource, PolicySource},
+    source::{EffectReadback, GoalSource, PolicySource},
 };
 use crate::{
     local_sessions::LocalSessionAccess,
@@ -219,7 +219,7 @@ pub(super) fn capture(
     checkpoint: &SessionCheckpoint,
     resources: &mut SessionPhaseResources,
 ) -> Result<Option<PreExecutionGoalCandidate>, SessionError> {
-    match capture_preparation(access, checkpoint, resources, false)? {
+    match capture_preparation(access, checkpoint, resources, false, None)? {
         Some(ReadonlyPreparation::GoalSatisfied(candidate)) => Ok(Some(*candidate)),
         _ => Ok(None),
     }
@@ -229,13 +229,43 @@ pub(super) fn prepare(
     checkpoint: &SessionCheckpoint,
     resources: &mut SessionPhaseResources,
 ) -> Result<Option<ReadonlyPreparation>, SessionError> {
-    capture_preparation(access, checkpoint, resources, true)
+    capture_preparation(access, checkpoint, resources, true, None)
+}
+pub(super) fn effect_after_budget(
+    defs: &ReadonlyDefinitions,
+) -> Result<SessionResourceAmounts, SessionError> {
+    if !defs.runtime.effect_after {
+        return Ok(SessionResourceAmounts::default());
+    }
+    let world = defs
+        .before
+        .as_ref()
+        .ok_or(SessionError::UnsupportedCapability)?;
+    let quote = defs
+        .quotes
+        .operations
+        .iter()
+        .find(|quote| quote.mapping_reference == world.read.mapping_reference)
+        .ok_or(SessionError::InvalidInput)?;
+    defs.quotes.discovery.checked_add(&quote.amounts)
+}
+pub(super) fn capture_after(
+    access: Arc<LocalSessionAccess>,
+    checkpoint: &SessionCheckpoint,
+    resources: &mut SessionPhaseResources,
+    proof: EffectReadback,
+) -> Result<gateway_application::sessions::scoped_snapshots::CompleteScopedSnapshot, SessionError> {
+    match capture_preparation(access, checkpoint, resources, false, Some(proof))? {
+        Some(ReadonlyPreparation::AfterCaptured(snapshot)) => Ok(*snapshot),
+        _ => Err(SessionError::InvalidState),
+    }
 }
 fn capture_preparation(
     access: Arc<LocalSessionAccess>,
     checkpoint: &SessionCheckpoint,
     resources: &mut SessionPhaseResources,
     capture_before: bool,
+    after: Option<EffectReadback>,
 ) -> Result<Option<ReadonlyPreparation>, SessionError> {
     let claim = Arc::new(GoalClaim::capture(access, checkpoint)?);
     let host = claim.current()?;
@@ -246,11 +276,15 @@ fn capture_preparation(
     let runtime = host
         .sessions
         .as_ref()
-        .and_then(|s| s.observed_goal_runtime.as_ref())
-        .ok_or(SessionError::UnsupportedCapability)?;
+        .ok_or(SessionError::UnsupportedCapability)?
+        .connector_runtime(checkpoint)?;
     let defs = Arc::new(runtime.capture(&host, goal, checkpoint.execution)?);
     claim.validate_durable()?;
-    let amounts = preparation_budget(&defs)?;
+    let amounts = if after.is_some() || !checkpoint.completed_steps.is_empty() {
+        effect_after_budget(&defs)?
+    } else {
+        preparation_budget(&defs)?
+    };
     let allocation = resources.allocate(amounts)?;
     let context = CallContext::new(
         NonEmptyText::new("goal-discovery").map_err(|_| SessionError::InvalidInput)?,
@@ -258,12 +292,14 @@ fn capture_preparation(
     );
     let mut captured = None;
     let run = SessionConnectorRun::with_factory(allocation, claim.clone(), context, |view| {
-        let source = Arc::new(GoalSource::new(
+        let mut source = GoalSource::new(
             claim.clone(),
             defs.clone(),
             checkpoint.clone(),
             view.clone(),
-        ));
+        );
+        source.after = after;
+        let source = Arc::new(source);
         source.current()?;
         let mut by_capability: BTreeMap<CapabilityId, Vec<NormalizationRoute>> = BTreeMap::new();
         for n in &defs.normalizations {
@@ -345,6 +381,7 @@ fn capture_preparation(
                 },
                 document: defs.mapping.clone(),
                 normalizers,
+                effect_inventory: defs.runtime.effect_inventory.clone(),
                 tariff: FixedLocalTariff::operator_fixed_no_embedding(
                     defs.quotes.cost_unit.clone(),
                     discovery_cost_microunits,
@@ -368,7 +405,57 @@ fn capture_preparation(
     bind_inventory(&source, &metadata, &summary)?;
     #[cfg(test)]
     super::source::boundary_tests::after_inventory(&source, &run, &summary)?;
-    let execution = source.execution()?;
+    if source.after.is_none()
+        && checkpoint.completed_steps.is_empty()
+        && let Some(candidate) = initial_goal_candidate(&source, &run, &summary, goal)?
+    {
+        return Ok(Some(ReadonlyPreparation::GoalSatisfied(Box::new(
+            candidate,
+        ))));
+    }
+    if (capture_before || source.after.is_some())
+        && let Some(world) = &defs.before
+    {
+        let route = defs
+            .normalizations
+            .iter()
+            .find(|entry| entry.read == world.read)
+            .ok_or(SessionError::InvalidInput)?;
+        let result = read_one(&source, &run, &summary, route, defs.normalizations.len())?;
+        let captured = super::atomic_capture::capture(
+            &source,
+            world,
+            result.request,
+            result.observation,
+            result.batch,
+        )?;
+        source.current()?;
+        if source.after.is_some() {
+            return Ok(Some(ReadonlyPreparation::AfterCaptured(Box::new(captured))));
+        }
+        drop(run);
+        claim.validate_durable()?;
+        return Ok(Some(ReadonlyPreparation::BeforeCaptured(Box::new(
+            CapturedBefore {
+                snapshot: captured,
+                runtime: defs.runtime.reference()?,
+                native_context_digest: super::context_digest(
+                    &defs,
+                    source.global_consent_required()?,
+                )?,
+            },
+        ))));
+    }
+    Ok(None)
+}
+
+fn initial_goal_candidate(
+    source: &GoalSource,
+    run: &SessionConnectorRun,
+    summary: &ConnectorInventory,
+    goal: &SupportedConnectorGoal,
+) -> Result<Option<PreExecutionGoalCandidate>, SessionError> {
+    let defs = &source.defs;
     let mut results = Vec::new();
     for (ordinal, n) in defs.normalizations.iter().enumerate() {
         if !defs
@@ -376,7 +463,7 @@ fn capture_preparation(
             .as_ref()
             .is_some_and(|world| world.read == n.read)
         {
-            results.push(read_one(&source, &run, &summary, n, ordinal)?);
+            results.push(read_one(source, run, summary, n, ordinal)?);
         }
     }
     source.current()?;
@@ -408,10 +495,10 @@ fn capture_preparation(
     let binding = PreExecutionGoalBinding {
         acquisition: source.view.allocation().binding().clone(),
         reservation: source.view.allocation().reservation_id().clone(),
-        claim_revision: checkpoint.snapshot.revision,
+        claim_revision: source.checkpoint.snapshot.revision,
         task: defs.task.data().id.clone(),
-        execution,
-        context_digest: super::context_digest(&defs, source.global_consent_required()?)?,
+        execution: source.execution()?,
+        context_digest: super::context_digest(defs, source.global_consent_required()?)?,
     };
     let data = PreExecutionGoalData::new(
         goal,
@@ -425,37 +512,13 @@ fn capture_preparation(
         goal.scope().clone(),
         goal.intent().clone(),
         data.readset(),
-        rules(&defs)?,
+        rules(defs)?,
     )
     .map_err(|_| SessionError::InvalidInput)?;
     source.current()?;
-    if let Some(proof) = proof {
-        return Ok(Some(ReadonlyPreparation::GoalSatisfied(Box::new(
-            PreExecutionGoalCandidate::new(data, &proof)?,
-        ))));
-    }
-    if capture_before && let Some(world) = &defs.before {
-        let route = defs
-            .normalizations
-            .iter()
-            .find(|n| n.read == world.read)
-            .ok_or(SessionError::InvalidInput)?;
-        let result = read_one(&source, &run, &summary, route, defs.normalizations.len())?;
-        let captured = super::atomic_capture::capture(
-            &source,
-            world,
-            result.request,
-            result.observation,
-            result.batch,
-        )?;
-        source.current()?;
-        drop(run);
-        claim.validate_durable()?;
-        return Ok(Some(ReadonlyPreparation::BeforeCaptured(Box::new(
-            captured,
-        ))));
-    }
-    Ok(None)
+    proof
+        .map(|receipt| PreExecutionGoalCandidate::new(data, &receipt))
+        .transpose()
 }
 
 fn read_one(

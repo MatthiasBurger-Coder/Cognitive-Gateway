@@ -67,6 +67,9 @@ pub(crate) struct SessionAdmission {
     pub resource_limits: Option<SessionResourceLimits>,
     #[serde(default)]
     observed_goal_runtime: Option<observed_goal::definitions::ReadonlyRuntimeAdmission>,
+    #[serde(default)]
+    connector_step_runtimes:
+        std::collections::BTreeMap<String, observed_goal::definitions::ReadonlyRuntimeAdmission>,
     pub execution: RequestedExecution,
     pub max_actions: u32,
     pub max_retries: u32,
@@ -74,6 +77,36 @@ pub(crate) struct SessionAdmission {
     pub consent_required: bool,
     pub enabled: bool,
     pub issuers: Vec<PrincipalId>,
+}
+
+impl SessionAdmission {
+    fn connector_runtime_for_step(
+        &self,
+        step: &str,
+    ) -> Option<&observed_goal::definitions::ReadonlyRuntimeAdmission> {
+        self.observed_goal_runtime
+            .as_ref()
+            .filter(|runtime| runtime.step == step)
+            .or_else(|| {
+                self.connector_step_runtimes
+                    .get(step)
+                    .filter(|runtime| runtime.step == step)
+            })
+    }
+    fn connector_runtime(
+        &self,
+        checkpoint: &SessionCheckpoint,
+    ) -> Result<&observed_goal::definitions::ReadonlyRuntimeAdmission, SessionError> {
+        let step = checkpoint
+            .goal
+            .as_connector()
+            .ok_or(SessionError::UnsupportedCapability)?
+            .steps()
+            .get(checkpoint.completed_steps.len())
+            .ok_or(SessionError::InvalidState)?;
+        self.connector_runtime_for_step(step.as_str())
+            .ok_or(SessionError::UnsupportedCapability)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -257,24 +290,38 @@ impl LocalApplication {
         let owner = host.owner()?;
         host.issuer(&owner, issuer)?;
         let repository = host.access.selected_repository(&admitted)?;
-        if decision == "inspect-before" {
+        if matches!(
+            decision,
+            "inspect-before" | "inspect-model-proposal" | "inspect-connector-effect"
+        ) {
             let current = repository.load(&owner, session)?;
-            let reference = current
-                .checkpoint
-                .prepared_before
-                .as_ref()
-                .ok_or(SessionError::Unavailable)?;
-            let historical = load_prepared_before_historical(&repository, &current.checkpoint)?;
-            let snapshot: Value = serde_json::from_slice(
-                &historical
-                    .encode()
-                    .map_err(|_| SessionError::InvalidInput)?,
-            )
-            .map_err(|_| SessionError::InvalidInput)?;
-            // Original capture DATA remains readable after freshness expiry.
-            // This query neither issues consent nor establishes current usage.
-            let result = json!({"contract":"cg.complete-before-inspection","contract_version":"1.0",
-                "historical":true,"before":reference,"snapshot":snapshot});
+            let checkpoint = &current.checkpoint;
+            let result = if decision == "inspect-connector-effect" {
+                let effect = checkpoint
+                    .effect_claim
+                    .as_ref()
+                    .ok_or(SessionError::Unavailable)?;
+                json!({"contract":"cg.session-connector-effect-inspection","contract_version":"1.0",
+                    "historical":true,"state":checkpoint.snapshot.state,"effect":effect})
+            } else if decision == "inspect-model-proposal" {
+                let output = load_session_proposal(&repository, checkpoint)?;
+                json!({"contract":"cg.session-model-proposal-inspection","contract_version":"1.0",
+                    "historical":true,"proposal":checkpoint.model_proposal,"output":output})
+            } else {
+                let reference = checkpoint
+                    .prepared_before
+                    .as_ref()
+                    .ok_or(SessionError::Unavailable)?;
+                let historical = load_prepared_before_historical(&repository, checkpoint)?;
+                let snapshot: Value = serde_json::from_slice(
+                    &historical
+                        .encode()
+                        .map_err(|_| SessionError::InvalidInput)?,
+                )
+                .map_err(|_| SessionError::InvalidInput)?;
+                json!({"contract":"cg.complete-before-inspection","contract_version":"1.0",
+                    "historical":true,"before":reference,"snapshot":snapshot})
+            };
             let frame = json!({"schema_version":"2.0","status":"ok","result":&result});
             if !security::credential_free(&frame) {
                 return Err(SessionError::AuthorityDenied);
@@ -401,8 +448,7 @@ impl LocalSessionHost {
     }
 }
 /// One shared definition of current launcher identity for the session host and
-/// its connector adapters. Each access still resolves fresh admission; this is
-/// not a cache of permissions, session records or observations.
+/// its connector adapters. Each access resolves fresh admission.
 struct LocalSessionAccess {
     binding: ScopeBinding,
     admission: String,
@@ -417,8 +463,8 @@ struct SelectedSessionStore {
     repository: PostgresSessionStore,
 }
 impl LocalSessionAccess {
-    /// Pin the selected database for this one command and share its connection,
-    /// never its rows or authority decisions. A selector change fails closed.
+    /// Pin the selected database for this command. The shared repository checks
+    /// the current committed row for every read. A selector change fails closed.
     fn selected_repository(
         &self,
         host: &LocalCodexHost,
@@ -531,6 +577,9 @@ impl StructuredSessionHost for LocalSessionHost {
     fn goal_observation_runtime(&self) -> Option<&dyn ReadonlyGoalObservationRuntimePort> {
         Some(&self.goal_runtime)
     }
+    fn proposal_runtime(&self) -> Option<&dyn SessionProposalRuntimePort> {
+        Some(&self.goal_runtime)
+    }
     fn register_goal(
         &self,
         owner: &OwnerBinding,
@@ -564,7 +613,30 @@ impl StructuredSessionHost for LocalSessionHost {
                     .ok_or(SessionError::UnsupportedCapability)?
                     .validate()?;
                 let goal = registered_connector_goal(config, &host.binding.canonical_scope)?;
+                if goal
+                    .steps()
+                    .first()
+                    .is_none_or(|step| step.as_str() != runtime.step)
+                {
+                    return Err(SessionError::InvalidInput);
+                }
                 runtime.capture(&host, &goal, execution)?;
+                if !runtime.effect_inventory.is_empty() {
+                    if config.connector_step_runtimes.len() + 1 != goal.steps().len()
+                        || (goal.steps().len() > 1 && !runtime.effect_after)
+                    {
+                        return Err(SessionError::UnsupportedCapability);
+                    }
+                    for step in &goal.steps()[1..] {
+                        let subsequent = config
+                            .connector_runtime_for_step(step.as_str())
+                            .ok_or(SessionError::UnsupportedCapability)?;
+                        if subsequent.effect_inventory.is_empty() || !subsequent.effect_after {
+                            return Err(SessionError::UnsupportedCapability);
+                        }
+                        subsequent.capture(&host, &goal, execution)?;
+                    }
+                }
                 let budget = SessionBudget {
                     actions: 0,
                     retries: 0,

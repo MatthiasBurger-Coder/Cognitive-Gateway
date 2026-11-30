@@ -221,7 +221,8 @@ pub enum ClarificationAnswer {
 }
 
 /// This is a reference to be loaded from the trusted consent store, not a grant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ConsentRecordRef(pub RecordRef);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

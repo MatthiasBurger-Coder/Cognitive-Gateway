@@ -58,7 +58,8 @@ can exceed those real deadlines on the larger complete-world fixture.
 immutable historical envelope under its actual owner/selected store. Restart,
 duplicate command, inspection, recovery and marker-only Continue perform no new
 provider acquisition, reservation, timestamp refresh or model/action dispatch.
-A new marker Continue remains unsupported until its model consumer is delivered.
+With an operator-registered model profile, a new Continue can start the
+bounded proposal phase described in [connector proposal dispatch](connector-proposal-dispatch-v1.md).
 Uncommitted interrupted claims and uncertain commits are resolved from durable
 state through the existing coordinator; no blind provider retry is introduced.
 

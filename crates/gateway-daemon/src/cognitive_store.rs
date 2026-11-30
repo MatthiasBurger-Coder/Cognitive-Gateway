@@ -52,6 +52,28 @@ impl CognitiveStore {
     pub fn scope(&self) -> &ContextScopeId {
         &self.scope
     }
+    /// Authenticate the current committed row while holding a shared lock.
+    pub(crate) fn inspect<R, E>(
+        &self,
+        kind: &str,
+        operation: impl FnOnce(Option<(&str, &str)>) -> Result<R, E>,
+    ) -> Result<R, E>
+    where
+        E: From<StoreError>,
+    {
+        let mut client = self.client.lock().map_err(|_| StoreError::Storage)?;
+        let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
+        let row = tx
+            .query_opt(
+                "SELECT payload,digest FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR SHARE",
+                &[&self.scope.as_str(), &kind],
+            )
+            .map_err(|_| StoreError::Storage)?;
+        let verified = row.as_ref().map(verified_payload).transpose()?;
+        let result = operation(verified)?;
+        tx.commit().map_err(|_| StoreError::Storage)?;
+        Ok(result)
+    }
     /// Row lock serializes coordinators. Projection and routing change commit
     /// together. No cache is exposed before commit; a failed operation rolls back.
     pub fn transact<T, R, E>(
@@ -75,14 +97,9 @@ impl CognitiveStore {
         .map_err(|_| StoreError::Storage)?;
         let row = tx.query_one("SELECT payload,digest,revision FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR UPDATE",
             &[&self.scope.as_str(), &kind]).map_err(|_| StoreError::Storage)?;
-        let payload: String = row.get(0);
-        let expected: String = row.get(1);
-        if expected != format!("{:x}", Sha256::digest(payload.as_bytes())) {
-            return Err(StoreError::InvalidJournal.into());
-        }
+        let (payload, _) = verified_payload(&row)?;
         let revision: i64 = row.get(2);
-        let mut state: T =
-            serde_json::from_str(&payload).map_err(|_| StoreError::InvalidJournal)?;
+        let mut state: T = serde_json::from_str(payload).map_err(|_| StoreError::InvalidJournal)?;
         let result = operation(&mut state)?;
         let next = serde_json::to_string(&state).map_err(|_| StoreError::InvalidJournal)?;
         if next.len() > 33_554_432 {
@@ -97,6 +114,15 @@ impl CognitiveStore {
         tx.commit().map_err(|_| StoreError::CommitUnknown)?;
         Ok(result)
     }
+}
+
+fn verified_payload(row: &postgres::Row) -> Result<(&str, &str), StoreError> {
+    let payload: &str = row.get(0);
+    let digest: &str = row.get(1);
+    if digest != format!("{:x}", Sha256::digest(payload.as_bytes())) {
+        return Err(StoreError::InvalidJournal);
+    }
+    Ok((payload, digest))
 }
 
 #[cfg(test)]

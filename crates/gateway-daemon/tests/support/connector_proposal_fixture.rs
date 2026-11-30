@@ -252,6 +252,8 @@ pub struct PolicyState {
     pub audits: usize,
     pub change_before_effect: bool,
     pub deny_after: Option<usize>,
+    pub reject_second: Option<RejectSecond>,
+    pub revoke_on_pre_effect: Option<Arc<Admission>>,
     returned: usize,
     revision: ContentDigest,
     target: ConnectorTarget,
@@ -262,6 +264,12 @@ pub struct PolicyState {
     deadline: UnixTimestamp,
     inventory: Option<ContentDigest>,
 }
+pub enum RejectSecond {
+    Policy,
+    Consent,
+    Deadline,
+}
+
 struct CurrentPolicy(Arc<Mutex<PolicyState>>);
 impl CurrentPolicy {
     fn snapshot(&self, r: &ConnectorRequest) -> Result<ConnectorPolicySnapshot, ConnectorFailure> {
@@ -284,7 +292,13 @@ impl CurrentPolicy {
         let mut native = PolicyApplication
             .step_input(&state.native.resolved, &state.native.context, &r.step)
             .map_err(|_| fail())?;
-        if state.deny_after.is_some_and(|n| state.returned >= n) {
+        if state.deny_after.is_some_and(|n| state.returned >= n)
+            && !state
+                .authorized
+                .iter()
+                .take(state.returned)
+                .any(|completed| completed == r)
+        {
             native
                 .facts
                 .authorizations
@@ -329,8 +343,21 @@ impl ConnectorPolicySource for CurrentPolicy {
         r: &ConnectorRequest,
         _: Option<&SourceId>,
     ) -> Result<ConnectorPolicySnapshot, ConnectorFailure> {
-        let snapshot = self.snapshot(r)?;
-        self.0.lock().unwrap().authorized.push(r.clone());
+        let mut snapshot = self.snapshot(r)?;
+        let mut state = self.0.lock().unwrap();
+        if state.authorized.len() == 1 {
+            match state.reject_second {
+                Some(RejectSecond::Policy) => {
+                    snapshot
+                        .facts
+                        .authorizations
+                        .insert(r.capability.clone(), Approval::Denied);
+                }
+                Some(RejectSecond::Deadline) => snapshot.deadline = UnixTimestamp::new(1),
+                _ => {}
+            }
+        }
+        state.authorized.push(r.clone());
         Ok(snapshot)
     }
     fn revalidate(
@@ -345,10 +372,26 @@ impl ConnectorPolicySource for CurrentPolicy {
                 correlation: d.request.correlation.clone(),
             });
         }
-        self.snapshot(&d.request)
+        let mut snapshot = self.snapshot(&d.request)?;
+        let state = self.0.lock().unwrap();
+        if matches!(state.reject_second, Some(RejectSecond::Consent))
+            && state.authorized.get(1) == Some(&d.request)
+        {
+            snapshot.consent_receipt = Some(text("changed-exact-consent-receipt"));
+        }
+        Ok(snapshot)
     }
-    fn record_decision(&self, _: &ConnectorPolicyEvaluation<'_>) -> Result<(), ConnectorFailure> {
-        self.0.lock().unwrap().audits += 1;
+    fn record_decision(
+        &self,
+        decision: &ConnectorPolicyEvaluation<'_>,
+    ) -> Result<(), ConnectorFailure> {
+        let mut state = self.0.lock().unwrap();
+        state.audits += 1;
+        if let ConnectorPolicyStage::PreEffect(_) = decision.stage()
+            && let Some(admission) = &state.revoke_on_pre_effect
+        {
+            admission.references_revoked.store(true, Ordering::SeqCst);
+        }
         Ok(())
     }
 }
@@ -603,6 +646,16 @@ impl ConnectorApplicationPort for Connection {
         self.host.lifecycle(t, c)
     }
 }
+impl ConnectorProposalDispatchPort for Connection {
+    type Authorization<'a> = AuthorizedMcpProposal<'a>;
+
+    fn authorize_proposal(
+        &self,
+        request: &ConnectorRequest,
+    ) -> Result<Self::Authorization<'_>, ConnectorFailure> {
+        self.host.authorize_proposal(request)
+    }
+}
 const PEER: &str = r#"import json,sys
 log=sys.argv[1]
 mode=sys.argv[2]
@@ -662,6 +715,8 @@ impl Fixture {
             audits: 0,
             change_before_effect: false,
             deny_after: None,
+            reject_second: None,
+            revoke_on_pre_effect: None,
             returned: 0,
             revision: context_content_digest(b"registered-fixture-policy-1"),
             target: target.clone(),
@@ -812,6 +867,13 @@ impl Fixture {
         ))
         .unwrap();
         data.permitted_capabilities = BTreeMap::from([(pin.id.clone(), pin)]);
+        let mut generation = data.generation.data().clone();
+        generation.structured_output_mode = StructuredOutputMode::ToolProposal;
+        generation.controls.remove(&GenerationControl::TopK);
+        data.generation = GenerationProfile::try_from(generation).unwrap();
+        let mut provider = base.provider().data().clone();
+        provider.controls.remove(&GenerationControl::TopK);
+        provider.unexposed_defaults.remove(&GenerationControl::TopK);
         let invocation = ModelInvocation::new(
             data.clone(),
             ModelInvocationBasis {
@@ -828,7 +890,7 @@ impl Fixture {
         let prepared = gateway_application::model_invocation::prepare_model_invocation(
             invocation,
             base.capability().clone(),
-            base.provider().clone(),
+            ModelProvider::try_from(provider).unwrap(),
             &prompt::model::runtime(),
         )
         .unwrap();
@@ -879,6 +941,14 @@ impl Fixture {
         ir: &InvocationIr,
         verified: &VerifiedOutput,
     ) -> Result<ProposalBatch, ProposalError> {
+        self.dispatcher().dispatch(ir, verified)
+    }
+    pub fn dispatcher(
+        &self,
+    ) -> ConnectorProposalDispatcher<
+        impl ConnectorProposalBindingPort,
+        impl ConnectorProposalDispatchPort,
+    > {
         ConnectorProposalDispatcher::new(
             CanonicalConnectorProposalBinder::new(
                 Admitted(self.admission.clone()),
@@ -887,7 +957,6 @@ impl Fixture {
             ),
             self.connection.clone(),
         )
-        .dispatch(ir, verified)
     }
     pub fn calls(&self) -> usize {
         std::fs::read_to_string(&self.log)

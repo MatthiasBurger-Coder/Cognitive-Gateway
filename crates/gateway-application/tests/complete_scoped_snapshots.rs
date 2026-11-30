@@ -2,9 +2,15 @@
 #[path = "support/complete_scoped_snapshot_codec_cases.rs"]
 mod codec_cases;
 
-use fixture::{Fixture, NativeRead};
+use fixture::{Fixture, NativeRead, text};
 use gateway_application::{
-    ScopedObservationBatch, SourceSnapshot, connectors::*, sessions::scoped_snapshots::*,
+    PlanningCapabilitySnapshot, ScopedObservationBatch, SourceSnapshot,
+    closed_loop::LoopRules,
+    connectors::*,
+    sessions::{
+        ConditionObservationMapping, DispatchId, ProjectId, Revision, SupportedConnectorGoal,
+        content_reference, scoped_snapshots::*,
+    },
 };
 use gateway_domain::*;
 use serde_json::json;
@@ -191,6 +197,255 @@ fn native_version_vectors_use_real_member_observations_under_one_global_anchor()
             snapshot.object_versions()[1].source
         );
     }
+}
+
+#[test]
+fn a_complete_after_requires_independent_evidence_for_the_exact_effect() {
+    let original = Fixture::atomic();
+    let before = original.validate().unwrap();
+    let mut effect = original.acquisitions[0].request.clone();
+    effect.class = ConnectorOperationClass::Mutate;
+    effect.execution = text("effect-execution");
+    effect.correlation = text("effect-correlation");
+    let started = UnixTimestamp::new(101);
+    let mut after = original.clone();
+    after.binding.phase = SnapshotPhase::After;
+    after.binding.capture.revision = after.binding.capture.revision.next().unwrap();
+    after.binding.capture.dispatch = DispatchId::new("independent-step-after").unwrap();
+    after.now_ms = 103_000;
+    let baseline = &after.acquisitions[0];
+    let mut read = acquisition(fixture::native_read(
+        baseline.request.correlation.as_str(),
+        baseline.observation.metadata.object_reference.as_str(),
+        baseline
+            .observation
+            .source_revision
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        102,
+        baseline.request.arguments.clone(),
+        fields(baseline),
+    ));
+    read.observation.basis = ConnectorObservationBasis::IndependentPostEffectRead;
+    read.observation.metadata.verifies = Some(effect.clone());
+    after.replace_acquisition(0, read.clone());
+    let retained = after.validate().unwrap();
+    let reloaded = CompleteScopedSnapshot::decode_bound(
+        &retained.encode().unwrap(),
+        retained.binding(),
+        &retained.universe().pin,
+        &retained.profile().pin,
+        after.now_ms,
+    )
+    .unwrap();
+    let pair =
+        ScopedStepSnapshotPair::validate(before.clone(), reloaded, &effect, started).unwrap();
+    assert_eq!(pair.before(), &before);
+    assert_eq!(pair.after(), &retained);
+    assert_eq!(
+        ScopedStepSnapshotPair::validate(
+            before.clone(),
+            retained.clone(),
+            &effect,
+            UnixTimestamp::new(103)
+        ),
+        Err(SnapshotError::InvalidEvidence)
+    );
+    let mut different = effect.clone();
+    different.correlation = text("different-effect");
+    assert_eq!(
+        ScopedStepSnapshotPair::validate(before.clone(), retained, &different, started),
+        Err(SnapshotError::InvalidEvidence)
+    );
+    let mut foreign = after.clone();
+    foreign.binding.capture.owner.project = ProjectId::new("different-project").unwrap();
+    assert_eq!(
+        ScopedStepSnapshotPair::validate(
+            before.clone(),
+            foreign.validate().unwrap(),
+            &effect,
+            started
+        ),
+        Err(SnapshotError::BindingMismatch)
+    );
+    read.observation.basis = ConnectorObservationBasis::ProviderAcknowledgement;
+    read.observation.metadata.verifies = None;
+    after.replace_acquisition(0, read);
+    assert_eq!(after.validate(), Err(SnapshotError::InvalidEvidence));
+}
+
+fn captured_step(step: &str, revision: u64, start: i64) -> ScopedStepSnapshotPair {
+    let mut fixture = Fixture::atomic();
+    let step = PlanStepId::new(step).unwrap();
+    fixture.binding.capture.step = step.clone();
+    fixture.binding.capture.revision = Revision::new(revision).unwrap();
+    fixture.binding.capture.dispatch =
+        DispatchId::new(format!("before-{}", step.as_str())).unwrap();
+    fixture.now_ms = (start - 1) as u64 * 1000;
+    let base = &fixture.acquisitions[0];
+    let mut before = rebuild(base, fields(base), start - 1);
+    before.request.step = step.clone();
+    before.observation.metadata.step = step.clone();
+    fixture.replace_acquisition(0, before);
+    let before = fixture.validate().unwrap();
+
+    let mut effect = before.acquisitions()[0].request.clone();
+    effect.class = ConnectorOperationClass::Mutate;
+    effect.execution = text(&format!("execute-{}", step.as_str()));
+    effect.correlation = text(&format!("mutation-{}", step.as_str()));
+    let base = &fixture.acquisitions[0];
+    let mut after = rebuild(base, fields(base), start + 1);
+    after.request.step = step.clone();
+    after.observation.metadata.step = step;
+    after.observation.basis = ConnectorObservationBasis::IndependentPostEffectRead;
+    after.observation.metadata.verifies = Some(effect.clone());
+    fixture.replace_acquisition(0, after);
+    fixture.binding.phase = SnapshotPhase::After;
+    fixture.binding.capture.revision = Revision::new(revision + 1).unwrap();
+    fixture.binding.capture.dispatch =
+        DispatchId::new(format!("after-{}", fixture.binding.capture.step.as_str())).unwrap();
+    fixture.now_ms = (start + 1) as u64 * 1000;
+    let after = fixture.validate().unwrap();
+    let reload = |snap: &CompleteScopedSnapshot, acquired: i64| {
+        CompleteScopedSnapshot::decode_bound(
+            &snap.encode().unwrap(),
+            snap.binding(),
+            &snap.universe().pin,
+            &snap.profile().pin,
+            acquired as u64 * 1000,
+        )
+        .unwrap()
+    };
+    ScopedStepSnapshotPair::validate(
+        reload(&before, start - 1),
+        reload(&after, start + 1),
+        &effect,
+        UnixTimestamp::new(start),
+    )
+    .unwrap()
+}
+
+fn two_step_goal(
+    first: &ScopedStepSnapshotPair,
+    object: &str,
+    source: SourceId,
+) -> SupportedConnectorGoal {
+    let condition = ConditionId::new("ready").unwrap();
+    let desired = DesiredState::new(
+        DesiredStateId::new("scope-ready").unwrap(),
+        vec![
+            DesiredCondition::new(
+                condition.clone(),
+                SubjectPath::new(["state", object, "ready"]).unwrap(),
+                ComparisonOperator::Equals,
+                Some(TypedValue::Boolean(true)),
+            )
+            .unwrap(),
+        ],
+        ConditionExpression::condition(condition.clone()),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    SupportedConnectorGoal::from_host_registration(
+        Intent::new(IntentId::new("complete-scoped-workflow").unwrap(), desired),
+        first.before().binding().capture.scope.clone(),
+        content_reference("workflow-plan", b"two planned steps").unwrap(),
+        ["first", "second"]
+            .map(|step| PlanStepId::new(step).unwrap())
+            .to_vec(),
+        vec![
+            ConditionObservationMapping::new(
+                condition,
+                source,
+                first.before().acquisitions()[0].request.capability.clone(),
+                ConnectorOperationClass::Read,
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn reloaded_step_pairs_must_cover_the_exact_plan_in_execution_order() {
+    let first = captured_step("first", 10, 101);
+    let second = captured_step("second", 12, 104);
+    let goal = two_step_goal(
+        &first,
+        "one",
+        first.before().acquisitions()[0].observation.source.clone(),
+    );
+    assert_eq!(
+        validate_step_snapshots(&goal, &[first.clone(), second.clone()]),
+        Ok(())
+    );
+    assert_eq!(
+        validate_step_snapshots(&goal, std::slice::from_ref(&first)),
+        Err(SnapshotError::BindingMismatch)
+    );
+    assert_eq!(
+        validate_step_snapshots(&goal, &[second, first.clone()]),
+        Err(SnapshotError::BindingMismatch)
+    );
+    assert_eq!(
+        validate_step_snapshots(&goal, &[first.clone(), captured_step("second", 11, 104)]),
+        Err(SnapshotError::BindingMismatch)
+    );
+    assert_eq!(
+        validate_step_snapshots(&goal, &[first, captured_step("second", 12, 102)]),
+        Err(SnapshotError::InvalidEvidence)
+    );
+}
+
+#[test]
+fn atomic_after_goal_receipt_requires_fresh_registered_evidence_to_satisfy_the_whole_goal() {
+    let pairs = [
+        captured_step("first", 10, 101),
+        captured_step("second", 12, 104),
+    ];
+    let source = pairs[1].after().acquisitions()[0]
+        .observation
+        .source
+        .clone();
+    let satisfied = two_step_goal(&pairs[0], "one", source.clone());
+    let unsatisfied = two_step_goal(&pairs[0], "two", source);
+    let foreign = two_step_goal(
+        &pairs[0],
+        "one",
+        SourceId::new("unregistered-source").unwrap(),
+    );
+    let rules = || LoopRules {
+        capabilities: PlanningCapabilitySnapshot::new(
+            gateway_registry::CapabilityIndex::default(),
+            "snapshot-fixture",
+            PlanningIrVersion::V1,
+        )
+        .unwrap(),
+        requirements: CapabilityRequirementRules::default(),
+        planner: PlannerRules::default(),
+        max_iterations: 2,
+        max_retries: 0,
+    };
+    assert!(
+        verify_atomic_step_goal(&satisfied, &pairs, 106_000, rules())
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        verify_atomic_step_goal(&unsatisfied, &pairs, 106_000, rules())
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        verify_atomic_step_goal(&foreign, &pairs, 106_000, rules()),
+        Err(SnapshotError::BindingMismatch)
+    ));
+    assert!(matches!(
+        verify_atomic_step_goal(&satisfied, &pairs, 4_000_000, rules()),
+        Err(SnapshotError::Expired)
+    ));
 }
 
 #[test]

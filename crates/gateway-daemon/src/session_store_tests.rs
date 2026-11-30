@@ -76,6 +76,9 @@ fn checkpoint(repo: &PostgresSessionStore, id: &str) -> SessionCheckpoint {
         resource_ledger: None,
         pre_execution_goal: None,
         prepared_before: None,
+        model_proposal: None,
+        effect_claim: None,
+        completed_steps: Vec::new(),
         pending: None,
         accepted_consent: None,
         authority_events: vec![],
@@ -476,7 +479,8 @@ fn postgres_commit_ambiguity_and_checksum_damage_are_explicit() {
             .unwrap(),
         current
     );
-    database.execute("UPDATE cg_cognitive_journals SET digest='damaged' WHERE scope=$1 AND kind='task-sessions-v2'",&[&scope]).unwrap();
+    // Keep the cached digest but change the committed bytes behind it.
+    database.execute("UPDATE cg_cognitive_journals SET payload=payload || ' ' WHERE scope=$1 AND kind='task-sessions-v2'",&[&scope]).unwrap();
     assert_eq!(
         repo.load(&owner(), &SessionId::new("ambiguous").unwrap()),
         Err(SessionError::StorageUnavailable)

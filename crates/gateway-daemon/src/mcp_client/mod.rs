@@ -14,8 +14,8 @@ mod schema;
 pub mod session_budget;
 pub mod transport;
 pub use host::{
-    ConnectorAdmission, ConnectorMapping, HostConfig, McpConnectorHost, ProtocolResult,
-    WireOperation,
+    AuthorizedMcpProposal, ConnectorAdmission, ConnectorMapping, HostConfig, McpConnectorHost,
+    ProtocolResult, WireOperation,
 };
 
 pub use mapping::MappedToolSchema;

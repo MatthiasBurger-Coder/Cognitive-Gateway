@@ -114,6 +114,7 @@ pub(crate) struct QualifiedScalarConfig {
     pub(crate) host: HostConfig,
     pub(crate) document: MappingDocument,
     pub(crate) normalizers: BTreeMap<CapabilityId, CanonicalResultNormalizer>,
+    pub(crate) effect_inventory: std::collections::BTreeSet<CapabilityId>,
     pub(crate) tariff: FixedLocalTariff,
 }
 pub(crate) fn qualified_scalar_host(
@@ -128,12 +129,17 @@ pub(crate) fn qualified_scalar_host(
         host: config,
         document,
         normalizers,
+        effect_inventory,
         tariff,
     } = config;
     // SAME immutable instances are retained by the routing normalizer and quotes.
-    // All configured mappings must have a qualified scalar result path.
-    if normalizers.len() != document.records().len()
+    // Effect-only inventory entries have no lookup in the read normalizer.
+    if normalizers.len() + effect_inventory.len() != document.records().len()
         || document.records().iter().any(|record| {
+            if effect_inventory.contains(&record.capability) {
+                return normalizers.contains_key(&record.capability)
+                    || record.class.operation_class() != ConnectorOperationClass::Mutate;
+            }
             record.source.as_ref().is_none_or(|source| {
                 normalizers
                     .get(&record.capability)

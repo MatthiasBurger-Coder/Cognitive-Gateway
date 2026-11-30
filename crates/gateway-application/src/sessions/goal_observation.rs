@@ -7,6 +7,7 @@ use crate::closed_loop::VerifiedOutcomeReceipt;
 pub enum ReadonlyPreparation {
     GoalSatisfied(Box<PreExecutionGoalCandidate>),
     BeforeCaptured(Box<CapturedBefore>),
+    AfterCaptured(Box<super::scoped_snapshots::CompleteScopedSnapshot>),
 }
 pub trait ReadonlyGoalObservationRuntimePort {
     /// Default preserves the existing goal-only runtime. No model/effect is admitted.

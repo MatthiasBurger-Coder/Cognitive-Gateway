@@ -74,6 +74,14 @@ pub(in crate::local_sessions) struct ReadonlyRuntimeAdmission {
     pub goal_reads: Vec<GoalReadAdmission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete_before: Option<AtomicBeforeAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_model: Option<super::proposal_model::ModelAdmission>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub effect_inventory: BTreeSet<CapabilityId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effect_arguments: BTreeMap<CapabilityId, BTreeMap<NonEmptyText, TypedValue>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effect_after: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -341,14 +349,19 @@ impl ReadonlyRuntimeAdmission {
             || &self.plan != goal.plan()
             || self.execution != execution
             || self.step.is_empty()
-            || goal
-                .steps()
-                .first()
-                .is_none_or(|step| step.as_str() != self.step)
+            || !goal.steps().iter().any(|step| step.as_str() == self.step)
             || self.documents.is_empty()
             || self.documents.len() > MAX_DOCUMENTS
             || self.goal_reads.is_empty()
             || self.goal_reads.len() > MAX_CONNECTOR_GOAL_CONDITIONS
+            || self.effect_inventory.len() > 64
+            || (self.effect_after && self.effect_inventory.is_empty())
+            || self
+                .effect_arguments
+                .keys()
+                .ne(self.effect_inventory.iter())
+            || (!self.effect_inventory.is_empty()
+                && (self.complete_before.is_none() || self.proposal_model.is_none()))
             || !self.credential_store.is_absolute()
         {
             return Err(invalid());
@@ -505,14 +518,27 @@ impl ReadonlyRuntimeAdmission {
                 &command.projection.mapping.step,
             )
             .map_err(|_| SessionError::AuthorityDenied)?;
-        // This installed route qualifies an actual Inspect-only native step.
-        // Mixed mutation closures remain unsupported; no step or facts are rewritten.
+        if !self.effect_inventory.is_empty()
+            && !command
+                .resolved
+                .snapshot
+                .input()
+                .plan
+                .steps()
+                .iter()
+                .any(|step| step.id() == &native.step && step.kind() == PlanStepKind::Change)
+        {
+            return Err(SessionError::AuthorityDenied);
+        }
+        // Read allocations still authorize only observation requests. Exact
+        // opt-in effect capabilities may appear in the resolved inventory.
         if !native.resolved
             || native.capabilities.is_empty()
-            || native
-                .capabilities
-                .values()
-                .any(|c| c.class() != CapabilityClass::Inspect)
+            || native.capabilities.values().any(|c| {
+                c.class() != CapabilityClass::Inspect
+                    && !(c.class() == CapabilityClass::Mutate
+                        && self.effect_inventory.contains(c.id()))
+            })
         {
             return Err(SessionError::AuthorityDenied);
         }
@@ -547,7 +573,24 @@ impl ReadonlyRuntimeAdmission {
         if mapping.records().is_empty() || mapping.records().len() > 256 {
             return Err(invalid());
         }
+        if self.effect_inventory.iter().any(|capability| {
+            native
+                .capabilities
+                .get(capability)
+                .is_none_or(|definition| definition.class() != CapabilityClass::Mutate)
+                || !mapping.records().iter().any(|record| {
+                    &record.capability == capability
+                        && record.class == OperationClass::Mutate
+                        && record.kind
+                            == gateway_application::connector_manifest::InventoryKind::Tool
+                })
+        }) {
+            return Err(SessionError::AuthorityDenied);
+        }
         for record in mapping.records() {
+            if self.effect_inventory.contains(&record.capability) {
+                continue;
+            }
             if !matches!(
                 record.class,
                 OperationClass::Read | OperationClass::Search | OperationClass::Inspect
@@ -744,8 +787,7 @@ impl ReadonlyRuntimeAdmission {
             .as_ref()
             .ok_or(SessionError::UnsupportedCapability)?;
         let current = config
-            .observed_goal_runtime
-            .as_ref()
+            .connector_runtime_for_step(&self.step)
             .ok_or(SessionError::UnsupportedCapability)?;
         if current.reference()? != self.reference()? {
             return Err(SessionError::StaleRevision);
@@ -930,9 +972,9 @@ fn catalog_manifest(
 // This stage authenticates exact current reference records. The installed
 // source additionally admits task/object/selector association through the
 // owning read-association contract after actual bounded discovery.
-struct References<'a> {
-    scope: &'a ContextScopeId,
-    documents: &'a BTreeMap<ReferenceId, (Pin, Value)>,
+pub(super) struct References<'a> {
+    pub(super) scope: &'a ContextScopeId,
+    pub(super) documents: &'a BTreeMap<ReferenceId, (Pin, Value)>,
 }
 impl SemanticReferenceValidator for References<'_> {
     fn validate(

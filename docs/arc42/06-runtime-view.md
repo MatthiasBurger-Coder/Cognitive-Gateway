@@ -199,6 +199,18 @@ refuses mutations of completed, failed and cancelled tasks. See the
 [contract and acceptance evidence](../shared-session-contract.md) and the
 [operator guide](../shared-session-implementation.md).
 
+For a connector goal, the preparation phase acquires and stores a complete
+scoped Before through the authorized read path. The optional proposal phase
+reloads that Before, checks current definitions and commits a fenced model
+claim before HTTP transport. The coordinator stores the verified proposal
+alongside the successor checkpoint. An enabled connector phase binds the
+ordered requests to a live operator grant and commits a fenced effect claim
+before native MCP dispatch. A separately authorized complete After export
+correlates to the provider's change reference. The coordinator retains each
+step's snapshots and uses the complete history for final CG-14 verification.
+Recovery preserves uncertain effect claims without resending the mutation.
+See [installed proposal generation](../connector-proposal-dispatch-v1.md#installed-proposal-generation).
+
 ## Context planning and CG-10 producer handoff (#285)
 
 For the supported `artifact-inspection/1.0` natural-language entry, the host first

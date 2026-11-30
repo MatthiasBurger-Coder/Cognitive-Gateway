@@ -723,6 +723,9 @@ fn checkpoint() -> SessionCheckpoint {
         resource_ledger: None,
         pre_execution_goal: None,
         prepared_before: None,
+        model_proposal: None,
+        effect_claim: None,
+        completed_steps: Vec::new(),
     }
 }
 

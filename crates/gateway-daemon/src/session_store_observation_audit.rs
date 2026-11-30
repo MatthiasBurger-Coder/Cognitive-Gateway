@@ -13,6 +13,8 @@ use std::{
 const MAX_AUDITS: usize = 4096;
 const MAX_ENTRY_BYTES: usize = 65_536;
 const MAX_TOTAL_BYTES: usize = 4_194_304;
+const OBSERVATION_CONTRACT: &str = "cg.connector-observation-policy-audit";
+const EFFECT_CONTRACT: &str = "cg.connector-effect-policy-audit";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ObservationPolicyAudit {
@@ -93,8 +95,10 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
         }
         let body: AuditBody =
             serde_json::from_slice(&audit.bytes).map_err(|_| SessionError::StorageUnavailable)?;
-        if body.contract != "cg.connector-observation-policy-audit"
-            || body.contract_version != "1.0"
+        if !matches!(
+            body.contract.as_str(),
+            OBSERVATION_CONTRACT | EFFECT_CONTRACT
+        ) || body.contract_version != "1.0"
             || body.ordinal != (i as u64 + 1)
             || body.recorded_at_ms == 0
             || body.binding.scope != *scope
@@ -118,6 +122,22 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
             })
             .ok_or(SessionError::StorageUnavailable)?;
         let cp = session.typed()?.checkpoint;
+        if body.contract == EFFECT_CONTRACT
+            && !cp
+                .effect_claim
+                .iter()
+                .chain(cp.completed_steps.iter().map(|step| &step.effect))
+                .any(|effect| {
+                    effect.claim_revision == Some(body.claim_revision)
+                        && effect.action.dispatch == body.binding.dispatch
+                        && effect
+                            .batch
+                            .ordered_requests()
+                            .contains(&body.request_digest)
+                })
+        {
+            return Err(SessionError::StorageUnavailable);
+        }
         let ledger = cp
             .resource_ledger
             .as_ref()
@@ -146,6 +166,20 @@ impl PostgresSessionStore {
         allocation: &SessionResourceAllocation,
         evaluation: &ConnectorPolicyEvaluation<'_>,
     ) -> Result<(), SessionError> {
+        if allocation.phase() != SessionResourcePhase::Preparation {
+            return Err(SessionError::AuthorityDenied);
+        }
+        self.record_connector_policy_decision(owner, allocation, evaluation)
+    }
+
+    /// Audit a live connector admission against the resource owner. Effect
+    /// decisions are accepted only for the exact persisted approved batch.
+    pub fn record_connector_policy_decision(
+        &self,
+        owner: &OwnerBinding,
+        allocation: &SessionResourceAllocation,
+        evaluation: &ConnectorPolicyEvaluation<'_>,
+    ) -> Result<(), SessionError> {
         allocation.amounts().validate_readonly()?;
         if allocation.amounts().is_zero() || Instant::now() >= allocation.deadline() {
             return Err(SessionError::LimitExceeded);
@@ -155,6 +189,11 @@ impl PostgresSessionStore {
             return Err(SessionError::ScopeDenied);
         }
         let request = evaluation.request();
+        let mutating = matches!(
+            request.class,
+            ConnectorOperationClass::Mutate | ConnectorOperationClass::Admin
+        );
+        let effect = mutating && allocation.phase() == SessionResourcePhase::ConnectorEffect;
         if request.arguments.len() > 256
             || serde_json::to_vec(&request.arguments)
                 .map_err(|_| SessionError::InvalidInput)?
@@ -165,10 +204,8 @@ impl PostgresSessionStore {
         }
         if request.target.scope != allocation.binding().scope
             || request.step != allocation.binding().step
-            || matches!(
-                request.class,
-                ConnectorOperationClass::Mutate | ConnectorOperationClass::Admin
-            )
+            || (mutating && !effect)
+            || (effect && evaluation.source().is_some())
             || evaluation.snapshot().budget_reservation.as_str()
                 != allocation.reservation_id().as_str()
         {
@@ -242,12 +279,54 @@ impl PostgresSessionStore {
             {
                 return Err(SessionError::AuthorityDenied);
             }
-            let goal = cp.goal.as_connector().ok_or(SessionError::InvalidState)?;
-            if !goal.observations().iter().any(|m| {
-                m.capability() == &request.capability
-                    && m.operation_class() == request.class
-                    && evaluation.source().is_none_or(|s| m.source() == s)
-            }) {
+            if effect {
+                let claim = cp
+                    .effect_claim
+                    .as_ref()
+                    .ok_or(SessionError::AuthorityDenied)?;
+                if claim.claim_revision != Some(cp.snapshot.revision)
+                    || !claim.batch.ordered_requests().contains(&request_digest)
+                {
+                    return Err(SessionError::AuthorityDenied);
+                }
+                if evaluation.outcome() == ConnectorPolicyOutcome::Allowed {
+                    let consent = cp
+                        .accepted_consent
+                        .as_ref()
+                        .ok_or(SessionError::ConsentRequired)?;
+                    if evaluation
+                        .snapshot()
+                        .consent_receipt
+                        .as_ref()
+                        .is_none_or(|receipt| receipt.as_str() != consent.record().0.digest())
+                        || !journal.grants.iter().any(|grant| {
+                            grant.reference == consent.record().0
+                                && &grant.binding == consent.binding()
+                                && &grant.issuer == consent.issuer()
+                                && grant.status == GrantState::Granted
+                        })
+                    {
+                        return Err(SessionError::AuthorityDenied);
+                    }
+                    consent.check_dispatch(
+                        &claim.action,
+                        claim.action.issued_revision.next()?,
+                        now,
+                        false,
+                    )?;
+                }
+            } else if !cp
+                .goal
+                .as_connector()
+                .ok_or(SessionError::InvalidState)?
+                .observations()
+                .iter()
+                .any(|m| {
+                    m.capability() == &request.capability
+                        && m.operation_class() == request.class
+                        && evaluation.source().is_none_or(|s| m.source() == s)
+                })
+            {
                 return Err(SessionError::ScopeDenied);
             }
             let ledger = cp
@@ -267,7 +346,12 @@ impl PostgresSessionStore {
                 return Err(SessionError::LimitExceeded);
             }
             let body = AuditBody {
-                contract: "cg.connector-observation-policy-audit".into(),
+                contract: if effect {
+                    EFFECT_CONTRACT
+                } else {
+                    OBSERVATION_CONTRACT
+                }
+                .into(),
                 contract_version: "1.0".into(),
                 ordinal: journal.observation_policy_audits.len() as u64 + 1,
                 recorded_at_ms: now,

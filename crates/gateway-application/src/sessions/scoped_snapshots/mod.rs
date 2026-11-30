@@ -3,8 +3,10 @@
 //! consumer must supply authenticated acquisitions and persist Before legally.
 pub(in crate::sessions) mod codec;
 mod identity;
+mod step_transition;
 mod types;
 mod validation;
+pub use step_transition::*;
 use types::SnapshotData;
 pub use types::*;
 

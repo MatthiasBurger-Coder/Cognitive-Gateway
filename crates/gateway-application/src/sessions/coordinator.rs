@@ -36,6 +36,9 @@ pub trait StructuredSessionHost: InteractionAuthorityPort {
     fn goal_observation_runtime(&self) -> Option<&dyn ReadonlyGoalObservationRuntimePort> {
         None
     }
+    fn proposal_runtime(&self) -> Option<&dyn SessionProposalRuntimePort> {
+        None
+    }
     fn prepare(&self, checkpoint: &SessionCheckpoint) -> Result<PreparedTask, SessionError>;
     fn disclose(&self, owner: &OwnerBinding, session: &SessionId) -> Result<(), SessionError>;
     /// Authenticated operator boundary, separate from client SessionCommand DTOs.
@@ -59,6 +62,9 @@ pub struct SessionCoordinator<J, H> {
     pub repository: J,
     pub host: H,
 }
+#[path = "effect_execution.rs"]
+mod effect_execution;
+
 impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H> {
     pub fn new(repository: J, host: H) -> Self {
         Self { repository, host }
@@ -380,7 +386,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         command: CommandId,
     ) -> Result<SessionSnapshot, SessionError> {
         if current.checkpoint.prepared_before.is_some() {
-            return Err(SessionError::UnsupportedCapability);
+            return self.generate_observed_proposal(current, command);
         }
         if current.checkpoint.pre_execution_goal.is_some() {
             return self.verify_observed_goal(current, Some(command));
@@ -405,7 +411,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .goal
             .as_connector()
             .ok_or(SessionError::InvalidState)?
-            .steps()[0]
+            .steps()
+            .get(next.completed_steps.len())
+            .ok_or(SessionError::InvalidState)?
             .clone();
         let dispatch = DispatchId::new(format!(
             "observe-{}-{}",
@@ -478,6 +486,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         }
         let candidate = match preparation {
             ReadonlyPreparation::GoalSatisfied(candidate) => candidate,
+            ReadonlyPreparation::AfterCaptured(_) => return Err(SessionError::InvalidInteraction),
             ReadonlyPreparation::BeforeCaptured(captured) => {
                 runtime.validate_before_basis(&claim.checkpoint, &captured)?;
                 let (reference, record) = prepare_before_record(&claim, &captured, now)?;
@@ -534,6 +543,77 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         let persisted = self.append(&claim, None, next, vec![record])?;
         self.verify_observed_goal(persisted, None)
     }
+    fn generate_observed_proposal(
+        &self,
+        current: FencedSession,
+        command: CommandId,
+    ) -> Result<SessionSnapshot, SessionError> {
+        let runtime = self
+            .host
+            .proposal_runtime()
+            .ok_or(SessionError::UnsupportedCapability)?;
+        if current.checkpoint.model_proposal.is_some() {
+            return self.continue_connector_effect(current, command, runtime);
+        }
+        let admission = runtime.admission(&current.checkpoint)?;
+        let model = SessionProposalClaim::new(&current.checkpoint, admission)?;
+        let started = std::time::Instant::now();
+        let now = self.host.now_ms()?;
+        load_prepared_before_current(&self.repository, &current.checkpoint, now)?;
+        let mut next = current.checkpoint.clone();
+        next.budget.reserve(now, false)?;
+        let lease = u64::from(model.admission.limits.timeout_ms).min(next.budget.deadline_ms - now);
+        let deadline = started
+            .checked_add(std::time::Duration::from_millis(lease))
+            .ok_or(SessionError::LimitExceeded)?;
+        next.snapshot.state = SessionState::Dispatching;
+        next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
+        next.lease_until_ms = Some(now + lease);
+        next.model_proposal = Some(model.clone());
+        let claim = self.append(&current, Some(command), next, vec![])?;
+        let work = (|| {
+            let before = load_prepared_before_current(
+                &self.repository,
+                &claim.checkpoint,
+                self.host.now_ms()?,
+            )?;
+            if std::time::Instant::now() >= deadline {
+                return Err(SessionError::ExpiredInteraction);
+            }
+            let output = runtime.generate(&claim, &before, deadline)?;
+            if runtime.admission(&claim.checkpoint)? != model.admission {
+                return Err(SessionError::StaleRevision);
+            }
+            let record = proposal_record(&model, &output)?;
+            let checked_at = self.host.now_ms()?;
+            before_fresh_at(&before, checked_at)?;
+            if std::time::Instant::now() >= deadline || checked_at >= now + lease {
+                return Err(SessionError::ExpiredInteraction);
+            }
+            Ok(record)
+        })();
+        let record = match work {
+            Ok(record) => record,
+            Err(error) => {
+                self.fail(&claim, SessionState::Failed)?;
+                return Err(error);
+            }
+        };
+        let mut next = claim.checkpoint.clone();
+        next.snapshot.state = SessionState::Runnable;
+        next.snapshot.dispatch_knowledge = DispatchKnowledge::Prepared;
+        next.lease_until_ms = None;
+        let mut completed = model;
+        completed.result = Some(record.reference.clone());
+        next.model_proposal = Some(completed);
+        let saved = self.append(&claim, None, next, vec![record])?;
+        load_session_proposal(&self.repository, &saved.checkpoint)?;
+        if self.load(&saved.checkpoint.owner, &saved.checkpoint.snapshot.session)? != saved {
+            return Err(SessionError::StaleRevision);
+        }
+        Ok(saved.checkpoint.snapshot)
+    }
+
     fn continue_task(
         &self,
         current: FencedSession,
@@ -697,8 +777,35 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
     ) -> Result<SessionSnapshot, SessionError> {
         let current = self.load(owner, session)?;
         if current.checkpoint.goal.as_connector().is_some() {
+            if let Some(effect) = &current.checkpoint.effect_claim {
+                if current.checkpoint.snapshot.state == SessionState::Dispatching
+                    && effect.claim_revision.is_some()
+                    && self.host.now_ms()?
+                        >= current
+                            .checkpoint
+                            .lease_until_ms
+                            .ok_or(SessionError::InvalidState)?
+                {
+                    return self.settle_connector_claim(&current, None, None);
+                }
+                return Ok(current.checkpoint.snapshot);
+            }
             if current.checkpoint.prepared_before.is_some() {
                 load_prepared_before_historical(&self.repository, &current.checkpoint)?;
+                if let Some(model) = &current.checkpoint.model_proposal {
+                    if model.result.is_some() {
+                        load_session_proposal(&self.repository, &current.checkpoint)?;
+                    }
+                    if current.checkpoint.snapshot.state == SessionState::Dispatching
+                        && self.host.now_ms()?
+                            >= current
+                                .checkpoint
+                                .lease_until_ms
+                                .ok_or(SessionError::InvalidState)?
+                    {
+                        return self.fail(&current, SessionState::Failed);
+                    }
+                }
                 if self.load(owner, session)? != current {
                     return Err(SessionError::StaleRevision);
                 }
@@ -855,6 +962,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                 resource_ledger: None,
                 pre_execution_goal: None,
                 prepared_before: None,
+                model_proposal: None,
+                effect_claim: None,
+                completed_steps: Vec::new(),
             };
             if let Some(goal) = initial.goal.as_connector() {
                 let runtime = self
@@ -928,6 +1038,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                 let ConsentStatus::Granted(grant) = self.host.load_consent(owner, &consent)? else {
                     return Err(SessionError::AuthorityDenied);
                 };
+                if next.effect_claim.is_some() {
+                    return self.approve_connector_effect(&current, at, *grant);
+                }
                 let prepared = self.host.prepare(&next)?;
                 let fresh = self.binding(
                     &next,
@@ -949,6 +1062,13 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
             }
             SessionCommand::Continue { at } => self.continue_task(current, at.command, now),
             SessionCommand::Cancel { at } => {
+                if next
+                    .effect_claim
+                    .as_ref()
+                    .is_some_and(|claim| claim.claim_revision.is_some())
+                {
+                    return self.settle_connector_claim(&current, None, Some(at.command));
+                }
                 // Fenced pure compiler cannot release any result after this append.
                 next.snapshot.state = SessionState::Cancelled;
                 next.pending = None;
