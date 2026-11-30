@@ -12,11 +12,12 @@ use gateway_domain::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
-    net::TcpListener,
     thread,
     time::{Duration, Instant},
 };
+#[path = "support/model_http.rs"]
+mod model_http;
+use model_http::{server, server_observed};
 use support::{examples::id, model::pin};
 
 // Test-only store. Production admission belongs to the existing trusted host.
@@ -90,6 +91,35 @@ fn fixture_with_model(
     }
     d.generation = GenerationProfile::try_from(g).unwrap();
     edit(&mut d, &mut provider);
+    let tools = d
+        .permitted_capabilities
+        .iter()
+        .map(|(id, binding)| {
+            let schema = json!({
+                "type": "object",
+                "properties": {"record":{"type":"string"}},
+                "required": ["record"],
+                "additionalProperties": false
+            });
+            let digest = context_content_digest(&serde_json::to_vec(&schema).unwrap());
+            let target = gateway_application::connectors::ConnectorTarget {
+                connector: NonEmptyText::new("fixture.connector").unwrap(),
+                scope: binding.scope.clone(),
+            };
+            (
+                id.clone(),
+                ToolDefinition::from_connector_schema(
+                    binding.clone(),
+                    NonEmptyText::new("Read a record").unwrap(),
+                    target,
+                    context_content_digest(b"fixture inventory"),
+                    digest,
+                    &schema,
+                )
+                .unwrap(),
+            )
+        })
+        .collect();
     let inv = ModelInvocation::new(
         d.clone(),
         ModelInvocationBasis {
@@ -127,7 +157,7 @@ fn fixture_with_model(
         renderer: renderer.identity().0,
         template_version: renderer.identity().1,
     };
-    let ir = admit_invocation_ir(SchemaVersion::V1, h, p, BTreeMap::new(), &Host).unwrap();
+    let ir = admit_invocation_ir(SchemaVersion::V1, h, p, tools, &Host).unwrap();
     let rendered = render_invocation_ir(&ir, &Host, profile, &renderer, &Counter).unwrap();
     let binding = AttemptBinding {
         schema_version: SchemaVersion::V1,
@@ -176,97 +206,68 @@ fn success(kind: AdapterKind) -> Value {
     .unwrap()
 }
 
-fn server(
-    kind: AdapterKind,
-    status: u16,
-    response: String,
-    delay: Duration,
-    secret: bool,
-) -> (String, thread::JoinHandle<Value>) {
-    server_observed(kind, status, response, delay, secret, None)
-}
-fn server_observed(
-    kind: AdapterKind,
-    status: u16,
-    response: String,
-    delay: Duration,
-    secret: bool,
-    accepted: Option<std::sync::mpsc::Sender<()>>,
-) -> (String, thread::JoinHandle<Value>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    listener.set_nonblocking(true).unwrap();
-    let handle = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let (mut stream, _) = loop {
-            match listener.accept() {
-                Ok(connection) => break connection,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && Instant::now() < deadline =>
-                {
-                    thread::sleep(Duration::from_millis(5))
-                }
-                Err(error) => panic!("fixture request missing: {error}"),
-            }
-        };
-        // Accepted sockets inherit nonblocking mode on Windows.
-        stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut bytes = Vec::new();
-        let mut chunk = [0; 8192];
-        let (start, length) = loop {
-            let n = stream.read(&mut chunk).unwrap();
-            assert!(n > 0);
-            bytes.extend_from_slice(&chunk[..n]);
-            if let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&bytes[..i]);
-                let len: usize = headers
-                    .lines()
-                    .find_map(|s| {
-                        s.to_ascii_lowercase()
-                            .strip_prefix("content-length: ")
-                            .map(str::to_owned)
-                    })
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                if bytes.len() >= i + 4 + len {
-                    break (i + 4, len);
-                }
-            }
-        };
-        let headers = String::from_utf8_lossy(&bytes[..start]);
-        let path = if kind == AdapterKind::LocalServiceV1 {
-            "/v1/invoke"
-        } else {
-            "/v1/chat/completions"
-        };
-        assert!(headers.starts_with(&format!("POST {path} HTTP/1.1")));
-        assert_eq!(
-            headers.contains("Authorization: Bearer runtime-secret"),
-            secret
+#[test]
+fn chat_proposal_mode_binds_tool_names_and_keeps_arguments_provisional() {
+    let kind = AdapterKind::ChatCompletionsV1;
+    let f = fixture(kind, |d, _| {
+        let mut generation = d.generation.data().clone();
+        generation.structured_output_mode = StructuredOutputMode::ToolProposal;
+        d.generation = GenerationProfile::try_from(generation).unwrap();
+        let cap = CapabilityId::new("records.read").unwrap();
+        let p = pin("registered-tool");
+        d.permitted_capabilities.insert(
+            cap.clone(),
+            ResolvedReference {
+                id: cap,
+                scope: p.scope,
+                contract: p.contract,
+                contract_version: p.contract_version,
+                revision: p.revision,
+                digest: p.digest,
+            },
         );
-        let body: Value = serde_json::from_slice(&bytes[start..start + length]).unwrap();
-        assert_eq!(body["messages"].as_array().unwrap().len(), 2);
-        assert_eq!(body["messages"][0]["role"], "system");
-        assert_eq!(body["messages"][1]["role"], "user");
-        assert!(!body.to_string().contains("runtime-secret"));
-        if let Some(accepted) = accepted {
-            accepted.send(()).unwrap();
-        }
-        thread::sleep(delay);
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-            response.len()
-        );
-        body
     });
-    (endpoint, handle)
+    let raw = r#"{"result":{"message":"provisional"},"tools":[{"capability":"records.read","arguments":{"record":"one"}}]}"#;
+    for (content, transport_ok, schema_ok) in [
+        (raw.to_string(), true, true),
+        (raw.replace("records.read", "unknown"), false, false),
+        (
+            raw.replace(r#""one""#, r#""one","record":"duplicate""#),
+            false,
+            false,
+        ),
+        (raw.replace(r#""one""#, "42"), true, false),
+        (
+            raw.replace(r#""tools":"#, r#""invocation":{},"tools":"#),
+            false,
+            false,
+        ),
+    ] {
+        let mut response = success(kind);
+        response["choices"][0]["message"]["content"] = json!(content);
+        let (endpoint, server) = server(kind, 200, response.to_string(), Duration::ZERO, false);
+        let adapter = HttpModelAdapter::new(kind, endpoint, None).unwrap();
+        let response = call(&adapter, &f, &context(), 4096);
+        assert_eq!(response.output.is_ok(), transport_ok);
+        if let Ok(bytes) = response.output {
+            let parsed = gateway_application::output_parsing::parse_invocation_output(&f.0, &bytes);
+            assert_eq!(parsed.is_ok(), schema_ok);
+            if let Ok(parsed) = parsed {
+                let tool = f.0.prompt().tools().values().next().unwrap();
+                assert_eq!(parsed.data().tools[0].capability, tool.binding);
+                assert_eq!(parsed.data().invocation, f.0.identity());
+            }
+        }
+        let body = server.join().unwrap();
+        assert_eq!(body["response_format"]["type"], "json_object");
+        assert!(body["tools"].is_null());
+        let data: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert!(data["tools"]["records.read"].is_object());
+        assert_eq!(f.2.profile.template_version.as_str(), "10");
+    }
 }
+
 #[test]
 fn both_transports_share_contract_and_preserve_rendering_controls_and_identity() {
     for kind in [AdapterKind::LocalServiceV1, AdapterKind::ChatCompletionsV1] {

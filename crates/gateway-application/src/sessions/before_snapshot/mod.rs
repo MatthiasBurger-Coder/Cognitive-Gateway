@@ -47,7 +47,7 @@ impl PreparedBeforeRef {
             || b.revision.value() == 0
             || self.committed_revision != b.revision.next()?
             || self.committed_revision > cp.snapshot.revision
-            || cp.snapshot.dispatch.as_ref() != Some(&b.dispatch)
+            || (cp.effect_claim.is_none() && cp.snapshot.dispatch.as_ref() != Some(&b.dispatch))
             || self.validated_at_ms == 0
             || self.validated_at_ms >= cp.budget.deadline_ms
             || [&self.universe, &self.profile, &self.runtime]
@@ -71,11 +71,19 @@ pub(crate) fn before_fresh_at(
     snapshot: &CompleteScopedSnapshot,
     now: u64,
 ) -> Result<(), SessionError> {
+    before_fresh_until(snapshot, now).map(|_| ())
+}
+
+pub(crate) fn before_fresh_until(
+    snapshot: &CompleteScopedSnapshot,
+    now: u64,
+) -> Result<u64, SessionError> {
     let age = snapshot
         .profile()
         .max_age_seconds
         .checked_mul(1000)
         .ok_or(SessionError::LimitExceeded)?;
+    let mut deadline = u64::MAX;
     for acquisition in snapshot.acquisitions() {
         let metadata = &acquisition.observation.metadata;
         let observed = u64::try_from(
@@ -97,6 +105,7 @@ pub(crate) fn before_fresh_at(
         if now < acquired || now >= until {
             return Err(SessionError::ExpiredInteraction);
         }
+        deadline = deadline.min(until);
     }
-    Ok(())
+    Ok(deadline)
 }

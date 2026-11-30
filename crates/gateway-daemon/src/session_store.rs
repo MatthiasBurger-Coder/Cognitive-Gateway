@@ -3,6 +3,7 @@ use crate::cognitive_store::{CognitiveStore, StoreError};
 use gateway_application::sessions::*;
 use gateway_domain::{CapabilityId, ConditionId, ContextScopeId, Intent, PlanStepId, SourceId};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 #[path = "session_store_observation_audit.rs"]
 mod observation_audit;
 use observation_audit::ObservationPolicyAudit;
@@ -49,6 +50,12 @@ struct Checkpoint {
     pre_execution_goal: Option<PreExecutionGoalRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prepared_before: Option<PreparedBeforeRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_proposal: Option<SessionProposalClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect_claim: Option<SessionEffectClaim>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    completed_steps: Vec<CompletedConnectorStep>,
     pending: Option<PendingWire>,
     accepted_consent: Option<Grant>,
     authority_events: Vec<EventWire>,
@@ -172,6 +179,9 @@ impl Checkpoint {
             resource_ledger: c.resource_ledger.clone(),
             pre_execution_goal: c.pre_execution_goal.clone(),
             prepared_before: c.prepared_before.clone(),
+            model_proposal: c.model_proposal.clone(),
+            effect_claim: c.effect_claim.clone(),
+            completed_steps: c.completed_steps.clone(),
             pending: c.pending.as_ref().map(|p| match p {
                 PendingInteraction::Source(q) => PendingWire::Source(q.clone()),
                 PendingInteraction::Consent(a) => PendingWire::Consent(a.clone()),
@@ -244,6 +254,9 @@ impl Checkpoint {
             resource_ledger: self.resource_ledger.clone(),
             pre_execution_goal: self.pre_execution_goal.clone(),
             prepared_before: self.prepared_before.clone(),
+            model_proposal: self.model_proposal.clone(),
+            effect_claim: self.effect_claim.clone(),
+            completed_steps: self.completed_steps.clone(),
             pending: self.pending.as_ref().map(|p| match p {
                 PendingWire::Source(q) => PendingInteraction::Source(q.clone()),
                 PendingWire::Consent(a) => PendingInteraction::Consent(a.clone()),
@@ -353,6 +366,16 @@ impl Journal {
             if typed.checkpoint.goal.scope() != scope {
                 return Err(SessionError::StorageUnavailable);
             }
+            if typed.checkpoint.effect_claim.is_some()
+                && let Some(accepted) = &typed.checkpoint.accepted_consent
+                && !self.grants.iter().any(|row| {
+                    row.reference == accepted.record().0
+                        && &row.binding == accepted.binding()
+                        && &row.issuer == accepted.issuer()
+                })
+            {
+                return Err(SessionError::StorageUnavailable);
+            }
             if s.checkpoint
                 .snapshot
                 .command_outcome
@@ -395,6 +418,83 @@ impl Journal {
                 // would recursively enter the same connection/transaction.
                 decode_before_record(before, &record.bytes, before.validated_at_ms)
                     .map_err(|_| SessionError::StorageUnavailable)?;
+            }
+            if let Some(model) = &s.checkpoint.model_proposal
+                && let Some(reference) = &model.result
+            {
+                let record = self
+                    .records
+                    .iter()
+                    .find(|record| {
+                        record.owner == s.checkpoint.owner
+                            && record.reference == *reference
+                            && record.kind == RecordKind::ModelProposal
+                    })
+                    .ok_or(SessionError::StorageUnavailable)?;
+                decode_session_proposal(model, &record.bytes)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+            }
+            if let Some(effect) = &s.checkpoint.effect_claim
+                && let Some(after) = &effect.after
+            {
+                let record = self
+                    .records
+                    .iter()
+                    .find(|record| {
+                        record.owner == s.checkpoint.owner
+                            && record.reference == after.record
+                            && record.kind == RecordKind::CompleteAfter
+                    })
+                    .ok_or(SessionError::StorageUnavailable)?;
+                let before = s
+                    .checkpoint
+                    .prepared_before
+                    .as_ref()
+                    .ok_or(SessionError::StorageUnavailable)?;
+                decode_effect_after(effect, before, &record.bytes)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+            }
+            for step in &s.checkpoint.completed_steps {
+                let after = step
+                    .effect
+                    .after
+                    .as_ref()
+                    .ok_or(SessionError::StorageUnavailable)?;
+                let proposal = step
+                    .proposal
+                    .result
+                    .as_ref()
+                    .ok_or(SessionError::StorageUnavailable)?;
+                let load = |reference: &RecordRef, kind: RecordKind| {
+                    self.records
+                        .iter()
+                        .find(|record| {
+                            record.owner == s.checkpoint.owner
+                                && &record.reference == reference
+                                && record.kind == kind
+                        })
+                        .map(|record| record.bytes.as_slice())
+                        .ok_or(SessionError::StorageUnavailable)
+                };
+                decode_before_record(
+                    &step.before,
+                    load(&step.before.record, RecordKind::CompleteBefore)?,
+                    step.before.validated_at_ms,
+                )
+                .map_err(|_| SessionError::StorageUnavailable)?;
+                decode_session_proposal(&step.proposal, load(proposal, RecordKind::ModelProposal)?)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+                decode_effect_after(
+                    &step.effect,
+                    &step.before,
+                    load(&after.record, RecordKind::CompleteAfter)?,
+                )
+                .map_err(|_| SessionError::StorageUnavailable)?;
+                if !self.grants.iter().any(|grant| {
+                    grant.reference == step.consent.0 && grant.binding == step.effect.action
+                }) {
+                    return Err(SessionError::StorageUnavailable);
+                }
             }
             for (reference, kind) in [
                 (&s.checkpoint.artifact, RecordKind::Artifact),
@@ -447,6 +547,61 @@ impl Journal {
                                 .prepared_before
                                 .as_ref()
                                 .is_some_and(|before| before.record == r.reference)
+                            || session.checkpoint.owner == r.owner
+                                && session
+                                    .checkpoint
+                                    .completed_steps
+                                    .iter()
+                                    .any(|step| step.before.record == r.reference)
+                    })
+                    .count()
+                    != 1
+            {
+                return Err(SessionError::StorageUnavailable);
+            }
+            if r.kind == RecordKind::ModelProposal
+                && self
+                    .sessions
+                    .iter()
+                    .filter(|session| {
+                        session.checkpoint.owner == r.owner
+                            && session
+                                .checkpoint
+                                .model_proposal
+                                .as_ref()
+                                .and_then(|model| model.result.as_ref())
+                                == Some(&r.reference)
+                            || session.checkpoint.owner == r.owner
+                                && session
+                                    .checkpoint
+                                    .completed_steps
+                                    .iter()
+                                    .any(|step| step.proposal.result.as_ref() == Some(&r.reference))
+                    })
+                    .count()
+                    != 1
+            {
+                return Err(SessionError::StorageUnavailable);
+            }
+            if r.kind == RecordKind::CompleteAfter
+                && self
+                    .sessions
+                    .iter()
+                    .filter(|session| {
+                        session.checkpoint.owner == r.owner
+                            && session
+                                .checkpoint
+                                .effect_claim
+                                .as_ref()
+                                .and_then(|effect| effect.after.as_ref())
+                                .is_some_and(|after| after.record == r.reference)
+                            || session.checkpoint.owner == r.owner
+                                && session.checkpoint.completed_steps.iter().any(|step| {
+                                    step.effect
+                                        .after
+                                        .as_ref()
+                                        .is_some_and(|after| after.record == r.reference)
+                                })
                     })
                     .count()
                     != 1
@@ -489,10 +644,41 @@ impl Journal {
 #[derive(Clone)]
 pub struct PostgresSessionStore {
     store: CognitiveStore,
+    verified_journal: Arc<Mutex<Option<(String, Journal)>>>,
 }
 impl PostgresSessionStore {
     pub fn new(store: CognitiveStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            verified_journal: Arc::default(),
+        }
+    }
+    fn read<R>(
+        &self,
+        operation: impl FnOnce(&Journal) -> Result<R, SessionError>,
+    ) -> Result<R, SessionError> {
+        self.store.inspect("task-sessions-v2", |row| {
+            let Some((payload, digest)) = row else {
+                return operation(&Journal::initial());
+            };
+            let mut verified = self
+                .verified_journal
+                .lock()
+                .map_err(|_| SessionError::StorageUnavailable)?;
+            // The database read verifies the exact bytes under its row lock.
+            // Reuse their validation while the same journal digest is current.
+            if let Some((prior, journal)) = verified.as_ref()
+                && prior == digest
+            {
+                return operation(journal);
+            }
+            let journal: Journal =
+                serde_json::from_str(payload).map_err(|_| SessionError::StorageUnavailable)?;
+            journal.validate(self.store.scope())?;
+            let result = operation(&journal);
+            *verified = Some((digest.to_owned(), journal));
+            result
+        })
     }
     fn run<R>(
         &self,
@@ -511,7 +697,7 @@ impl PostgresSessionStore {
         owner: &OwnerBinding,
         reference: &ConsentRecordRef,
     ) -> Result<ConsentStatus, SessionError> {
-        self.run(|j| {
+        self.read(|j| {
             let g = j
                 .grants
                 .iter()
@@ -625,11 +811,23 @@ impl PostgresSessionStore {
             }
             // Pure compilation has no external effect; replacing the fence stops
             // all later result commits from an outstanding compiler.
-            next.snapshot.state = SessionState::Failed;
+            let uncertain = next
+                .effect_claim
+                .as_ref()
+                .is_some_and(|claim| claim.claim_revision.is_some());
+            next.snapshot.state = if uncertain {
+                SessionState::OutcomeUnknown
+            } else {
+                SessionState::Failed
+            };
             next.snapshot.pending = None;
             next.pending = None;
             next.lease_until_ms = None;
-            next.snapshot.dispatch_knowledge = DispatchKnowledge::Stopped;
+            next.snapshot.dispatch_knowledge = if uncertain {
+                DispatchKnowledge::Unknown
+            } else {
+                DispatchKnowledge::Stopped
+            };
             next.validate()?;
             j.sessions[i] = StoredSession {
                 checkpoint: Checkpoint::from_typed(&next),
@@ -649,10 +847,10 @@ impl SessionJournalPort for PostgresSessionStore {
         owner: &OwnerBinding,
         session: &SessionId,
     ) -> Result<FencedSession, SessionError> {
-        self.run(|j| j.sessions[j.index(owner, session)?].typed())
+        self.read(|j| j.sessions[j.index(owner, session)?].typed())
     }
     fn command_outcome(&self, key: &CommandKey) -> Result<CommandOutcome, SessionError> {
-        self.run(|j| {
+        self.read(|j| {
             j.commands
                 .iter()
                 .find(|c| c.key == *key)
@@ -758,6 +956,24 @@ impl SessionJournalPort for PostgresSessionStore {
                         .prepared_before
                         .as_ref()
                         .map(|before| &before.record),
+                    RecordKind::ModelProposal => transition
+                        .next
+                        .model_proposal
+                        .as_ref()
+                        .and_then(|model| model.result.as_ref()),
+                    RecordKind::CompleteAfter => transition
+                        .next
+                        .effect_claim
+                        .as_ref()
+                        .and_then(|claim| claim.after.as_ref())
+                        .or_else(|| {
+                            transition
+                                .next
+                                .completed_steps
+                                .last()
+                                .and_then(|step| step.effect.after.as_ref())
+                        })
+                        .map(|after| &after.record),
                 };
                 if target != Some(&record.reference) {
                     return Err(SessionError::InvalidState);
@@ -812,7 +1028,7 @@ impl ArtifactStoragePort for PostgresSessionStore {
         owner: &OwnerBinding,
         reference: &RecordRef,
     ) -> Result<Vec<u8>, SessionError> {
-        self.run(|j| {
+        self.read(|j| {
             j.records
                 .iter()
                 .find(|r| r.owner == *owner && r.reference == *reference)
@@ -827,7 +1043,7 @@ impl SessionRepositoryPort for PostgresSessionStore {
         owner: &OwnerBinding,
         reference: &RecordRef,
     ) -> Result<RecordKind, SessionError> {
-        self.run(|j| {
+        self.read(|j| {
             j.records
                 .iter()
                 .find(|r| r.owner == *owner && r.reference == *reference)

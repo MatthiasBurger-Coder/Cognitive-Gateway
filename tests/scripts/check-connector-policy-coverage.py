@@ -7,6 +7,7 @@ EXPECTED = (
     "crates/gateway-application/src/connectors.rs",
     "crates/gateway-application/src/connector_policy.rs",
     "crates/gateway-application/src/connector_proposals.rs",
+    "crates/gateway-daemon/src/mcp_client/host_proposals.rs",
 )
 
 

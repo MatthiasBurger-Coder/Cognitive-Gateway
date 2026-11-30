@@ -1,10 +1,13 @@
 use super::{protocol::Session, transport::TransportFactory, *};
 pub use gateway_application::connectors::ConnectorAdmissionPort as ConnectorAdmission;
+#[path = "host_proposals.rs"]
+mod proposals;
 use gateway_application::{
     connector_manifest::{CompatibilityDecision, ConnectorCompatibilityProfile, ConnectorManifest},
     connectors::*,
 };
 use gateway_domain::{CapabilityId, SourceId, TypedValue};
+pub use proposals::AuthorizedMcpProposal;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -300,6 +303,20 @@ impl McpConnectorHost {
         context: &CallContext,
         preflight: Option<&DispatchPreflight<'_>>,
     ) -> Result<ConnectorObservation, ConnectorFailure> {
+        let dispatch = self.authorize(request, source, context)?;
+        if let Some(preflight) = preflight {
+            preflight(&dispatch)?;
+        }
+        self.runtime
+            .dispatch_guarded(&dispatch, source, context, preflight)
+    }
+
+    fn authorize(
+        &self,
+        request: &ConnectorRequest,
+        source: Option<&SourceId>,
+        context: &CallContext,
+    ) -> Result<ConnectorDispatch, ConnectorFailure> {
         context
             .check()
             .map_err(|e| e.failure(&request.correlation, ConnectorEffect::NotDispatched))?;
@@ -316,11 +333,7 @@ impl McpConnectorHost {
                 Error::Configuration.failure(&request.correlation, ConnectorEffect::NotDispatched)
             );
         }
-        if let Some(preflight) = preflight {
-            preflight(&dispatch)?;
-        }
-        self.runtime
-            .dispatch_guarded(&dispatch, source, context, preflight)
+        Ok(dispatch)
     }
     pub(crate) fn discover_with_context_and_preflight(
         &self,
@@ -353,6 +366,20 @@ impl McpConnectorHost {
         self.runtime
             .tool_schema(target, capability, inventory_revision)
     }
+}
+
+fn dispatch_time_remaining(dispatch: &ConnectorDispatch) -> Result<Duration, ConnectorFailure> {
+    u64::try_from(dispatch.deadline.seconds())
+        .ok()
+        .and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s)))
+        .and_then(|d| d.duration_since(SystemTime::now()).ok())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| {
+            Error::Timeout.failure(
+                &dispatch.request.correlation,
+                ConnectorEffect::NotDispatched,
+            )
+        })
 }
 impl Runtime {
     fn activate(&self, context: &CallContext) -> Active<'_> {
@@ -466,6 +493,8 @@ impl Runtime {
         let request = &dispatch.request;
         let admission = self.admission.clone();
         let guard_target = self.target.clone();
+        // The supplied quote guard runs first. Check current admission once
+        // before the supplied final resource guard at each I/O boundary.
         let mut context = supplied.with_guard(Arc::new(move || {
             admission
                 .admit_target(&guard_target)
@@ -484,18 +513,10 @@ impl Runtime {
                     .map_err(|failure| Error::SessionDenied(failure.code))
             }));
         }
-        let remaining = u64::try_from(dispatch.deadline.seconds())
-            .ok()
-            .and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s)))
-            .and_then(|d| d.duration_since(SystemTime::now()).ok());
-        if remaining.is_none_or(|d| d.is_zero()) {
-            return Err(
-                Error::Timeout.failure(&request.correlation, ConnectorEffect::NotDispatched)
-            );
-        }
+        let remaining = dispatch_time_remaining(dispatch)?;
         context.deadline = context
             .deadline
-            .min(Instant::now() + remaining.unwrap_or_default().min(self.limits.call_timeout));
+            .min(Instant::now() + remaining.min(self.limits.call_timeout));
         self.check_target(&request.target, &request.correlation)?;
         if let Some(preflight) = preflight {
             preflight(dispatch)?;
@@ -518,7 +539,7 @@ impl Runtime {
             return Err(error.failure(&request.correlation, ConnectorEffect::NotDispatched));
         }
         let result = self.prepare(&state, dispatch, source);
-        let operation =
+        let (operation, _) =
             result.map_err(|e| e.failure(&request.correlation, ConnectorEffect::NotDispatched))?;
         self.admission.revalidate(dispatch, source)?;
         if let Some(preflight) = preflight {
@@ -579,12 +600,12 @@ impl Runtime {
             }
         }
     }
-    fn prepare(
+    fn prepare<'a>(
         &self,
-        state: &State,
+        state: &'a State,
         dispatch: &ConnectorDispatch,
         source: Option<&SourceId>,
-    ) -> Result<WireOperation, Error> {
+    ) -> Result<(WireOperation, &'a ProtocolInventory), Error> {
         state.session.ready()?;
         let inventory = state.canonical.as_ref().ok_or(Error::InventoryChanged)?;
         let request = &dispatch.request;
@@ -611,8 +632,33 @@ impl Runtime {
             WireOperation::Resource { .. } if source.is_some() => (),
             _ => return Err(Error::Schema),
         }
-        Ok(operation)
+        Ok((operation, wire))
     }
+    fn validate_tool(
+        &self,
+        inventory: &ProtocolInventory,
+        name: &str,
+        arguments: &BTreeMap<NonEmptyText, TypedValue>,
+    ) -> Result<(Value, Option<Value>), Error> {
+        self.factory.permits_tool(
+            self.target.connector.as_str(),
+            self.manifest.server_id(),
+            name,
+        )?;
+        let tool = inventory
+            .tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some(name))
+            .ok_or(Error::Schema)?;
+        let arguments = arguments
+            .iter()
+            .map(|(key, value)| Ok((key.as_str().to_owned(), typed(value)?)))
+            .collect::<Result<_, Error>>()?;
+        let arguments = Value::Object(arguments);
+        super::schema::accepts(&tool["inputSchema"], &arguments)?;
+        Ok((arguments, tool.get("outputSchema").cloned()))
+    }
+
     fn execute(
         &self,
         session: &mut Session,
@@ -622,23 +668,8 @@ impl Runtime {
         let inventory = session.inventory.as_ref().ok_or(Error::InventoryChanged)?;
         match operation {
             WireOperation::Tool { name, arguments } => {
-                self.factory.permits_tool(
-                    self.target.connector.as_str(),
-                    self.manifest.server_id(),
-                    &name,
-                )?;
-                let tool = inventory
-                    .tools
-                    .iter()
-                    .find(|t| t["name"].as_str() == Some(&name))
-                    .ok_or(Error::Schema)?;
-                let input_schema = tool["inputSchema"].clone();
-                let output_schema = tool.get("outputSchema").cloned();
-                let arguments: serde_json::Map<String, Value> = arguments
-                    .iter()
-                    .map(|(key, value)| Ok((key.as_str().to_owned(), typed(value)?)))
-                    .collect::<Result<_, Error>>()?;
-                super::schema::accepts(&input_schema, &Value::Object(arguments.clone()))?;
+                let (arguments, output_schema) =
+                    self.validate_tool(inventory, &name, &arguments)?;
                 let result = session.rpc(
                     "tools/call",
                     json!({"name":name,"arguments":arguments}),
@@ -950,17 +981,6 @@ impl Runtime {
                 .admit_target(&guard_target)
                 .map_err(|failure| Error::SessionDenied(failure.code))
         }));
-        if preflight.is_some() {
-            let admission = self.admission.clone();
-            let target = target.clone();
-            // Current target admission runs after quote callbacks and before
-            // the final exact resource join on every bounded I/O check.
-            context = context.with_guard(Arc::new(move || {
-                admission
-                    .admit_target(&target)
-                    .map_err(|failure| Error::SessionDenied(failure.code))
-            }));
-        }
         context.deadline = context
             .deadline
             .min(Instant::now() + self.limits.call_timeout);

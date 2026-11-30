@@ -14,11 +14,16 @@ use crate::{
     },
     output_verification::VerifiedOutput,
     prompt_ir::{InvocationAdmissionPort, InvocationIr},
+    sessions::{
+        ActionBinding, ConsentStatus, InteractionAuthorityPort, RecordRef, Revision, SessionError,
+        VerifiedConsent, content_reference,
+    },
 };
 use gateway_domain::{
-    NonEmptyText, PlanStepId, ResolvedReference, TaskId, TypedValue,
+    ContentDigest, NonEmptyText, PlanStepId, ResolvedReference, TaskId, TypedValue,
     output_verification::ToolCallProposal, prompt_ir::InvocationIrIdentity,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Trusted current-session binding. The implementation must revalidate the
@@ -178,6 +183,7 @@ fn bind_canonical_data(
     {
         return Err(ProposalError::StaleInvocation);
     }
+    let correlation = proposal_correlation(identity, proposal, ordinal, &binding)?;
     Ok(BoundConnectorProposal {
         request: ConnectorRequest {
             target: inventory.target.clone(),
@@ -188,7 +194,7 @@ fn bind_canonical_data(
             task: task.id.clone(),
             step: binding.step,
             execution: binding.execution,
-            correlation: proposal_correlation(identity, proposal, ordinal)?,
+            correlation,
         },
     })
 }
@@ -197,12 +203,17 @@ fn proposal_correlation(
     identity: &InvocationIrIdentity,
     proposal: &ToolCallProposal,
     ordinal: usize,
+    binding: &ConnectorSessionBinding,
 ) -> Result<NonEmptyText, ProposalError> {
     // Equal argument payloads can intentionally describe distinct ordered
     // effects. The actual native identity and ordinal bind each instance.
     let bytes = serde_json::to_vec(&(
-        "cg.connector-proposal-correlation/2.0",
+        "cg.connector-proposal-correlation/3.0",
         identity,
+        binding.target.connector.as_str(),
+        binding.target.scope.as_str(),
+        binding.step.as_str(),
+        binding.execution.as_str(),
         ordinal,
         proposal,
     ))
@@ -238,11 +249,117 @@ fn typed_arguments(
         .collect()
 }
 
+#[derive(Clone)]
 pub struct BoundConnectorProposal {
     pub request: ConnectorRequest,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Serializable coordinates for an exact ordered batch. This is suitable for
+/// binding a consent record and does not grant connector authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalBatchBinding {
+    invocation: InvocationIrIdentity,
+    ordered_requests: Vec<ContentDigest>,
+}
+
+impl ProposalBatchBinding {
+    pub fn invocation_id(&self) -> &gateway_domain::ReferenceId {
+        &self.invocation.invocation_id
+    }
+
+    pub(crate) fn invocation_digest(&self) -> &ContentDigest {
+        &self.invocation.invocation_digest
+    }
+
+    pub fn ordered_requests(&self) -> &[ContentDigest] {
+        &self.ordered_requests
+    }
+
+    /// The session attaches these references to its current action binding.
+    /// Both references cover ordered requests, whose digests include all
+    /// canonical typed arguments and execution coordinates.
+    pub fn action_references(&self) -> Result<(RecordRef, RecordRef), SessionError> {
+        if self.ordered_requests.is_empty() {
+            return Err(SessionError::InvalidInteraction);
+        }
+        let action = serde_json::to_vec(&("cg.connector-proposal-action/1.0", self))
+            .map_err(|_| SessionError::InvalidInput)?;
+        let arguments = serde_json::to_vec(&(
+            "cg.connector-proposal-arguments/1.0",
+            &self.ordered_requests,
+        ))
+        .map_err(|_| SessionError::InvalidInput)?;
+        Ok((
+            content_reference("connector-proposal-action", &action)?,
+            content_reference("connector-proposal-arguments", &arguments)?,
+        ))
+    }
+}
+
+/// Live interaction authority for a batch released by an authenticated
+/// session. The caller obtains `binding` and `accepted_revision` from the
+/// current fenced session and independently reconstructs its authority pins.
+pub struct ConnectorBatchConsent<'a> {
+    pub binding: &'a ActionBinding,
+    pub accepted_revision: Revision,
+    pub grant: &'a VerifiedConsent,
+    pub authority: &'a dyn InteractionAuthorityPort,
+    pub now_ms: &'a dyn Fn() -> Result<u64, SessionError>,
+}
+
+impl ConnectorBatchConsent<'_> {
+    fn validate(&self, batch: &ProposalBatchBinding) -> Result<(), ProposalError> {
+        let (action, arguments) = batch
+            .action_references()
+            .map_err(|_| ProposalError::InvalidProposal)?;
+        if self.binding.action != action || self.binding.arguments != arguments {
+            return Err(ProposalError::StaleInvocation);
+        }
+        let status = self
+            .authority
+            .live_status(self.grant)
+            .map_err(|_| ProposalError::PolicyDenied)?;
+        let live = matches!(status, ConsentStatus::Granted(grant) if grant.as_ref() == self.grant);
+        self.grant
+            .check_dispatch(
+                self.binding,
+                self.accepted_revision,
+                (self.now_ms)().map_err(|_| ProposalError::PolicyDenied)?,
+                !live,
+            )
+            .map_err(|_| ProposalError::PolicyDenied)
+    }
+}
+
+/// Proposal-capable connector adapters must authorize without invoking a tool.
+/// The returned authorization is tied to the exact request and can be consumed
+/// once. The ordinary connector application API remains available to other callers.
+pub trait ConnectorProposalDispatchPort {
+    type Authorization<'a>: ConnectorProposalAuthorization
+    where
+        Self: 'a;
+
+    fn authorize_proposal(
+        &self,
+        request: &ConnectorRequest,
+    ) -> Result<Self::Authorization<'_>, ConnectorFailure>;
+}
+
+pub trait ConnectorProposalAuthorization {
+    /// Recheck current inventory, policy and consent without starting an effect.
+    fn validate(&self) -> Result<(), ConnectorFailure>;
+
+    /// Revalidate the exact authorization and the originating session before
+    /// transport can send the request.
+    fn invoke(
+        self,
+        validate_session: &dyn Fn() -> Result<(), ConnectorFailure>,
+    ) -> Result<ConnectorObservation, ConnectorFailure>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProposalError {
     StaleInvocation,
     InvalidProposal,
@@ -281,52 +398,228 @@ impl<B, C> ConnectorProposalDispatcher<B, C> {
     }
 }
 
-impl<B: ConnectorProposalBindingPort, C: ConnectorApplicationPort>
+fn check_verified(
+    invocation: &InvocationIr,
+    verified: &VerifiedOutput,
+) -> Result<(), ProposalError> {
+    if verified.record().admitted_invocation != invocation.identity()
+        || verified.output().data().invocation != invocation.identity()
+    {
+        return Err(ProposalError::StaleInvocation);
+    }
+    Ok(())
+}
+
+pub fn connector_proposal_batch_binding(
+    invocation: &InvocationIr,
+    pending: &[BoundConnectorProposal],
+) -> Result<ProposalBatchBinding, ProposalError> {
+    let ordered_requests = pending
+        .iter()
+        .map(|bound| {
+            crate::sessions::connector_request_digest(&bound.request)
+                .map_err(|_| ProposalError::InvalidProposal)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(ProposalBatchBinding {
+        invocation: invocation.identity(),
+        ordered_requests,
+    })
+}
+
+/// Deterministic binding against a supplied inventory. The caller owns
+/// provenance and must rebind against fresh discovery before any dispatch.
+pub fn bind_connector_proposals(
+    invocation: &InvocationIr,
+    verified: &VerifiedOutput,
+    binding: &ConnectorSessionBinding,
+    inventory: &ConnectorInventory,
+) -> Result<Vec<BoundConnectorProposal>, ProposalError> {
+    check_verified(invocation, verified)?;
+    let task = &invocation.prepared().invocation().data().task;
+    verified
+        .output()
+        .data()
+        .tools
+        .iter()
+        .enumerate()
+        .map(|(ordinal, proposal)| {
+            let tool = invocation
+                .prompt()
+                .tools()
+                .get(&proposal.capability.id)
+                .ok_or(ProposalError::InvalidProposal)?;
+            bind_canonical_data(
+                &invocation.identity(),
+                task,
+                tool,
+                proposal,
+                ordinal,
+                ConnectorSessionBinding {
+                    target: binding.target.clone(),
+                    step: binding.step.clone(),
+                    execution: binding.execution.clone(),
+                },
+                inventory,
+            )
+        })
+        .collect()
+}
+
+impl<B: ConnectorProposalBindingPort, C> ConnectorProposalDispatcher<B, C> {
+    /// Resolve verified proposal data to consent coordinates before any tool
+    /// call. Discovery is allowed and connector authorization is deferred.
+    pub fn prepare(
+        &self,
+        invocation: &InvocationIr,
+        verified: &VerifiedOutput,
+    ) -> Result<ProposalBatchBinding, ProposalError> {
+        check_verified(invocation, verified)?;
+        let requests = self
+            .bind_proposals(invocation, verified)
+            .map_err(|(_, error)| error)?;
+        for request in &requests {
+            self.binder.validate_bound_current(invocation, request)?;
+        }
+        connector_proposal_batch_binding(invocation, &requests)
+    }
+
+    fn bind_proposals(
+        &self,
+        invocation: &InvocationIr,
+        verified: &VerifiedOutput,
+    ) -> Result<Vec<BoundConnectorProposal>, (usize, ProposalError)> {
+        let proposals = &verified.output().data().tools;
+        let mut pending = Vec::with_capacity(proposals.len());
+        for (ordinal, proposal) in proposals.iter().enumerate() {
+            let failure = |error| (ordinal, error);
+            self.binder.validate_current(invocation).map_err(failure)?;
+            let bound = self
+                .binder
+                .bind(invocation, proposal, ordinal)
+                .map_err(failure)?;
+            validate_bound(invocation, proposal, &bound).map_err(failure)?;
+            // Discovery can change the originating invocation or coordinates.
+            self.binder
+                .validate_bound_current(invocation, &bound)
+                .map_err(failure)?;
+            pending.push(bound);
+        }
+        Ok(pending)
+    }
+}
+
+impl<B: ConnectorProposalBindingPort, C: ConnectorProposalDispatchPort>
     ConnectorProposalDispatcher<B, C>
 {
-    /// Dispatch proposals only from a `VerifiedOutput` produced for this exact
-    /// admitted IR. Calls run in proposal order and stop at the first failure.
-    /// Each request crosses the connector application's current policy gate.
+    /// Bind and authorize the entire verified batch before the first tool call.
     pub fn dispatch(
         &self,
         invocation: &InvocationIr,
         verified: &VerifiedOutput,
     ) -> Result<ProposalBatch, ProposalError> {
-        if verified.record().admitted_invocation != invocation.identity()
-            || verified.output().data().invocation != invocation.identity()
-        {
-            return Err(ProposalError::StaleInvocation);
-        }
-        let proposals = &verified.output().data().tools;
+        self.dispatch_batch(invocation, verified, None, None)
+    }
+
+    /// Rebind live proposal data and compare it to the exact ordered batch
+    /// retained before approval. The connector still checks current consent,
+    /// policy and inventory for every request.
+    pub fn dispatch_prepared(
+        &self,
+        invocation: &InvocationIr,
+        verified: &VerifiedOutput,
+        expected: &ProposalBatchBinding,
+    ) -> Result<ProposalBatch, ProposalError> {
+        self.dispatch_batch(invocation, verified, Some(expected), None)
+    }
+
+    /// Release only the batch approved by the current interaction authority.
+    /// Native connector policy and consent checks still run for each request.
+    pub fn dispatch_approved(
+        &self,
+        invocation: &InvocationIr,
+        verified: &VerifiedOutput,
+        expected: &ProposalBatchBinding,
+        consent: &ConnectorBatchConsent<'_>,
+    ) -> Result<ProposalBatch, ProposalError> {
+        self.dispatch_batch(invocation, verified, Some(expected), Some(consent))
+    }
+
+    fn dispatch_batch(
+        &self,
+        invocation: &InvocationIr,
+        verified: &VerifiedOutput,
+        expected: Option<&ProposalBatchBinding>,
+        consent: Option<&ConnectorBatchConsent<'_>>,
+    ) -> Result<ProposalBatch, ProposalError> {
+        check_verified(invocation, verified)?;
         let mut batch = ProposalBatch {
             invocation: invocation.identity().invocation_digest,
             all_calls_returned: false,
-            results: Vec::with_capacity(proposals.len()),
+            results: Vec::with_capacity(verified.output().data().tools.len()),
             failure: None,
         };
-        for (ordinal, proposal) in proposals.iter().enumerate() {
-            if let Err(error) = self.binder.validate_current(invocation) {
-                batch.failure = Some((ordinal, error));
+        let pending = match self.bind_proposals(invocation, verified) {
+            Ok(pending) => pending,
+            Err(failure) => {
+                batch.failure = Some(failure);
                 return Ok(batch);
             }
-            let bound = match self.binder.bind(invocation, proposal, ordinal) {
-                Ok(bound) => bound,
+        };
+        let validate_consent = || {
+            if let Some((consent, expected)) = consent.zip(expected) {
+                consent.validate(expected)?;
+            }
+            Ok(())
+        };
+        if let Some(expected) = expected {
+            if expected != &connector_proposal_batch_binding(invocation, &pending)? {
+                return Err(ProposalError::StaleInvocation);
+            }
+            if consent.is_some_and(|approval| {
+                pending
+                    .iter()
+                    .any(|bound| bound.request.step.as_str() != approval.binding.step.as_str())
+            }) {
+                return Err(ProposalError::StaleInvocation);
+            }
+            validate_consent()?;
+        }
+        let mut authorized = Vec::with_capacity(pending.len());
+        for (ordinal, bound) in pending.into_iter().enumerate() {
+            match self.connectors.authorize_proposal(&bound.request) {
+                Ok(authorization) => authorized.push((bound, authorization)),
                 Err(error) => {
-                    batch.failure = Some((ordinal, error));
+                    batch.failure = Some((ordinal, ProposalError::Connector(error)));
                     return Ok(batch);
                 }
+            }
+        }
+        // Later authorization can invalidate an earlier grant or its session
+        // binding. Recheck every prepared call before releasing the first.
+        for (ordinal, (bound, authorization)) in authorized.iter().enumerate() {
+            let current = authorization
+                .validate()
+                .map_err(ProposalError::Connector)
+                .and_then(|()| self.binder.validate_bound_current(invocation, bound))
+                .and_then(|()| validate_consent());
+            if let Err(error) = current {
+                batch.failure = Some((ordinal, error));
+                return Ok(batch);
+            }
+        }
+        for (ordinal, (bound, authorization)) in authorized.into_iter().enumerate() {
+            let validate_session = || {
+                self.binder
+                    .validate_bound_current(invocation, &bound)
+                    .and_then(|()| validate_consent())
+                    .map_err(|_| ConnectorFailure {
+                        code: crate::connectors::ConnectorFailureCode::PermissionDenied,
+                        effect: crate::connectors::ConnectorEffect::NotDispatched,
+                        correlation: bound.request.correlation.clone(),
+                    })
             };
-            if let Err(error) = validate_bound(invocation, proposal, &bound) {
-                batch.failure = Some((ordinal, error));
-                return Ok(batch);
-            }
-            // Discovery callbacks can revoke the originating invocation or
-            // change its host coordinates. Recheck both before dispatch.
-            if let Err(error) = self.binder.validate_bound_current(invocation, &bound) {
-                batch.failure = Some((ordinal, error));
-                return Ok(batch);
-            }
-            match self.connectors.invoke(&bound.request) {
+            match authorization.invoke(&validate_session) {
                 Ok(observation) => {
                     if ConnectorResult::validate_for_request(&bound.request, &observation).is_err()
                     {

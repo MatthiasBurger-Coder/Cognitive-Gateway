@@ -161,7 +161,8 @@ pub enum ConnectorObservationBasis {
 }
 
 /// Effect uncertainty survives failures, including cancellation and disconnection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConnectorEffect {
     NotDispatched,
     NoMutation,
@@ -170,7 +171,8 @@ pub enum ConnectorEffect {
 }
 
 /// Content-free application diagnostic vocabulary; raw errors stay in outer adapters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConnectorFailureCode {
     Unavailable,
     AuthenticationFailed,
@@ -195,7 +197,8 @@ pub enum ConnectorFailureCode {
     Backpressure,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConnectorFailure {
     pub code: ConnectorFailureCode,
     pub effect: ConnectorEffect,

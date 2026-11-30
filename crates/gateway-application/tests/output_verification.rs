@@ -1017,32 +1017,44 @@ struct Cg09GatedProposalConnector {
     transport: ProposalConnector,
     authorized: std::sync::Arc<Mutex<Vec<ConnectorRequest>>>,
 }
-impl ConnectorApplicationPort for Cg09GatedProposalConnector {
-    fn discover(&self, target: &ConnectorTarget) -> Result<ConnectorInventory, ConnectorFailure> {
-        self.transport.discover(target)
-    }
-    fn invoke(&self, request: &ConnectorRequest) -> Result<ConnectorObservation, ConnectorFailure> {
-        let dispatch = self.admission.authorize(request, None)?;
-        self.admission.revalidate(&dispatch, None)?;
-        self.authorized
-            .lock()
-            .unwrap()
-            .push(dispatch.request.clone());
-        self.transport.invoke(&dispatch.request)
-    }
-    fn read_resource(
+impl ConnectorProposalDispatchPort for Cg09GatedProposalConnector {
+    type Authorization<'a> = Cg09ProposalAuthorization<'a>;
+
+    fn authorize_proposal(
         &self,
         request: &ConnectorRequest,
-        source: &SourceId,
-    ) -> Result<ConnectorObservation, ConnectorFailure> {
-        self.transport.read_resource(request, source)
+    ) -> Result<Self::Authorization<'_>, ConnectorFailure> {
+        Ok(Cg09ProposalAuthorization {
+            host: self,
+            dispatch: self.admission.authorize(request, None)?,
+        })
     }
-    fn lifecycle(
-        &self,
-        target: &ConnectorTarget,
-        command: ConnectorLifecycleCommand,
-    ) -> Result<ConnectorLifecycleState, ConnectorFailure> {
-        self.transport.lifecycle(target, command)
+}
+
+struct Cg09ProposalAuthorization<'a> {
+    host: &'a Cg09GatedProposalConnector,
+    dispatch: ConnectorDispatch,
+}
+
+impl ConnectorProposalAuthorization for Cg09ProposalAuthorization<'_> {
+    fn validate(&self) -> Result<(), ConnectorFailure> {
+        self.host
+            .admission
+            .validate_current_dispatch(&self.dispatch, None)
+    }
+
+    fn invoke(
+        self,
+        validate_session: &dyn Fn() -> Result<(), ConnectorFailure>,
+    ) -> Result<ConnectorObservation, ConnectorFailure> {
+        self.host.admission.revalidate(&self.dispatch, None)?;
+        validate_session()?;
+        self.host
+            .authorized
+            .lock()
+            .unwrap()
+            .push(self.dispatch.request.clone());
+        self.host.transport.invoke(&self.dispatch.request)
     }
 }
 
@@ -1191,6 +1203,39 @@ impl ConnectorApplicationPort for ProposalConnector {
         _: ConnectorLifecycleCommand,
     ) -> Result<ConnectorLifecycleState, ConnectorFailure> {
         unreachable!()
+    }
+}
+
+impl ConnectorProposalDispatchPort for ProposalConnector {
+    type Authorization<'a> = FixtureProposalAuthorization<'a>;
+
+    fn authorize_proposal(
+        &self,
+        request: &ConnectorRequest,
+    ) -> Result<Self::Authorization<'_>, ConnectorFailure> {
+        Ok(FixtureProposalAuthorization {
+            connector: self,
+            request: request.clone(),
+        })
+    }
+}
+
+struct FixtureProposalAuthorization<'a> {
+    connector: &'a ProposalConnector,
+    request: ConnectorRequest,
+}
+
+impl ConnectorProposalAuthorization for FixtureProposalAuthorization<'_> {
+    fn validate(&self) -> Result<(), ConnectorFailure> {
+        Ok(())
+    }
+
+    fn invoke(
+        self,
+        validate_session: &dyn Fn() -> Result<(), ConnectorFailure>,
+    ) -> Result<ConnectorObservation, ConnectorFailure> {
+        validate_session()?;
+        self.connector.invoke(&self.request)
     }
 }
 
@@ -1581,10 +1626,11 @@ fn verified_proposals_dispatch_in_order_and_do_not_claim_goal_completion() {
 }
 
 #[test]
-fn proposal_binding_failure_after_an_effect_retains_partial_result() {
+fn binding_failure_in_later_proposal_prevents_every_call() {
     let (ir, host) = connector_fixture();
     let verified = verified_tools(&ir, &host);
     let connector = proposal_connector(&ir, None);
+    let calls = connector.calls.clone();
     let dispatcher = ConnectorProposalDispatcher::new(
         ProposalBinder {
             bad_ordinal: Some(1),
@@ -1596,7 +1642,8 @@ fn proposal_binding_failure_after_an_effect_retains_partial_result() {
     );
     let batch = dispatcher.dispatch(&ir, &verified).unwrap();
     assert!(!batch.all_calls_returned);
-    assert_eq!(batch.results.len(), 1);
+    assert!(batch.results.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(batch.failure, Some((1, ProposalError::InvalidProposal)));
 }
 
@@ -1644,10 +1691,11 @@ fn stale_invocation_stops_before_connector_dispatch() {
 }
 
 #[test]
-fn binder_denial_after_an_effect_preserves_prior_observation() {
+fn binder_denial_in_later_proposal_prevents_every_call() {
     let (ir, host) = connector_fixture();
     let verified = verified_tools(&ir, &host);
     let connector = proposal_connector(&ir, None);
+    let calls = connector.calls.clone();
     let dispatcher = ConnectorProposalDispatcher::new(
         ProposalBinder {
             bad_ordinal: None,
@@ -1658,7 +1706,8 @@ fn binder_denial_after_an_effect_preserves_prior_observation() {
         connector,
     );
     let batch = dispatcher.dispatch(&ir, &verified).unwrap();
-    assert_eq!(batch.results.len(), 1);
+    assert!(batch.results.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(batch.failure, Some((1, ProposalError::PolicyDenied)));
 }
 

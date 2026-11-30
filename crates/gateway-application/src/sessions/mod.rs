@@ -17,15 +17,19 @@ pub use journal::*;
 pub use verification::*;
 
 mod connector_goals;
+mod effect_claim;
 mod goal_observation;
 mod pre_execution_goal;
 mod pre_execution_source;
+mod proposal_generation;
 mod resources;
 pub mod scoped_snapshots;
 pub use connector_goals::*;
+pub use effect_claim::*;
 pub use goal_observation::*;
 pub use pre_execution_goal::*;
 pub use pre_execution_source::{ConnectorRequestIdentity, connector_request_digest};
+pub use proposal_generation::*;
 pub use resources::*;
 
 mod before_snapshot;

@@ -1,5 +1,7 @@
 //! Optional HTTP transports for admitted, bounded model invocations. No SDK,
 //! credentials, provider errors or raw response bodies enter canonical records.
+mod proposals;
+
 use gateway_application::{
     invocation_resilience::{
         BoundedInvocationPort, BoundedInvocationRequest, InvocationAttemptResponse,
@@ -144,7 +146,9 @@ impl PromptRendererPort for AdapterRenderer {
     fn identity(&self) -> (ReferenceId, ReferenceId) {
         (
             ReferenceId::new(self.kind.renderer()).expect("static"),
-            ReferenceId::new(if self.registered_role {
+            ReferenceId::new(if proposals::enabled(self.kind, &self.prepared) {
+                proposals::TEMPLATE_VERSION
+            } else if self.registered_role {
                 "9"
             } else if self.task_directive {
                 "8"
@@ -157,6 +161,18 @@ impl PromptRendererPort for AdapterRenderer {
         )
     }
     fn render(&self, input: &RenderInput) -> Result<Value, RenderDiagnostic> {
+        if proposals::enabled(self.kind, &self.prepared) {
+            if self.registered_role {
+                return Err(RenderDiagnostic::RenderingFailed);
+            }
+            return wire(
+                self.kind,
+                &self.prepared,
+                proposals::messages(input),
+                self.runtime_model.as_ref(),
+            )
+            .map_err(|_| RenderDiagnostic::RenderingFailed);
+        }
         let semantic = if self.registered_role {
             crate::prompt_renderers::SemanticRenderer::FileRequestExtractionV1
         } else if self.task_directive {
@@ -176,10 +192,11 @@ impl PromptRendererPort for AdapterRenderer {
 }
 fn controls(kind: AdapterKind, p: &PreparedModelInvocation) -> Result<Value, AdapterDiagnostic> {
     let g = p.effective_generation();
-    if !matches!(
+    let result_only = matches!(
         g.structured_output_mode,
         StructuredOutputMode::Json | StructuredOutputMode::JsonSchema
-    ) || !p.invocation().data().permitted_capabilities.is_empty()
+    ) && p.invocation().data().permitted_capabilities.is_empty();
+    if !(result_only || proposals::enabled(kind, p))
         || g.unexposed_defaults.contains(&GenerationControl::TopK)
             && kind != AdapterKind::LocalServiceV1
     {
@@ -362,6 +379,10 @@ impl HttpModelAdapter {
             return Err(D::InvalidBinding);
         }
         let p = r.ir.prepared();
+        let tool_proposals = proposals::enabled(self.kind, p);
+        if tool_proposals && self.registered_role {
+            return Err(D::CapabilityMismatch);
+        }
         if self
             .runtime_model
             .as_ref()
@@ -382,7 +403,9 @@ impl HttpModelAdapter {
             || r.binding.payload_digest != a.count.payload_digest
             || a.count.profile.renderer.as_str() != self.kind.renderer()
             || a.count.profile.template_version.as_str()
-                != if self.registered_role {
+                != if tool_proposals {
+                    proposals::TEMPLATE_VERSION
+                } else if self.registered_role {
                     "9"
                 } else if self.task_directive {
                     "8"
@@ -418,7 +441,12 @@ impl HttpModelAdapter {
         {
             return Err(D::InvalidResponse);
         }
-        let response: Value = serde_json::from_slice(&raw).map_err(|_| D::InvalidResponse)?;
+        let response: Value = if tool_proposals {
+            crate::mcp_client::json::decode(&raw)
+        } else {
+            serde_json::from_slice(&raw)
+        }
+        .map_err(|_| D::InvalidResponse)?;
         let (actual, content, usage) = match self.kind {
             AdapterKind::LocalServiceV1 => {
                 let model = &p.capability().data().model;
@@ -460,12 +488,13 @@ impl HttpModelAdapter {
             return Err(D::IdentityMismatch);
         }
         let content = content.ok_or(D::InvalidResponse)?;
-        // This adapter supports result-only generation. Bind transport output to
-        // the admitted invocation without asking the model to invent correlation
-        // metadata. Preserve raw JSON bytes so the strict parser still rejects
-        // duplicates, malformed JSON and attempts to escape the result field.
-        let content = format!("{{\"schema_version\":\"1.0\",\"invocation\":{},\"result\":{},\"references\":[],\"tools\":[]}}",
-            serde_json::to_string(&r.ir.identity()).expect("identity JSON"), content).into_bytes();
+        let content = if tool_proposals {
+            proposals::bind(r.ir, content)?
+        } else {
+            // Preserve result bytes for the canonical duplicate-key parser.
+            format!("{{\"schema_version\":\"1.0\",\"invocation\":{},\"result\":{},\"references\":[],\"tools\":[]}}",
+                serde_json::to_string(&r.ir.identity()).expect("identity JSON"), content).into_bytes()
+        };
         if content.len() > r.max_output_bytes {
             return Err(D::OutputLimit);
         }

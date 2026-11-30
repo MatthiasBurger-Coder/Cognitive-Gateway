@@ -24,10 +24,15 @@ pub(super) struct GoalSource {
     pub(super) defs: Arc<ReadonlyDefinitions>,
     pub(super) checkpoint: SessionCheckpoint,
     pub(super) view: ReadonlyAllocationView,
+    pub(super) after: Option<EffectReadback>,
     association: OnceLock<BoundReadAssociation>,
     atomic: OnceLock<super::atomic_association::BoundAtomicRead>,
     start: Mutex<Option<(ContentDigest, UnixTimestamp)>>,
     dispatched: Mutex<Option<ConnectorDispatch>>,
+}
+pub(super) struct EffectReadback {
+    pub(super) request: ConnectorRequest,
+    pub(super) change_id: SourceTimestamp,
 }
 impl GoalSource {
     pub(super) fn new(
@@ -41,6 +46,7 @@ impl GoalSource {
             defs,
             checkpoint,
             view,
+            after: None,
             association: OnceLock::new(),
             atomic: OnceLock::new(),
             start: Mutex::new(None),
@@ -348,10 +354,21 @@ impl ConnectorPolicySource for GoalSource {
             .map_err(|e| failure(e, &d.request.correlation))
     }
     fn record_decision(&self, e: &ConnectorPolicyEvaluation<'_>) -> Result<(), ConnectorFailure> {
-        self.claim
-            .repository()
-            .record_observation_policy_decision(&self.checkpoint.owner, self.view.allocation(), e)
-            .map_err(|err| failure(err, &e.request().correlation))?;
+        let repository = self.claim.repository();
+        let audit = if self.after.is_some() {
+            repository.record_connector_policy_decision(
+                &self.checkpoint.owner,
+                self.view.allocation(),
+                e,
+            )
+        } else {
+            repository.record_observation_policy_decision(
+                &self.checkpoint.owner,
+                self.view.allocation(),
+                e,
+            )
+        };
+        audit.map_err(|err| failure(err, &e.request().correlation))?;
         if e.outcome() == ConnectorPolicyOutcome::Allowed
             && let ConnectorPolicyStage::PreEffect(dispatch) = e.stage()
         {
@@ -405,11 +422,20 @@ impl ScalarResponseAdmission for GoalSource {
             .as_ref()
             .is_some_and(|world| world.read == route.read)
         {
-            return self
-                .atomic
+            self.atomic
                 .get()
                 .ok_or_else(|| response_failure(SessionError::InvalidState, &r.correlation))?
-                .response(r, result);
+                .response(r, result)?;
+            if let Some(after) = &self.after
+                && !matches!(result, ProtocolResult::Tool { structured: Some(value), .. }
+                    if value["change_id"].as_str() == Some(after.change_id.as_str()))
+            {
+                return Err(response_failure(
+                    SessionError::InvalidInteraction,
+                    &r.correlation,
+                ));
+            }
+            return Ok(());
         }
         let association = self
             .association
@@ -471,9 +497,13 @@ impl AcquisitionPort for Arc<GoalSource> {
             uncertainty: Uncertainty::None,
             conflict: ConflictStatus::None,
             partial: false,
-            basis: ConnectorObservationBasis::SourceRead,
+            basis: if self.after.is_some() {
+                ConnectorObservationBasis::IndependentPostEffectRead
+            } else {
+                ConnectorObservationBasis::SourceRead
+            },
             effect: ConnectorEffect::NoMutation,
-            verifies: None,
+            verifies: self.after.as_ref().map(|after| after.request.clone()),
             non_authoritative_raw: None,
         })
     }

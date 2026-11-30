@@ -63,11 +63,30 @@ pub(super) struct GoalClaim {
     store_definition: StoreDefinition,
     repository: PostgresSessionStore,
     expected: FencedSession,
+    purpose: ClaimPurpose,
+}
+#[derive(Clone, Copy)]
+enum ClaimPurpose {
+    Invocation,
+    ProposalReplay,
 }
 impl GoalClaim {
     pub(super) fn capture(
         access: Arc<LocalSessionAccess>,
         checkpoint: &SessionCheckpoint,
+    ) -> Result<Self, SessionError> {
+        Self::capture_for(access, checkpoint, ClaimPurpose::Invocation)
+    }
+    pub(super) fn proposal_replay(
+        access: Arc<LocalSessionAccess>,
+        checkpoint: &SessionCheckpoint,
+    ) -> Result<Self, SessionError> {
+        Self::capture_for(access, checkpoint, ClaimPurpose::ProposalReplay)
+    }
+    fn capture_for(
+        access: Arc<LocalSessionAccess>,
+        checkpoint: &SessionCheckpoint,
+        purpose: ClaimPurpose,
     ) -> Result<Self, SessionError> {
         if access.owner()? != checkpoint.owner {
             return Err(SessionError::ScopeDenied);
@@ -84,12 +103,19 @@ impl GoalClaim {
             store_definition: definition,
             repository,
             expected,
+            purpose,
         };
         result.current()?;
         Ok(result)
     }
     pub(super) fn repository(&self) -> &PostgresSessionStore {
         &self.repository
+    }
+    pub(super) fn validate_fence(&self, fence: FenceToken) -> Result<(), SessionError> {
+        if self.expected.fence != fence {
+            return Err(SessionError::StaleRevision);
+        }
+        Ok(())
     }
     pub(super) fn current(&self) -> Result<LocalCodexHost, SessionError> {
         let checkpoint = &self.expected.checkpoint;
@@ -112,7 +138,7 @@ impl GoalClaim {
             .as_ref()
             .ok_or(SessionError::UnsupportedCapability)?;
         if config.basis.is_some()
-            || config.observed_goal_runtime.is_none()
+            || config.connector_runtime(checkpoint).is_err()
             || host.binding.canonical_scope != *goal.scope()
             || config.execution != checkpoint.execution
             || registered_connector_goal(config, goal.scope())? != *goal
@@ -136,11 +162,31 @@ impl GoalClaim {
             return Err(SessionError::StaleRevision);
         }
         let cp = &current.checkpoint;
-        if cp.snapshot.state != SessionState::Dispatching || cp.pre_execution_goal.is_some() {
+        let valid = match self.purpose {
+            ClaimPurpose::Invocation => {
+                cp.snapshot.state == SessionState::Dispatching && cp.pre_execution_goal.is_none()
+            }
+            ClaimPurpose::ProposalReplay => {
+                (cp.snapshot.state == SessionState::Runnable
+                    || (cp.snapshot.state == SessionState::PendingConsent
+                        && cp
+                            .effect_claim
+                            .as_ref()
+                            .is_some_and(|effect| effect.claim_revision.is_none())))
+                    && cp
+                        .model_proposal
+                        .as_ref()
+                        .is_some_and(|p| p.result.is_some())
+            }
+        };
+        if !valid {
             return Err(SessionError::InvalidState);
         }
         let now = now_ms()?;
-        if now >= cp.budget.deadline_ms || cp.lease_until_ms.is_none_or(|until| now >= until) {
+        if now >= cp.budget.deadline_ms
+            || (matches!(self.purpose, ClaimPurpose::Invocation)
+                && cp.lease_until_ms.is_none_or(|until| now >= until))
+        {
             return Err(SessionError::ExpiredInteraction);
         }
         Ok(())
@@ -151,11 +197,14 @@ impl SessionResourceAuthorityPort for GoalClaim {
         &self,
         allocation: &SessionResourceAllocation,
     ) -> Result<(), SessionError> {
+        if !matches!(self.purpose, ClaimPurpose::Invocation) {
+            return Err(SessionError::AuthorityDenied);
+        }
         allocation.amounts().validate_readonly()?;
         if std::time::Instant::now() >= allocation.deadline() {
             return Err(SessionError::ExpiredInteraction);
         }
-        self.current()?;
+        let host = self.current()?;
         let cp = &self.expected.checkpoint;
         let goal = cp
             .goal
@@ -166,8 +215,7 @@ impl SessionResourceAuthorityPort for GoalClaim {
             .resource_ledger
             .as_ref()
             .ok_or(SessionError::InvalidState)?;
-        if allocation.phase() != SessionResourcePhase::Preparation
-            || allocation.claim_revision() != cp.snapshot.revision
+        if allocation.claim_revision() != cp.snapshot.revision
             || allocation.fence() != self.expected.fence
             || binding.owner != cp.owner
             || binding.scope != *goal.scope()
@@ -184,9 +232,43 @@ impl SessionResourceAuthorityPort for GoalClaim {
         {
             return Err(SessionError::AuthorityDenied);
         }
+        match (allocation.phase(), cp.effect_claim.as_ref()) {
+            (SessionResourcePhase::Preparation, None) => {}
+            (SessionResourcePhase::ConnectorEffect, Some(effect))
+                if effect.claim_revision == Some(cp.snapshot.revision) =>
+            {
+                let consent = cp
+                    .accepted_consent
+                    .as_ref()
+                    .ok_or(SessionError::ConsentRequired)?;
+                let config = host
+                    .sessions
+                    .as_ref()
+                    .ok_or(SessionError::UnsupportedCapability)?;
+                if !config.issuers.contains(consent.issuer()) {
+                    return Err(SessionError::AuthorityDenied);
+                }
+                let live = matches!(
+                    self.repository.consent(&cp.owner, consent.record())?,
+                    ConsentStatus::Granted(current) if current.as_ref() == consent
+                );
+                consent.check_dispatch(
+                    &effect.action,
+                    effect.action.issued_revision.next()?,
+                    now_ms()?,
+                    !live,
+                )?;
+                self.validate_durable()?;
+            }
+            _ => return Err(SessionError::AuthorityDenied),
+        }
         if std::time::Instant::now() >= allocation.deadline() {
             return Err(SessionError::ExpiredInteraction);
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "claim_boundary_tests.rs"]
+pub(super) mod boundary_tests;

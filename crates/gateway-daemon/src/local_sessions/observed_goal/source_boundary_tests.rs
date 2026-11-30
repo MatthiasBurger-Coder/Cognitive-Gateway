@@ -241,6 +241,7 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
     let mut profile = fixture.config();
     profile["mappings"][0]["sessions"]["observed_goal_runtime"]["limits"]["call_timeout_ms"] =
         serde_json::json!(20_000);
+    profile["mappings"][0]["sessions"]["ttl_ms"] = serde_json::json!(10_000);
     fixture.write_config(&profile);
     let access = fixture.access();
     let root = fixture.root.clone();
@@ -249,6 +250,26 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
     INVENTORY_HOOK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |source, run, inventory| {
             assert_eq!(wire_calls(&root), 0, "discovery is not a goal read");
+            let fence = source.view.allocation().fence();
+            source.claim.validate_fence(fence)?;
+            assert_eq!(
+                source
+                    .claim
+                    .validate_fence(FenceToken::new(fence.value() + 1)?),
+                Err(SessionError::StaleRevision)
+            );
+            let mut foreign_host = source.claim.current()?;
+            foreign_host.binding.canonical_scope = ContextScopeId::new("foreign-project").unwrap();
+            assert_eq!(
+                source.defs.validate_current_metadata(&foreign_host),
+                Err(SessionError::StaleRevision)
+            );
+            let mut stale_manifest = source.defs.runtime.manifest.clone();
+            stale_manifest.revision = ReferenceId::new("stale-manifest").unwrap();
+            assert_eq!(
+                source.defs.document(&stale_manifest),
+                Err(SessionError::StaleRevision)
+            );
             let valid = request(source, inventory);
             source.route(&valid, None)?;
             for field in ["target", "task", "step", "execution", "arguments", "source"] {
@@ -350,6 +371,14 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
                 0,
                 "all substitutions denied before tool read"
             );
+            let expires = source.checkpoint.lease_until_ms.unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(
+                expires.saturating_sub(now_ms()?) + 10,
+            ));
+            assert_eq!(
+                source.claim.validate_durable(),
+                Err(SessionError::ExpiredInteraction)
+            );
             completed.store(true, std::sync::atomic::Ordering::SeqCst);
             Err(SessionError::UnsupportedCapability)
         }))
@@ -395,6 +424,28 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
                     assert_eq!(
                         claim.validate_allocation(&foreign),
                         Err(SessionError::AuthorityDenied)
+                    );
+                    super::super::claim::boundary_tests::reject_replay_allocation_and_relabelled_owner(
+                        GoalClaim::capture(access.clone(), cp)?,
+                        &foreign,
+                    );
+                    Ok(())
+                },
+            );
+            allocation_harness::with_preparation_resources_for_goal_with_lease(
+                cp.goal.as_connector().unwrap().clone(),
+                ReferenceId::new("credits").unwrap(),
+                foreign_amounts,
+                300,
+                |_, resources| {
+                    let expired = resources.allocate(foreign_amounts)?;
+                    let remaining = expired
+                        .deadline()
+                        .saturating_duration_since(std::time::Instant::now());
+                    std::thread::sleep(remaining + std::time::Duration::from_millis(1));
+                    assert_eq!(
+                        claim.validate_allocation(&expired),
+                        Err(SessionError::ExpiredInteraction)
                     );
                     Ok(())
                 },

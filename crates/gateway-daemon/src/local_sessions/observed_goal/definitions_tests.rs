@@ -151,6 +151,10 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         json!({"metadata":"verifier"}),
     );
     let runtime = ReadonlyRuntimeAdmission {
+        proposal_model: None,
+        effect_inventory: Default::default(),
+        effect_arguments: Default::default(),
+        effect_after: false,
         schema_version: SchemaVersion::V1,
         id: ReferenceId::new("runtime").unwrap(),
         revision: ReferenceId::new("operator-runtime-1").unwrap(),
@@ -210,6 +214,7 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         connector_goal: None,
         resource_limits: None,
         observed_goal_runtime: Some(runtime.clone()),
+        connector_step_runtimes: Default::default(),
         execution: runtime.execution,
         max_actions: 2,
         max_retries: 1,

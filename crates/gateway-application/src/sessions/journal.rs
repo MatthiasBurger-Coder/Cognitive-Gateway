@@ -54,6 +54,9 @@ pub struct SessionCheckpoint {
     pub resource_ledger: Option<SessionResourceLedger>,
     pub pre_execution_goal: Option<PreExecutionGoalRef>,
     pub prepared_before: Option<PreparedBeforeRef>,
+    pub model_proposal: Option<SessionProposalClaim>,
+    pub effect_claim: Option<SessionEffectClaim>,
+    pub completed_steps: Vec<CompletedConnectorStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,24 +77,42 @@ impl SessionCheckpoint {
         self.budget.validate()?;
         match (&self.goal, &self.resource_ledger) {
             (SupportedSessionGoal::Artifact(_), None)
-                if self.pre_execution_goal.is_none() && self.prepared_before.is_none() => {}
+                if self.pre_execution_goal.is_none()
+                    && self.prepared_before.is_none()
+                    && self.model_proposal.is_none()
+                    && self.effect_claim.is_none()
+                    && self.completed_steps.is_empty() => {}
             (SupportedSessionGoal::Connector(goal), Some(ledger)) => {
                 ledger.validate()?;
-                if ledger.reservations().len() > 1
+                if (self.effect_claim.is_none()
+                    && ledger.reservations().len() > self.completed_steps.len() * 2 + 1)
                     || (self.snapshot.state == SessionState::Completed
-                        && self.pre_execution_goal.is_none())
+                        && self.pre_execution_goal.is_none()
+                        && self
+                            .effect_claim
+                            .as_ref()
+                            .is_none_or(|effect| effect.after.is_none()))
                     || self
                         .lease_until_ms
                         .is_some_and(|d| d == 0 || d > self.budget.deadline_ms)
                 {
                     return Err(SessionError::InvalidState);
                 }
-                if self.pending.is_some()
-                    || self.accepted_consent.is_some()
+                if (self.effect_claim.is_none()
+                    && (self.pending.is_some() || self.accepted_consent.is_some()))
                     || self.selected_source.is_some()
                     || self.artifact.is_some()
                 {
                     return Err(SessionError::InvalidState);
+                }
+                if self.completed_steps.len() >= goal.steps().len()
+                    || ledger.reservations().len() < self.completed_steps.len() * 2
+                    || (!self.completed_steps.is_empty() && self.pre_execution_goal.is_some())
+                {
+                    return Err(SessionError::InvalidState);
+                }
+                for (ordinal, step) in self.completed_steps.iter().enumerate() {
+                    step.validate_history(self, ordinal)?;
                 }
                 for r in ledger.reservations() {
                     let b = r.binding();
@@ -105,34 +126,55 @@ impl SessionCheckpoint {
                         return Err(SessionError::InvalidState);
                     }
                 }
-                if self.snapshot.state == SessionState::Dispatching {
+                if self.snapshot.state == SessionState::Dispatching && self.effect_claim.is_none() {
                     let r = ledger
                         .reservations()
                         .last()
                         .ok_or(SessionError::InvalidState)?;
                     if self.lease_until_ms.is_none()
                         || self.snapshot.dispatch.as_ref() != Some(&r.binding().dispatch)
-                        || r.binding().revision != self.snapshot.revision
+                        || (self.model_proposal.is_none()
+                            && r.binding().revision != self.snapshot.revision)
                         || self.pre_execution_goal.is_some()
-                        || self.prepared_before.is_some()
+                        || self.prepared_before.is_some() != self.model_proposal.is_some()
                     {
                         return Err(SessionError::InvalidState);
                     }
                 }
                 if let Some(before) = &self.prepared_before {
                     before.validate_for(self)?;
+                    if goal.steps().get(self.completed_steps.len())
+                        != Some(&before.binding.capture.step)
+                    {
+                        return Err(SessionError::InvalidState);
+                    }
                     if self.pre_execution_goal.is_some()
-                        || self.snapshot.final_evidence.is_some()
-                        || !matches!(
-                            self.snapshot.state,
-                            SessionState::Runnable | SessionState::Failed | SessionState::Cancelled
-                        )
-                        || self.lease_until_ms.is_some()
+                        || (self.snapshot.final_evidence.is_some()
+                            && self
+                                .effect_claim
+                                .as_ref()
+                                .is_none_or(|effect| effect.after.is_none()))
+                        || (self.effect_claim.is_none()
+                            && !matches!(
+                                self.snapshot.state,
+                                SessionState::Runnable
+                                    | SessionState::Failed
+                                    | SessionState::Cancelled
+                                    | SessionState::Dispatching
+                            ))
+                        || (self.snapshot.state != SessionState::Dispatching
+                            && self.lease_until_ms.is_some())
                         || (self.snapshot.state == SessionState::Runnable
                             && self.snapshot.dispatch_knowledge != DispatchKnowledge::Prepared)
                     {
                         return Err(SessionError::InvalidState);
                     }
+                }
+                if let Some(proposal) = &self.model_proposal {
+                    proposal.validate(self)?;
+                }
+                if let Some(claim) = &self.effect_claim {
+                    claim.validate(self)?;
                 }
                 if let Some(marker) = &self.pre_execution_goal {
                     marker.validate_for(self)?;
@@ -264,6 +306,8 @@ pub enum RecordKind {
     Evidence,
     PreExecutionGoal,
     CompleteBefore,
+    ModelProposal,
+    CompleteAfter,
 }
 
 pub trait SessionRepositoryPort: SessionJournalPort + ArtifactStoragePort {
@@ -292,6 +336,17 @@ impl JournalAppend {
         }
         self.next.validate()?;
         let old = &current.checkpoint;
+        let advanced = self.next.completed_steps.len() == old.completed_steps.len() + 1;
+        if !self.next.completed_steps.starts_with(&old.completed_steps)
+            || self.next.completed_steps.len() > old.completed_steps.len() + 1
+            || (advanced
+                && (old.effect_claim.is_none()
+                    || self.next.effect_claim.is_some()
+                    || self.next.prepared_before.is_some()
+                    || self.next.model_proposal.is_some()))
+        {
+            return Err(SessionError::InvalidState);
+        }
         if self.next.goal != old.goal
             || self.next.initial_assessment != old.initial_assessment
             || self.next.execution != old.execution
@@ -319,7 +374,10 @@ impl JournalAppend {
                     || (added == 1
                         && (old.snapshot.state != SessionState::Runnable
                             || old.pre_execution_goal.is_some()
-                            || old.prepared_before.is_some()
+                            || (old.prepared_before.is_some()
+                                && self.next.effect_claim.as_ref().is_none_or(|claim| {
+                                    claim.claim_revision != Some(self.next.snapshot.revision)
+                                }))
                             || self.next.snapshot.state != SessionState::Dispatching
                             || new_ledger.reservations().last().unwrap().binding().revision
                                 != self.next.snapshot.revision))
@@ -334,6 +392,7 @@ impl JournalAppend {
             && self.next.snapshot.state == SessionState::Runnable
             && self.next.pre_execution_goal.is_none()
             && self.next.prepared_before.is_none()
+            && !advanced
         {
             return Err(SessionError::InvalidState);
         }
@@ -378,6 +437,14 @@ impl JournalAppend {
         }
         match (&old.prepared_before, &self.next.prepared_before) {
             (Some(a), Some(b)) if a == b => {}
+            (Some(before), None)
+                if advanced
+                    && self
+                        .next
+                        .completed_steps
+                        .last()
+                        .is_some_and(|step| &step.before == before) => {}
+
             (None, None) => {}
             (None, Some(before))
                 if old.snapshot.state == SessionState::Dispatching
@@ -415,6 +482,51 @@ impl JournalAppend {
         }) {
             return Err(SessionError::InvalidState);
         }
+        self.validate_model_transition(old)?;
+        SessionEffectClaim::validate_transition(old, &self.next)?;
+        let mut after_records = self
+            .records
+            .iter()
+            .filter(|record| record.kind == RecordKind::CompleteAfter);
+        let previous_after = old
+            .effect_claim
+            .as_ref()
+            .and_then(|effect| effect.after.as_ref());
+        let next_claim = if advanced {
+            self.next
+                .completed_steps
+                .last()
+                .map(|step| (&step.effect, &step.before))
+        } else {
+            self.next
+                .effect_claim
+                .as_ref()
+                .zip(self.next.prepared_before.as_ref())
+        };
+        match (
+            previous_after,
+            next_claim.and_then(|(claim, _)| claim.after.as_ref()),
+        ) {
+            (None, Some(after)) => {
+                let record = after_records.next().ok_or(SessionError::InvalidState)?;
+                if record.reference != after.record
+                    || after
+                        .binding
+                        .reservation
+                        .as_ref()
+                        .is_none_or(|binding| binding.fence != current.fence)
+                {
+                    return Err(SessionError::InvalidInteraction);
+                }
+                let (claim, before) = next_claim.ok_or(SessionError::InvalidState)?;
+                decode_effect_after(claim, before, &record.bytes)?;
+            }
+            (previous, next) if previous == next => {}
+            _ => return Err(SessionError::InvalidState),
+        }
+        if after_records.next().is_some() {
+            return Err(SessionError::InvalidState);
+        }
         match (&self.command, &self.next.snapshot.command_outcome) {
             (Some(command), Some(outcome))
                 if command == &outcome.command
@@ -425,6 +537,55 @@ impl JournalAppend {
             (None, outcome) if outcome == &old.snapshot.command_outcome => Ok(()),
             _ => Err(SessionError::InvalidState),
         }
+    }
+
+    fn validate_model_transition(&self, old: &SessionCheckpoint) -> Result<(), SessionError> {
+        let records = self
+            .records
+            .iter()
+            .filter(|r| r.kind == RecordKind::ModelProposal);
+        match (&old.model_proposal, &self.next.model_proposal) {
+            (None, None) => {}
+            (Some(model), None)
+                if self.next.completed_steps.len() == old.completed_steps.len() + 1
+                    && self
+                        .next
+                        .completed_steps
+                        .last()
+                        .is_some_and(|step| &step.proposal == model) => {}
+
+            (Some(a), Some(b)) if a == b => {}
+            (None, Some(claim))
+                if old.prepared_before.is_some()
+                    && old.snapshot.state == SessionState::Runnable
+                    && self.next.snapshot.state == SessionState::Dispatching
+                    && claim.result.is_none()
+                    && old.budget.actions.checked_add(1) == Some(self.next.budget.actions) => {}
+            (Some(a), Some(b))
+                if old.snapshot.state == SessionState::Dispatching
+                    && self.next.snapshot.state == SessionState::Runnable
+                    && a.result.is_none()
+                    && b.result.is_some() =>
+            {
+                let mut expected = a.clone();
+                expected.result = b.result.clone();
+                let mut records = records;
+                let record = records.next().ok_or(SessionError::InvalidState)?;
+                if expected != *b
+                    || records.next().is_some()
+                    || b.result.as_ref() != Some(&record.reference)
+                {
+                    return Err(SessionError::InvalidState);
+                }
+                decode_session_proposal(b, &record.bytes)?;
+                return Ok(());
+            }
+            _ => return Err(SessionError::InvalidState),
+        }
+        if records.count() != 0 {
+            return Err(SessionError::InvalidState);
+        }
+        Ok(())
     }
 }
 

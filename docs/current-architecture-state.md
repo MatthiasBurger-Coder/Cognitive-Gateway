@@ -267,6 +267,14 @@ connector goal. It acquires a separately pinned complete world through a qualifi
 atomic export, preserves the true export-root provenance, and persists/reloads it
 through the [coordinator-owned journal (#407)](complete-before-journal.md) before
 returning Runnable/Prepared. Current runtime/native context pins are checked
-around persistence. Its controlled executable qualification is distinct from an
-external production-provider qualification. General model/action/consent/After
-orchestration and parent #274/#271 acceptance remain incomplete.
+around persistence. Executable qualification uses a controlled MCP provider and
+PostgreSQL.
+
+The [verified connector proposal bridge](connector-proposal-dispatch-v1.md)
+validates the entire batch against current inventory, schema and CG-09 before
+the first tool call. The MCP adapter rechecks each exact authorization before
+sending. The installed opt-in session profile retains the exact operator grant,
+effect claim and typed result. A separate read of the complete export can prove
+the causal After using the provider's change reference. Session history retains
+the Before and After for every completed Change step. The coordinator reloads
+the ordered pairs before final CG-14 goal verification.

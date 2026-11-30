@@ -285,6 +285,16 @@ pub fn with_preparation_resources_for_goal(
     amounts: SessionResourceAmounts,
     callback: impl FnOnce(&SessionCheckpoint, &mut SessionPhaseResources) -> Result<(), SessionError>,
 ) {
+    with_preparation_resources_for_goal_with_lease(goal, cost_unit, amounts, 30_000, callback);
+}
+
+pub fn with_preparation_resources_for_goal_with_lease(
+    goal: SupportedConnectorGoal,
+    cost_unit: ReferenceId,
+    amounts: SessionResourceAmounts,
+    lease_ms: u64,
+    callback: impl FnOnce(&SessionCheckpoint, &mut SessionPhaseResources) -> Result<(), SessionError>,
+) {
     let owner = OwnerBinding {
         principal: PrincipalId::new("resource-owner").unwrap(),
         workspace: WorkspaceId::new("workspace").unwrap(),
@@ -303,7 +313,7 @@ pub fn with_preparation_resources_for_goal(
         owner: owner.clone(),
         goal,
         limits: SessionResourceLimits { cost_unit, amounts },
-        until: now.checked_add(30_000).unwrap(),
+        until: now.checked_add(lease_ms).unwrap(),
         callback: RefCell::new(Some(callback)),
         completed: Cell::new(false),
     };

@@ -199,8 +199,18 @@ pub fn prepared(
     limit: u32,
     tool: bool,
 ) -> gateway_application::model_invocation::PreparedModelInvocation {
+    prepared_with_identity(h, limit, tool, model::invocation_data().invocation_id)
+}
+
+pub fn prepared_with_identity(
+    h: &PlannedContextHandoff,
+    limit: u32,
+    tool: bool,
+    invocation: ReferenceId,
+) -> gateway_application::model_invocation::PreparedModelInvocation {
     use gateway_domain::model_invocation::*;
     let mut data = model::invocation_data();
+    data.invocation_id = invocation;
     data.task = serde_json::from_value(h.to_value()["bindings"]["task"].clone()).unwrap();
     data.compiled_context =
         serde_json::from_value(h.to_value()["bindings"]["context"].clone()).unwrap();

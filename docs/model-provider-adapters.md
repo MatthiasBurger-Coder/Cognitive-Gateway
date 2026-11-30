@@ -22,18 +22,26 @@ Process/Policy authority, token/cost reservations and parsing remain application
 responsibilities. Neither adapter executes tools, changes scope or promotes a
 model capability. Installed CG-14 host composition remains #271/#279.
 
-Both adapters currently support JSON and JSON-schema **result-only** generation.
-Requests exposing tools, tool-proposal/text modes, or unsupported controls fail
-explicitly. The local bridge maps temperature, top_p, top_k, stop and seed to
+Both adapters support JSON and JSON-schema result generation. The current Chat
+Completions adapter also accepts the explicitly negotiated `TOOL_PROPOSAL`
+profile with a nonempty admitted tool inventory. It renders the version 10
+template and sends tool definitions as prompt data. Responses must contain
+`result` and `tools` in JSON message content. Gateway looks up each tool name
+in the exact invocation inventory, constructs the canonical invocation
+binding, and sends the proposal to the existing Rust parser and verifier.
+Provider-native tool calls remain disallowed. The local and legacy adapters
+continue to require result-only profiles. The local bridge maps temperature, top_p, top_k, stop and seed to
 Ollama options. The independent adapter maps temperature, top_p, stop and seed;
 top_k fails rather than disappearing. Provider/model schema subsets and control
 support must be declared accurately by the trusted capability catalog. A seed is
 a hint, not a deterministic generation guarantee. Unknown material defaults
 remain marked as unexposed in the effective generation record.
 
-Transport output is wrapped in a canonical proposal containing the exact
-admitted invocation identity, the raw JSON result, and empty reference/tool
-lists. Raw result bytes are preserved for the strict duplicate-key parser.
+Result-only transport output is wrapped in a canonical proposal containing the
+exact admitted invocation identity, the raw JSON result, and empty reference
+and tool lists. Raw result bytes are preserved for the strict duplicate-key
+parser. Proposal mode rejects duplicate keys in the provider envelope and
+message content before binding tool names.
 Malformed output remains a parsing failure; an HTTP success is never a verified
 result. Reference, constraint and grounding verification are still mandatory.
 Tasks requiring generated evidence-reference metadata need a future explicitly

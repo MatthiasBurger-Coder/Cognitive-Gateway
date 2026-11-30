@@ -13,7 +13,7 @@ pub(super) fn capture(
     request: ConnectorRequest,
     observation: ConnectorObservation,
     batch: ScopedObservationBatch,
-) -> Result<CapturedBefore, SessionError> {
+) -> Result<CompleteScopedSnapshot, SessionError> {
     let invalid = || SessionError::InvalidInput;
     let acquisition = SnapshotAcquisition {
         request,
@@ -65,7 +65,11 @@ pub(super) fn capture(
     let snapshot = CompleteScopedSnapshot::validate(
         SnapshotBinding {
             capture: allocation.binding().clone(),
-            phase: SnapshotPhase::Before,
+            phase: if source.after.is_some() {
+                SnapshotPhase::After
+            } else {
+                SnapshotPhase::Before
+            },
             task: source.defs.task.data().id.clone(),
             execution: source.execution()?,
             reservation: Some(SnapshotReservation {
@@ -81,12 +85,5 @@ pub(super) fn capture(
         now_ms()?,
     )
     .map_err(|_| invalid())?;
-    Ok(CapturedBefore {
-        snapshot,
-        runtime: source.defs.runtime.reference()?,
-        native_context_digest: super::context_digest(
-            &source.defs,
-            source.global_consent_required()?,
-        )?,
-    })
+    Ok(snapshot)
 }
