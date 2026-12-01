@@ -56,6 +56,12 @@ enum EffectResult {
     InvalidBinding,
     Unavailable,
     UnconfiguredAdapter,
+    ChangedArguments,
+    ChangedArgumentsAfterApproval,
+    ExpiredConsent,
+    ExpiredAcceptedConsent,
+    InterruptedModelClaim,
+    InterruptedEffectClaim,
 }
 
 #[derive(Clone, Copy)]
@@ -195,13 +201,20 @@ impl SessionProposalRuntimePort for Host<'_> {
     }
     fn prepare_effect(
         &self,
-        _: &FencedSession,
+        session: &FencedSession,
         _: &CompleteScopedSnapshot,
         output: &OutputProposalData,
     ) -> Result<PreparedConnectorEffect, SessionError> {
+        let changed = matches!(self.effect_result.get(), EffectResult::ChangedArguments)
+            && session.checkpoint.effect_claim.is_some();
+        let arguments: &[u8] = if changed {
+            b"changed argument"
+        } else {
+            b"fixture-exact-mutation"
+        };
         let batch: ProposalBatchBinding = serde_json::from_value(json!({
             "invocation": output.invocation,
-            "ordered_requests": [context_content_digest(b"fixture-exact-mutation")],
+            "ordered_requests": [context_content_digest(arguments)],
         }))
         .unwrap();
         Ok(PreparedConnectorEffect {
@@ -237,6 +250,14 @@ impl SessionProposalRuntimePort for Host<'_> {
         self.release_calls.set(self.release_calls.get() + 1);
         let (invocation, code, effect) = match self.effect_result.get() {
             EffectResult::Unavailable => return Err(SessionError::Unavailable),
+            EffectResult::ChangedArguments
+            | EffectResult::ChangedArgumentsAfterApproval
+            | EffectResult::ExpiredConsent
+            | EffectResult::ExpiredAcceptedConsent
+            | EffectResult::InterruptedModelClaim => {
+                panic!("must stop before release")
+            }
+            EffectResult::InterruptedEffectClaim => panic!("fixture interrupted after claim"),
             EffectResult::UnconfiguredAdapter => {
                 use gateway_application::connector_proposals::DispatchedProposal;
                 let adapter = ProposalOnlyAdapter::default();
@@ -1159,6 +1180,12 @@ fn exact_effect_claim_survives_restart_and_distinguishes_effect_uncertainty() {
         EffectResult::InvalidBinding,
         EffectResult::Unavailable,
         EffectResult::UnconfiguredAdapter,
+        EffectResult::ChangedArguments,
+        EffectResult::ChangedArgumentsAfterApproval,
+        EffectResult::ExpiredConsent,
+        EffectResult::ExpiredAcceptedConsent,
+        EffectResult::InterruptedModelClaim,
+        EffectResult::InterruptedEffectClaim,
     ] {
         exercise_effect_claim(result);
     }
@@ -1367,6 +1394,20 @@ fn exercise_effect_claim(expected: EffectResult) {
     next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
     next.lease_until_ms = Some(c.host.now.get() + 5_000);
     current = append(&current, next, vec![]);
+    if matches!(expected, EffectResult::InterruptedModelClaim) {
+        let cp = &current.checkpoint;
+        assert_eq!(
+            c.recover(&c.host.owner, &cp.snapshot.session).unwrap(),
+            cp.snapshot
+        );
+        c.host.now.set(cp.lease_until_ms.unwrap());
+        let recovered = c.recover(&c.host.owner, &cp.snapshot.session).unwrap();
+        assert_eq!(recovered.state, SessionState::Failed);
+        assert_eq!(stored(&c, &recovered.session).checkpoint.budget, cp.budget);
+        assert!(!c.host.model_invoked.get());
+        assert_eq!(c.host.release_calls.get(), 0);
+        return;
+    }
     let digest = context_content_digest(b"verified-fixture-invocation");
     let output = OutputProposalData {
         schema_version: SchemaVersion::V1,
@@ -1452,17 +1493,103 @@ fn exercise_effect_claim(expected: EffectResult) {
             effect.action.clone(),
             PrincipalId::new("fixture-issuer").unwrap(),
         )));
-    let approved = c
-        .execute(
-            &c.host.owner,
-            SessionCommand::Approve {
-                at: at(&pending, "approve-effect"),
-                pending: effect.action.pending.clone(),
-                consent: consent_record,
-            },
-        )
-        .unwrap();
+    let approval = SessionCommand::Approve {
+        at: at(&pending, "approve-effect"),
+        pending: effect.action.pending.clone(),
+        consent: consent_record,
+    };
+    if matches!(
+        expected,
+        EffectResult::ChangedArguments | EffectResult::ExpiredConsent
+    ) {
+        if matches!(expected, EffectResult::ExpiredConsent) {
+            c.host.now.set(effect.action.expires_at_ms);
+            assert_eq!(
+                c.execute(&c.host.owner, approval),
+                Err(SessionError::ExpiredInteraction)
+            );
+            assert_eq!(
+                c.recover(&c.host.owner, &pending.session).unwrap().state,
+                SessionState::Failed
+            );
+        } else {
+            assert_eq!(
+                c.execute(&c.host.owner, approval.clone()),
+                Err(SessionError::StaleRevision)
+            );
+            c.host.effect_result.set(EffectResult::Unknown);
+            assert_eq!(
+                c.execute(&c.host.owner, approval),
+                Err(SessionError::StaleRevision)
+            );
+        }
+        let stopped = stored(&c, &pending.session).checkpoint;
+        assert_eq!(stopped.snapshot.state, SessionState::Failed);
+        assert_eq!(stopped.budget, stored_pending.budget);
+        assert!(stopped.accepted_consent.is_none());
+        assert_eq!(
+            c.recover(&c.host.owner, &pending.session).unwrap(),
+            stopped.snapshot
+        );
+        assert_eq!(c.host.release_calls.get(), 0);
+        return;
+    }
+    let approved = c.execute(&c.host.owner, approval).unwrap();
     assert_eq!(approved.state, SessionState::Runnable);
+    if matches!(expected, EffectResult::ExpiredAcceptedConsent) {
+        c.host.now.set(effect.action.expires_at_ms);
+        let stopped = c.recover(&c.host.owner, &approved.session).unwrap();
+        assert_eq!(stopped.state, SessionState::Failed);
+        assert_eq!(
+            stored(&c, &stopped.session).checkpoint.budget,
+            stored_pending.budget
+        );
+        assert_eq!(c.host.release_calls.get(), 0);
+        return;
+    }
+    if matches!(expected, EffectResult::InterruptedEffectClaim) {
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            c.execute(
+                &c.host.owner,
+                SessionCommand::Continue {
+                    at: at(&approved, "interrupted-effect"),
+                },
+            )
+        }));
+        assert!(interrupted.is_err());
+        let checkpoint = stored(&c, &approved.session).checkpoint;
+        assert_eq!(checkpoint.snapshot.state, SessionState::Dispatching);
+        assert_eq!(
+            c.recover(&c.host.owner, &approved.session).unwrap(),
+            checkpoint.snapshot
+        );
+        c.host.now.set(checkpoint.lease_until_ms.unwrap());
+        let settled = c.recover(&c.host.owner, &approved.session).unwrap();
+        assert_eq!(settled.state, SessionState::OutcomeUnknown);
+        assert_eq!(
+            stored(&c, &settled.session).checkpoint.budget,
+            checkpoint.budget
+        );
+        assert_eq!(c.host.release_calls.get(), 1);
+        return;
+    }
+    if matches!(expected, EffectResult::ChangedArgumentsAfterApproval) {
+        c.host.effect_result.set(EffectResult::ChangedArguments);
+        assert_eq!(
+            c.execute(
+                &c.host.owner,
+                SessionCommand::Continue {
+                    at: at(&approved, "changed-effect")
+                }
+            ),
+            Err(SessionError::StaleRevision)
+        );
+        let stopped = stored(&c, &pending.session).checkpoint;
+        assert_eq!(stopped.snapshot.state, SessionState::Failed);
+        assert_eq!(stopped.budget, stored_pending.budget);
+        assert_eq!(c.host.release_calls.get(), 0);
+        return;
+    }
     let result = c
         .execute(
             &c.host.owner,
@@ -1498,6 +1625,12 @@ fn exercise_effect_claim(expected: EffectResult) {
         | EffectResult::UnconfiguredAdapter => {
             assert!(retained.report.is_none())
         }
+        EffectResult::ChangedArguments
+        | EffectResult::ChangedArgumentsAfterApproval
+        | EffectResult::ExpiredConsent
+        | EffectResult::ExpiredAcceptedConsent
+        | EffectResult::InterruptedModelClaim
+        | EffectResult::InterruptedEffectClaim => unreachable!(),
     }
     assert_eq!(c.recover(&c.host.owner, &result.session).unwrap(), result);
     assert_eq!(

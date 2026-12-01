@@ -10,7 +10,7 @@ pub(super) struct ConnectorRegistration {
     capture: bool,
 }
 impl Host {
-    fn connector_capture(capture: bool) -> Self {
+    pub(super) fn connector_capture(capture: bool) -> Self {
         let native = fixture::Fixture::new();
         let compiled = native.compile().unwrap();
         let input = native.resolved.snapshot.input();

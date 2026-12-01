@@ -21,6 +21,7 @@ impl FenceToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingInteraction {
     Source(SourceQuestion),
+    Semantic(Box<SemanticQuestionSet>),
     Consent(Box<ActionBinding>),
 }
 
@@ -45,6 +46,7 @@ pub struct SessionCheckpoint {
     pub snapshot: SessionSnapshot,
     pub budget: SessionBudget,
     pub pending: Option<PendingInteraction>,
+    pub semantic_replies: Vec<SemanticReply>,
     pub accepted_consent: Option<VerifiedConsent>,
     pub authority_events: Vec<AuthorityEvent>,
     pub selected_source: Option<RecordRef>,
@@ -99,7 +101,8 @@ impl SessionCheckpoint {
                     return Err(SessionError::InvalidState);
                 }
                 if (self.effect_claim.is_none()
-                    && (self.pending.is_some() || self.accepted_consent.is_some()))
+                    && (matches!(self.pending, Some(PendingInteraction::Consent(_)))
+                        || self.accepted_consent.is_some()))
                     || self.selected_source.is_some()
                     || self.artifact.is_some()
                 {
@@ -233,6 +236,16 @@ impl SessionCheckpoint {
                 }
             }
             (
+                Some(PendingInteraction::Semantic(questions)),
+                SessionState::PendingClarification,
+                Some(reference),
+            ) if &questions.pending == reference
+                && self.snapshot.dispatch.is_none()
+                && self.accepted_consent.is_none() =>
+            {
+                questions.validate_for(self)?;
+            }
+            (
                 Some(PendingInteraction::Consent(binding)),
                 SessionState::PendingConsent,
                 Some(reference),
@@ -250,6 +263,20 @@ impl SessionCheckpoint {
             }
             (None, _, None) => {}
             _ => return Err(SessionError::InvalidInteraction),
+        }
+        if self.semantic_replies.len() > 128 {
+            return Err(SessionError::LimitExceeded);
+        }
+        let mut previous = Revision::new(0)?;
+        for reply in &self.semantic_replies {
+            if reply.pending.issued_revision <= previous
+                || reply.pending.issued_revision >= self.snapshot.revision
+                || reply.pending.expires_at_ms > self.budget.deadline_ms
+            {
+                return Err(SessionError::InvalidInteraction);
+            }
+            previous = reply.pending.issued_revision;
+            reply.validate_value(self.goal.scope())?;
         }
         if let Some(consent) = &self.accepted_consent {
             let binding = consent.binding();
@@ -336,6 +363,7 @@ impl JournalAppend {
         }
         self.next.validate()?;
         let old = &current.checkpoint;
+        self.validate_semantic_transition(old)?;
         let advanced = self.next.completed_steps.len() == old.completed_steps.len() + 1;
         if !self.next.completed_steps.starts_with(&old.completed_steps)
             || self.next.completed_steps.len() > old.completed_steps.len() + 1
@@ -537,6 +565,39 @@ impl JournalAppend {
             (None, outcome) if outcome == &old.snapshot.command_outcome => Ok(()),
             _ => Err(SessionError::InvalidState),
         }
+    }
+
+    fn validate_semantic_transition(&self, old: &SessionCheckpoint) -> Result<(), SessionError> {
+        let replies = &self.next.semantic_replies;
+        let prior = &old.semantic_replies;
+        if replies == prior {
+            return Ok(());
+        }
+        let Some(PendingInteraction::Semantic(questions)) = &old.pending else {
+            return Err(SessionError::InvalidInteraction);
+        };
+        let Some(reply) = replies
+            .last()
+            .filter(|_| replies.len() == prior.len() + 1 && replies.starts_with(prior))
+        else {
+            return Err(SessionError::InvalidInteraction);
+        };
+        if self.command.is_none()
+            || self.next.budget != old.budget
+            || self.next.resource_ledger != old.resource_ledger
+            || self.next.accepted_consent.is_some()
+            || self.next.snapshot.dispatch.is_some()
+            || questions.reply(
+                ClarificationAnswer::Semantic {
+                    question: reply.question.clone(),
+                    value: reply.value.clone(),
+                },
+                old.goal.scope(),
+            )? != *reply
+        {
+            return Err(SessionError::InvalidInteraction);
+        }
+        Ok(())
     }
 
     fn validate_model_transition(&self, old: &SessionCheckpoint) -> Result<(), SessionError> {

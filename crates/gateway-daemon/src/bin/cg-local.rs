@@ -142,9 +142,15 @@ fn main() {
             session_id: gateway_application::sessions::SessionId,
             issuer: gateway_application::sessions::PrincipalId,
             decision: String,
+            pending: Option<gateway_application::sessions::PendingRef>,
         }
         match serde_json::from_value::<AuthorityRequest>(request) {
-            Ok(input) => match facade.operator(&input.session_id, &input.issuer, &input.decision) {
+            Ok(input) => match facade.operator(
+                &input.session_id,
+                &input.issuer,
+                &input.decision,
+                input.pending.as_ref(),
+            ) {
                 Ok(result) => json!({"schema_version":"2.0","status":"ok","result":result}),
                 Err(error) => gateway_application::sessions::boundary::failure(error.code()),
             },

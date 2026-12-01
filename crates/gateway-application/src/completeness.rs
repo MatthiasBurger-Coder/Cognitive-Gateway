@@ -2,7 +2,7 @@
 //! This service produces semantic results, never consent or execution authority.
 use crate::interpretation::*;
 use gateway_domain::{interpretation::*, *};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,18 +41,20 @@ impl From<InterpretationError> for CompletenessError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClarificationQuestion {
     pub id: String,
     pub field: SubjectPath,
     pub expected: ExpectedMeaning,
     pub reason: SemanticGapReason,
-    pub diagnostic: &'static str,
+    pub diagnostic: String,
 }
 
 /// Immutable inspection contract. Persisted interaction, disclosure, expiry and
 /// duplicate reply refusal belong to the host (#275). No reply is mutation consent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClarificationPlan {
     pub version: SchemaVersion,
     pub binding: InterpretationBinding,
@@ -239,7 +241,7 @@ impl<H: CompletenessHost, R: InterpretationLookup, P: InterpretationLookup>
                         field: field.query.field.clone(),
                         expected: field.query.expected.clone(),
                         reason,
-                        diagnostic: reason.diagnostic_code(),
+                        diagnostic: reason.diagnostic_code().into(),
                     });
                 }
                 result.gaps.push(gap);

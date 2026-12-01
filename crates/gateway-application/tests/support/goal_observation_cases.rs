@@ -1269,3 +1269,88 @@ fn restoring_resource_ledgers_rejects_empty_admission_and_classifies_overspend()
         );
     }
 }
+
+#[test]
+fn journal_outage_after_verification_preserves_the_marker_for_recovery() {
+    let c = coordinator();
+    let fail = c.repository.fail_load.clone();
+    *c.host.verify_hook.lock().unwrap() = Some(Box::new(move || {
+        fail.store(true, Ordering::SeqCst);
+    }));
+    let started = start_observation(&c);
+    assert_eq!(
+        continue_observation(&c, &started),
+        Err(SessionError::StorageUnavailable)
+    );
+    c.repository.fail_load.store(false, Ordering::SeqCst);
+    let checkpoint = c.details(&owner(), &started.session).unwrap();
+    assert_eq!(checkpoint.snapshot.state, SessionState::Runnable);
+    assert!(checkpoint.pre_execution_goal.is_some());
+    assert!(checkpoint.snapshot.final_evidence.is_none());
+    let recovered = c.recover(&owner(), &started.session).unwrap();
+    assert_eq!(recovered.state, SessionState::Completed);
+    assert_eq!(c.host.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        c.details(&owner(), &started.session).unwrap().budget,
+        checkpoint.budget
+    );
+}
+
+#[test]
+fn elapsed_monotonic_lease_stops_acquisition_even_when_the_wall_clock_stays_fixed() {
+    let c = coordinator();
+    let started = start_observation(&c);
+    let deadline = c
+        .details(&owner(), &started.session)
+        .unwrap()
+        .budget
+        .deadline_ms;
+    c.host.legacy.now.store(deadline - 1, Ordering::SeqCst);
+    *c.repository.dispatch_append_hook.lock().unwrap() = Some(Box::new(|| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }));
+    assert_eq!(
+        continue_observation(&c, &started),
+        Err(SessionError::LimitExceeded)
+    );
+    assert_eq!(c.host.reads.load(Ordering::SeqCst), 0);
+    let checkpoint = c.details(&owner(), &started.session).unwrap();
+    assert_eq!(checkpoint.snapshot.state, SessionState::Dispatching);
+    assert_eq!(checkpoint.budget.actions, 1);
+    c.host.legacy.now.store(deadline, Ordering::SeqCst);
+    assert_eq!(
+        c.recover(&owner(), &started.session).unwrap().state,
+        SessionState::Failed
+    );
+    assert_eq!(c.host.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        c.details(&owner(), &started.session).unwrap().budget,
+        checkpoint.budget
+    );
+}
+
+#[test]
+fn incomplete_journal_acknowledgement_cannot_turn_a_marker_into_completion() {
+    let c = coordinator();
+    let started = start_observation(&c);
+    c.repository
+        .omit_goal_marker_from_ack
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        continue_observation(&c, &started),
+        Err(SessionError::InvalidState)
+    );
+    let checkpoint = c.details(&owner(), &started.session).unwrap();
+    assert!(checkpoint.pre_execution_goal.is_some());
+    assert!(checkpoint.snapshot.final_evidence.is_none());
+    c.repository
+        .omit_goal_marker_from_ack
+        .store(false, Ordering::SeqCst);
+    let recovered = c.recover(&owner(), &started.session).unwrap();
+    assert_eq!(recovered.state, SessionState::Completed);
+    assert_eq!(c.host.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        c.details(&owner(), &started.session).unwrap().budget,
+        checkpoint.budget
+    );
+}

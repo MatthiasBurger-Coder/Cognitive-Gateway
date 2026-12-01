@@ -1,6 +1,6 @@
 //! Deterministic EPIC-05.09 resolver. No clock, model, retrieval or session owner.
 use gateway_domain::{interpretation::*, *};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -104,7 +104,7 @@ pub enum ReferenceExpression {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExpectedMeaning {
     Target(TargetKind),
     Reference(ReferenceId),
@@ -113,7 +113,7 @@ pub enum ExpectedMeaning {
 }
 
 impl ExpectedMeaning {
-    fn accepts(&self, value: &InterpretationValue) -> bool {
+    pub(crate) fn accepts(&self, value: &InterpretationValue) -> bool {
         match (self, value) {
             (Self::Target(kind), InterpretationValue::Target(target)) => *kind == target.kind,
             (Self::Reference(contract), InterpretationValue::Reference(pin)) => {
@@ -217,7 +217,7 @@ fn pin_valid(pin: &InterpretationPin, scope: &ContextScopeId) -> Result<(), Inte
     Ok(())
 }
 
-fn value_valid(
+pub(crate) fn value_valid(
     value: &InterpretationValue,
     scope: &ContextScopeId,
 ) -> Result<(), InterpretationError> {

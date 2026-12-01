@@ -12,7 +12,9 @@ GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 GATE.EXPECTED = tuple(
     f"crates/gateway-application/src/sessions/{name}.rs"
-    for name in ("contracts", "admission", "authority", "journal", "coordinator", "verification", "boundary")
+    for name in ("contracts", "admission", "authority", "journal", "coordinator",
+                 "verification", "boundary", "semantic_clarification", "semantic_session",
+                 "effect_execution")
 )
 GATE.EXPECTED += (
     "crates/gateway-application/src/codex/ports.rs",

@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 #[allow(dead_code)]
@@ -16,6 +16,8 @@ mod composition;
 #[allow(dead_code)]
 #[path = "support/context_fixture.rs"]
 mod fixture;
+#[path = "support/session_interaction_cases.rs"]
+mod interaction;
 mod support;
 
 fn owner() -> OwnerBinding {
@@ -76,11 +78,16 @@ struct Repository {
     fail_at: AtomicUsize,
     corrupt: AtomicUsize,
     lookup_failure: AtomicUsize,
+    fail_load: std::sync::Arc<AtomicBool>,
+    omit_goal_marker_from_ack: AtomicBool,
     dispatch_append_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     artifact_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl SessionJournalPort for Repository {
     fn load(&self, owner: &OwnerBinding, id: &SessionId) -> Result<FencedSession, SessionError> {
+        if self.fail_load.load(Ordering::SeqCst) {
+            return Err(SessionError::StorageUnavailable);
+        }
         self.rows
             .lock()
             .unwrap()
@@ -139,7 +146,7 @@ impl SessionJournalPort for Repository {
         if n == self.fail_at.load(Ordering::SeqCst) {
             return Err(SessionError::StorageUnavailable);
         }
-        let fenced = FencedSession {
+        let mut fenced = FencedSession {
             checkpoint: transition.next,
             fence: FenceToken::new(old.fence.value() + 1)?,
         };
@@ -159,6 +166,9 @@ impl SessionJournalPort for Repository {
             && let Some(hook) = self.dispatch_append_hook.lock().unwrap().take()
         {
             hook();
+        }
+        if self.omit_goal_marker_from_ack.load(Ordering::SeqCst) {
+            fenced.checkpoint.pre_execution_goal = None;
         }
         Ok(fenced)
     }
@@ -216,6 +226,7 @@ struct Host {
     revoked: AtomicUsize,
     consent: AtomicUsize,
     connector: Option<ConnectorRegistration>,
+    semantic: Option<interaction::SemanticHost>,
 }
 impl Host {
     fn new(sources: bool) -> Self {
@@ -229,6 +240,7 @@ impl Host {
             revoked: AtomicUsize::new(0),
             consent: AtomicUsize::new(0),
             connector: None,
+            semantic: None,
         }
     }
 }
@@ -255,6 +267,11 @@ impl InteractionAuthorityPort for Host {
     }
 }
 impl StructuredSessionHost for Host {
+    fn semantic_runtime(&self) -> Option<&dyn SemanticClarificationPort> {
+        self.semantic
+            .as_ref()
+            .map(|host| host as &dyn SemanticClarificationPort)
+    }
     fn now_ms(&self) -> Result<u64, SessionError> {
         Ok(self.now.load(Ordering::SeqCst))
     }
@@ -349,6 +366,9 @@ impl StructuredSessionHost for Host {
         }
         if change == 3 {
             self.now.store(1_000_001, Ordering::SeqCst);
+        }
+        if change == 8 {
+            self.revoked.store(2, Ordering::SeqCst);
         }
         let required = self.consent.load(Ordering::SeqCst) == 1 || change == 4;
         let action_policy = StepPolicyReport {

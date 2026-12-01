@@ -104,8 +104,11 @@ class SharedSessions(unittest.TestCase):
         return self.request_v2('inspect', {'session_id': result['result']['session']['session']})
 
     def operator(self, result, decision):
-        return self.cli({'session_id': result['result']['session']['session'],
-                         'issuer': self.config['issuers'][0], 'decision': decision}, 'session.authority')
+        session = result['result']['session']
+        request = {'session_id': session['session'], 'issuer': self.config['issuers'][0], 'decision': decision}
+        if decision in ('approve', 'deny', 'withdraw') and session['pending'] is not None:
+            request['pending'] = session['pending']
+        return self.cli(request, 'session.authority')
 
     def read_evidence(self, client, result):
         reference = result['result']['session']['final_evidence']
@@ -265,6 +268,9 @@ class SharedSessions(unittest.TestCase):
         self.configure(consent=True)
         for decision in ('deny', 'withdraw'):
             pending = self.cli(self.mutate('continue', self.start(decision), decision + '-pause'))
+            stale = copy.deepcopy(pending)
+            stale['result']['session']['pending']['issued_revision'] -= 1
+            self.assertEqual(self.operator(stale, decision)['diagnostics'][0]['code'], 'CG_INVALID_INTERACTION')
             if decision == 'withdraw':
                 self.assertEqual(self.operator(pending, 'approve')['status'], 'ok')
             issued = self.operator(pending, decision)
@@ -339,8 +345,13 @@ class SharedSessions(unittest.TestCase):
         self.config['consent_required'] = False
         self.save()
         self.assertEqual(self.cli(approve)['diagnostics'][0]['code'], 'CG_INVALID_INTERACTION')
-        self.assertEqual(self.cli(self.inspect(pending))['result']['session']['revision'], pending['result']['session']['revision'])
+        invalidated = self.cli(self.inspect(pending))['result']
+        self.assertEqual(invalidated['session']['state'], 'failed')
+        self.assertEqual(invalidated['session']['revision'], pending['result']['session']['revision'] + 1)
+        self.assertEqual(invalidated['budget'], pending['result']['budget'])
         self.config['consent_required'] = True
+        self.save()
+        self.assertEqual(self.cli(approve)['diagnostics'][0]['code'], 'CG_STALE_REVISION')
         self.config['ttl_ms'] = 2000
         self.save()
         started = self.start('expiry')

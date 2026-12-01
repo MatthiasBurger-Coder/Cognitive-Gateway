@@ -82,6 +82,7 @@ fn checkpoint(repo: &PostgresSessionStore, id: &str) -> SessionCheckpoint {
         pending: None,
         accepted_consent: None,
         authority_events: vec![],
+        semantic_replies: vec![],
         selected_source: None,
         artifact: None,
         lease_until_ms: None,
@@ -265,6 +266,20 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
         let cp = checkpoint(&repo, decision);
         let current = repo.create(&CommandId::new(decision).unwrap(), cp).unwrap();
         let pending = repo.append(&owner(), pause(&current)).unwrap();
+        let target = pending.checkpoint.snapshot.pending.as_ref().unwrap();
+        let mut stale = target.clone();
+        stale.issued_revision = current.checkpoint.snapshot.revision;
+        assert_eq!(
+            repo.issue(
+                &owner(),
+                &pending.checkpoint.snapshot.session,
+                &owner().principal,
+                "approve",
+                100,
+                Some(&stale),
+            ),
+            Err(SessionError::InvalidInteraction)
+        );
         let mut foreign = owner();
         foreign.client_owner = ClientOwnerId::new("foreign").unwrap();
         assert_eq!(
@@ -277,7 +292,8 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
                 &pending.checkpoint.snapshot.session,
                 &owner().principal,
                 "bad",
-                100
+                100,
+                None,
             ),
             Err(SessionError::InvalidInput)
         );
@@ -287,7 +303,8 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
                 &pending.checkpoint.snapshot.session,
                 &owner().principal,
                 "approve",
-                MAX_REVISION
+                MAX_REVISION,
+                None,
             ),
             Err(SessionError::ExpiredInteraction)
         );
@@ -302,6 +319,7 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
                     "approve"
                 },
                 100,
+                Some(target),
             )
             .unwrap();
         if decision != "deny" {
@@ -312,7 +330,8 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
                     &pending.checkpoint.snapshot.session,
                     &owner().principal,
                     "approve",
-                    100
+                    100,
+                    None,
                 ),
                 Err(SessionError::Duplicate)
             );
@@ -337,6 +356,7 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
                 &owner().principal,
                 "withdraw",
                 100,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -363,7 +383,8 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
                 &pending.checkpoint.snapshot.session,
                 &owner().principal,
                 "approve",
-                100
+                100,
+                None,
             ),
             Err(SessionError::InvalidState)
         );
@@ -504,6 +525,7 @@ fn terminal_revocation_updates_authority_audit_without_revising_the_task() {
             &owner().principal,
             "approve",
             100,
+            None,
         )
         .unwrap()
         .unwrap(),
@@ -520,6 +542,7 @@ fn terminal_revocation_updates_authority_audit_without_revising_the_task() {
         &owner().principal,
         "withdraw",
         MAX_REVISION,
+        pending.checkpoint.snapshot.pending.as_ref(),
     )
     .unwrap();
     assert_eq!(
@@ -537,7 +560,8 @@ fn terminal_revocation_updates_authority_audit_without_revising_the_task() {
             &terminal.checkpoint.snapshot.session,
             &owner().principal,
             "withdraw",
-            100
+            100,
+            None,
         ),
         Err(SessionError::Unavailable)
     );
@@ -642,3 +666,110 @@ fn postgres_checkpoint_goal_wire_preserves_legacy_artifact_and_rejects_ambiguous
 
 #[path = "session_store_goal_tests.rs"]
 mod observed_goal_tests;
+
+#[test]
+fn postgres_reopens_semantic_interaction_and_preserves_a_consumed_budget() {
+    let Some(repo) = repository() else { return };
+    let cp = checkpoint(&repo, "semantic-resume");
+    let scope = cp.goal.scope().clone();
+    let command = CommandId::new("semantic-resume").unwrap();
+    let initial = repo.create(&command, cp).unwrap();
+    let mut pause = append(&initial);
+    pause.next.budget.reserve(100, true).unwrap();
+    let pending = PendingRef {
+        id: PendingId::new("semantic-pause").unwrap(),
+        issued_revision: pause.next.snapshot.revision,
+        expires_at_ms: 1000,
+    };
+    let binding = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../../tests/fixtures/interpretation-v1/pronoun.json"
+    ))
+    .unwrap()["binding"]
+        .to_string()
+        .replace("project-p", scope.as_str());
+    let question_id = format!("q-{}", "c".repeat(64));
+    let questions: SemanticQuestionSet = serde_json::from_value(serde_json::json!({
+        "pending":pending,
+        "plan":{"version":"1.0", "binding":serde_json::from_str::<serde_json::Value>(&binding).unwrap(),
+            "semantic_revision":"a".repeat(64), "capture_digest":"b".repeat(64),
+            "questions":[{"id":question_id,"field":"target","expected":"Literal",
+                "reason":"MISSING_REQUIRED_FIELD","diagnostic":"SEM_MISSING_REQUIRED_FIELD"}]}
+    })).unwrap();
+    pause.next.snapshot.state = SessionState::PendingClarification;
+    pause.next.snapshot.pending = Some(pending.clone());
+    pause.next.pending = Some(PendingInteraction::Semantic(Box::new(questions)));
+    let paused = repo.append(&owner(), pause).unwrap();
+    let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+    let reopen =
+        || PostgresSessionStore::new(CognitiveStore::connect(&connection, scope.clone()).unwrap());
+    drop(repo);
+    let repo = reopen();
+    let session = &paused.checkpoint.snapshot.session;
+    assert_eq!(repo.load(&owner(), session).unwrap(), paused);
+    let mut reply = append(&paused);
+    let command = CommandId::new("semantic-reply").unwrap();
+    reply.next.snapshot.command_outcome = Some(CommandOutcome {
+        command: command.clone(),
+        session: session.clone(),
+        revision: reply.next.snapshot.revision,
+    });
+    reply.command = Some(command.clone());
+    reply.next.pending = None;
+    reply.next.snapshot.pending = None;
+    reply.next.snapshot.state = SessionState::Runnable;
+    reply.next.semantic_replies.push(SemanticReply {
+        pending,
+        question: RecordId::new(question_id).unwrap(),
+        field: "target".parse().unwrap(),
+        value: Box::new(
+            gateway_domain::interpretation::InterpretationValue::Literal(
+                gateway_domain::TypedValue::set(vec![
+                    gateway_domain::TypedValue::Integer(1),
+                    gateway_domain::TypedValue::Integer(2),
+                ])
+                .unwrap(),
+            ),
+        ),
+    });
+    for fault in 0..5 {
+        let mut next = reply.next.clone();
+        let mut command = reply.command.clone();
+        match fault {
+            0 => command = None,
+            1 => next.budget.actions += 1,
+            2 => next.semantic_replies[0].field = "wrong.field".parse().unwrap(),
+            3 => next.semantic_replies[0].pending.issued_revision = next.snapshot.revision,
+            _ => next.semantic_replies[0].pending.issued_revision = Revision::new(0).unwrap(),
+        }
+        let invalid = JournalAppend {
+            session: reply.session.clone(),
+            expected_revision: reply.expected_revision,
+            fence: reply.fence,
+            command,
+            next,
+            records: vec![],
+        };
+        assert_eq!(
+            repo.append(&owner(), invalid),
+            Err(SessionError::InvalidInteraction)
+        );
+    }
+    let accepted = repo.append(&owner(), reply).unwrap();
+    drop(repo);
+    let repo = reopen();
+    let reloaded = repo.load(&owner(), session).unwrap();
+    assert_eq!(reloaded, accepted);
+    assert_eq!(reloaded.checkpoint.budget, paused.checkpoint.budget);
+    assert_eq!(reloaded.checkpoint.budget.actions, 1);
+    assert_eq!(reloaded.checkpoint.budget.retries, 1);
+    assert!(reloaded.checkpoint.accepted_consent.is_none());
+    assert_eq!(
+        repo.command_outcome(&CommandKey {
+            owner: owner(),
+            command
+        })
+        .unwrap()
+        .revision,
+        accepted.checkpoint.snapshot.revision
+    );
+}
