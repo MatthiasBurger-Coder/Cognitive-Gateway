@@ -7,6 +7,9 @@ output directory or retain them as CI artifacts.
 The additive connector path for an already satisfied original goal is described
 in [connector observed-goal sessions](connector-observed-goal-sessions.md). Its
 qualification is separate from the historical artifact baseline below.
+See the [coordinator acceptance matrix](issue-273-acceptance.md) for #273 and the
+[trusted composition contract](shared-session-contract.md#trusted-composition-and-optional-paths)
+for the supported session paths.
 
 Delivery state reviewed 2026-10-11. Retained reports below keep their original
 candidate/source bindings; current full EPIC-04 acceptance requires a fresh
@@ -133,6 +136,9 @@ revision. The accompanying snapshot gives the current revision for a new command
 
 | Diagnostic | Operator action |
 | --- | --- |
+| `CG_UNSUPPORTED_CAPABILITY` | Check that the current mapping registers the requested structured goal and required runtime profile. Use the semantic compiler entry point for text or CGSL. |
+| `CG_INVALID_INPUT` | Check the v2 command envelope. Submit a registered `cg.intent` for Start and use the documented fields for mutations. |
+| `CG_POLICY_DENIED` | Inspect the current Process/Policy and consent authority. A previously admitted Start cannot authorize a later Continue. |
 | `CG_DUPLICATE_COMMAND` | Inspect that command ID under the original owner. Command IDs are unique across that owner's sessions. |
 | `CG_STALE_REVISION` | Inspect the task and confirm the intended operation still applies at its current revision. |
 | `CG_SCOPE_DENIED` | Check the launcher admission and original owner binding, including the stable `--session` value. |
@@ -164,5 +170,7 @@ workspace tests remain separate checks.
 Storage uses journal kind `task-sessions-v2`, schema version 2, alongside existing
 cognitive journal kinds. Rollback disables the mapping's session capability and
 restores unsupported discovery; it does not delete PostgreSQL data. Terminal
-sessions and owner-wide command ledgers are retained together. No owner transfer,
-external-effect retry, semantic fallback or provider invocation is implemented.
+sessions and owner-wide command ledgers are retained together. An enabled
+[connector proposal profile](connector-proposal-dispatch-v1.md) uses its separate
+registration, model and effect claims, and read-back evidence. Keep its effect
+recovery rules when disabling that profile.

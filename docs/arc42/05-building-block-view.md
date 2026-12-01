@@ -244,8 +244,13 @@ and scoped run identity. CG-14 owns goal assessment and the existing Process and
 Policy services own authorization. `PostgresSessionStore` implements the
 journal port in the daemon. It commits revisions and command outcomes together.
 The v2 adapter supplies the authenticated owner and projects the current
-session. See [ADR-021](../adr/ADR-021-shared-structured-session-ownership.md)
-and the [shared session contract](../shared-session-contract.md).
+session. `LocalSessionHost` reloads scoped admission and captures the pinned
+definitions for shared resolution and CG-10. The artifact verifier reads
+committed bytes, validates provenance and disclosure against the current
+compiled context, and supplies scoped observations to CG-14. Optional connector
+and proposal adapters enter through the session observation and proposal ports.
+See [ADR-021](../adr/ADR-021-shared-structured-session-ownership.md) and the
+[trusted composition contract](../shared-session-contract.md#trusted-composition-and-optional-paths).
 
 ## 5.8 Local inference runtime (CG-27.01 reference service)
 
