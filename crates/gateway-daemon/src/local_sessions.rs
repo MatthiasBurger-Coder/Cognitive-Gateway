@@ -284,6 +284,7 @@ impl LocalApplication {
         session: &SessionId,
         issuer: &PrincipalId,
         decision: &str,
+        expected: Option<&PendingRef>,
     ) -> Result<Value, SessionError> {
         let host = self.host();
         let admitted = host.current()?;
@@ -341,7 +342,8 @@ impl LocalApplication {
             let c = SessionCoordinator::new(repository, host);
             return Ok(json!({"session":c.recover(&owner,session)?}));
         }
-        let reference = repository.issue(&owner, session, issuer, decision, host.now_ms()?)?;
+        let reference =
+            repository.issue(&owner, session, issuer, decision, host.now_ms()?, expected)?;
         Ok(json!({"reference":reference}))
     }
 }

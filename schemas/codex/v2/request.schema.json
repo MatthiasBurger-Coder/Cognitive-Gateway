@@ -322,43 +322,89 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
             },
             "answer": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "contract": {
-                  "const": "cg.clarification-answer"
-                },
-                "contract_version": {
-                  "const": "2.0"
-                },
-                "selected_source": {
+              "oneOf": [
+                {
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
-                    "id": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                    "contract": {
+                      "const": "cg.clarification-answer"
                     },
-                    "revision": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                    "contract_version": {
+                      "const": "2.0"
                     },
-                    "digest": {
-                      "type": "string",
-                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    "selected_source": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                        },
+                        "revision": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                        },
+                        "digest": {
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "revision",
+                        "digest"
+                      ]
                     }
                   },
                   "required": [
-                    "id",
-                    "revision",
-                    "digest"
+                    "contract",
+                    "contract_version",
+                    "selected_source"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "contract": {
+                      "const": "cg.clarification-answer"
+                    },
+                    "contract_version": {
+                      "const": "2.0"
+                    },
+                    "question_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                    },
+                    "value": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "TARGET",
+                            "REFERENCE",
+                            "LITERAL",
+                            "INSTANT",
+                            "INTERVAL"
+                          ]
+                        },
+                        "value": {}
+                      },
+                      "required": [
+                        "kind",
+                        "value"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "contract",
+                    "contract_version",
+                    "question_id",
+                    "value"
                   ]
                 }
-              },
-              "required": [
-                "contract",
-                "contract_version",
-                "selected_source"
               ]
             }
           },

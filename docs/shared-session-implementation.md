@@ -107,10 +107,11 @@ hosts add the six `cg_session_*_v2` tools and v2 contract resources.
 
 The operator uses the same authenticated launch binding, with an allowed issuer
 that equals its authenticated principal. This operation is intentionally absent
-from the MCP tool catalog and accepts exactly these fields:
+from the MCP tool catalog. Copy the complete `pending` object from
+`session.inspect` to bind a decision to the request you reviewed.
 
 ```json
-{"session_id":"<returned-task-id>","issuer":"<admitted-principal>","decision":"approve"}
+{"session_id":"<returned-task-id>","issuer":"<admitted-principal>","decision":"approve","pending":{"id":"<pending-id>","issued_revision":2,"expires_at_ms":1800000000000}}
 ```
 
 Pass that file through `cg-local --operation session.authority --request FILE`
@@ -120,8 +121,32 @@ nonce/revision. Raw client approval flags never create a grant. The operator can
 also use `deny`, `withdraw`, or `recover`. Withdrawal works before or after grant
 consumption, including after completion: terminal withdrawal updates the
 authority audit while preserving the task revision, result and spent budget.
-Rejected decisions do not advance state. `recover` is an explicit
-trusted action; `session.inspect` never resumes, expires or retries a task.
+An exact target mismatch returns `CG_INVALID_INTERACTION`. Existing operator
+requests may omit `pending`. `recover` is an explicit trusted action.
+`session.inspect` reads the checkpoint without advancing it.
+
+An admitted host with `SemanticClarificationPort` projects EPIC-05 questions as
+`interaction.kind = "semantic"`. Submit one advertised `question_id` and its
+typed `InterpretationValue` in the v2 `session.clarify` answer, with
+`contract = "cg.clarification-answer"` and `contract_version = "2.0"`. Use the
+current session revision and pending ID. Inspect again after each reply to see
+the next pending question or runnable state. The host revalidates the reply
+through EPIC-05, and the next action still checks current Process/Policy and
+any required consent. The stock local host supports source selection for its
+registered structured tasks. Semantic admission requires a host configured
+with a scoped EPIC-05 capture and compiler.
+Existing structured checkpoints load without a schema migration. Upgrade the
+processes sharing a journal before enabling a host that writes semantic
+checkpoints.
+
+If a semantic reply returns `CG_STALE_REVISION` because its capture changed,
+use trusted `recover` and inspect the new question before replying. An expired
+reply returns `CG_EXPIRED_INTERACTION`. Recovery can renew the question within
+the original deadline. If the artifact action binding changes during approval,
+the coordinator retires the obsolete request and returns `CG_INVALID_INTERACTION`.
+It opens a fresh request when current policy still requires consent for the
+action. A changed connector effect binding stops that run before dispatch.
+Inspect before taking another approval decision.
 
 On restart, inspect the session or the committed command ID first. For a reserved
 compiler, wait for its persisted 30-second lease to expire before trusted recovery.

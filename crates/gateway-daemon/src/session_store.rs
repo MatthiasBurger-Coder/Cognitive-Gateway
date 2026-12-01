@@ -57,6 +57,8 @@ struct Checkpoint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     completed_steps: Vec<CompletedConnectorStep>,
     pending: Option<PendingWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    semantic_replies: Vec<SemanticReply>,
     accepted_consent: Option<Grant>,
     authority_events: Vec<EventWire>,
     selected_source: Option<RecordRef>,
@@ -121,6 +123,7 @@ impl From<gateway_application::connectors::ConnectorOperationClass> for ReadOper
 )]
 enum PendingWire {
     Source(SourceQuestion),
+    Semantic(Box<SemanticQuestionSet>),
     Consent(Box<ActionBinding>),
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -184,8 +187,10 @@ impl Checkpoint {
             completed_steps: c.completed_steps.clone(),
             pending: c.pending.as_ref().map(|p| match p {
                 PendingInteraction::Source(q) => PendingWire::Source(q.clone()),
+                PendingInteraction::Semantic(q) => PendingWire::Semantic(q.clone()),
                 PendingInteraction::Consent(a) => PendingWire::Consent(a.clone()),
             }),
+            semantic_replies: c.semantic_replies.clone(),
             accepted_consent: c.accepted_consent.as_ref().map(|g| Grant {
                 reference: g.record().0.clone(),
                 binding: g.binding().clone(),
@@ -259,8 +264,10 @@ impl Checkpoint {
             completed_steps: self.completed_steps.clone(),
             pending: self.pending.as_ref().map(|p| match p {
                 PendingWire::Source(q) => PendingInteraction::Source(q.clone()),
+                PendingWire::Semantic(q) => PendingInteraction::Semantic(q.clone()),
                 PendingWire::Consent(a) => PendingInteraction::Consent(a.clone()),
             }),
+            semantic_replies: self.semantic_replies.clone(),
             accepted_consent: self.accepted_consent.as_ref().map(|g| {
                 VerifiedConsent::from_trusted_record(
                     ConsentRecordRef(g.reference.clone()),
@@ -725,6 +732,7 @@ impl PostgresSessionStore {
         issuer: &PrincipalId,
         decision: &str,
         now: u64,
+        expected: Option<&PendingRef>,
     ) -> Result<Option<RecordRef>, SessionError> {
         self.run(|j| {
             let i = j.index(owner, session)?;
@@ -741,6 +749,7 @@ impl PostgresSessionStore {
                             && grant.binding.session == *session
                             && grant.binding.run == current.checkpoint.snapshot.run
                             && grant.status == GrantState::Granted
+                            && expected.is_none_or(|target| matches_target(&grant.binding, target))
                     })
                     .max_by_key(|grant| grant.binding.issued_revision)
                     .ok_or(SessionError::Unavailable)?;
@@ -757,6 +766,9 @@ impl PostgresSessionStore {
                 (_, Some(g)) if decision == "withdraw" => g.binding().clone(),
                 _ => return Err(SessionError::InvalidInteraction),
             };
+            if expected.is_some_and(|target| !matches_target(&binding, target)) {
+                return Err(SessionError::InvalidInteraction);
+            }
             if now >= binding.expires_at_ms && decision != "withdraw" {
                 return Err(SessionError::ExpiredInteraction);
             }
@@ -840,6 +852,11 @@ impl PostgresSessionStore {
             Ok(None)
         })
     }
+}
+fn matches_target(binding: &ActionBinding, target: &PendingRef) -> bool {
+    binding.pending == target.id
+        && binding.issued_revision == target.issued_revision
+        && binding.expires_at_ms == target.expires_at_ms
 }
 impl SessionJournalPort for PostgresSessionStore {
     fn load(

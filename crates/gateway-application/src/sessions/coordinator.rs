@@ -39,6 +39,9 @@ pub trait StructuredSessionHost: InteractionAuthorityPort {
     fn proposal_runtime(&self) -> Option<&dyn SessionProposalRuntimePort> {
         None
     }
+    fn semantic_runtime(&self) -> Option<&dyn SemanticClarificationPort> {
+        None
+    }
     fn prepare(&self, checkpoint: &SessionCheckpoint) -> Result<PreparedTask, SessionError>;
     fn disclose(&self, owner: &OwnerBinding, session: &SessionId) -> Result<(), SessionError>;
     /// Authenticated operator boundary, separate from client SessionCommand DTOs.
@@ -64,6 +67,8 @@ pub struct SessionCoordinator<J, H> {
 }
 #[path = "effect_execution.rs"]
 mod effect_execution;
+#[path = "semantic_session.rs"]
+mod semantic_session;
 
 impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H> {
     pub fn new(repository: J, host: H) -> Self {
@@ -132,12 +137,17 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         dispatch: DispatchId,
         expires: u64,
     ) -> Result<ActionBinding, SessionError> {
-        let arguments = encoded(&(
+        let basis = (
             checkpoint.goal.artifact_basis()?,
             checkpoint.execution,
             &checkpoint.selected_source,
             crate::resolution_encoding::basis_json(&prepared.input.resolved.report.basis),
-        ))?;
+        );
+        let arguments = if checkpoint.semantic_replies.is_empty() {
+            encoded(&basis)?
+        } else {
+            encoded(&(basis, &checkpoint.semantic_replies))?
+        };
         Ok(ActionBinding {
             owner: checkpoint.owner.clone(),
             session: checkpoint.snapshot.session.clone(),
@@ -620,6 +630,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         command: CommandId,
         _now: u64,
     ) -> Result<SessionSnapshot, SessionError> {
+        self.revalidate_semantic_replies(&current.checkpoint)?;
         if current.checkpoint.goal.as_connector().is_some() {
             return self.continue_observed_goal(current, command);
         }
@@ -776,8 +787,20 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         session: &SessionId,
     ) -> Result<SessionSnapshot, SessionError> {
         let current = self.load(owner, session)?;
+        if let Some(PendingInteraction::Semantic(questions)) = &current.checkpoint.pending {
+            return self.recover_semantics(&current, questions);
+        }
         if current.checkpoint.goal.as_connector().is_some() {
             if let Some(effect) = &current.checkpoint.effect_claim {
+                if effect.claim_revision.is_none()
+                    && matches!(
+                        current.checkpoint.snapshot.state,
+                        SessionState::PendingConsent | SessionState::Runnable
+                    )
+                    && self.host.now_ms()? >= effect.action.expires_at_ms
+                {
+                    return self.fail(&current, SessionState::Failed);
+                }
                 if current.checkpoint.snapshot.state == SessionState::Dispatching
                     && effect.claim_revision.is_some()
                     && self.host.now_ms()?
@@ -953,6 +976,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                 },
                 budget,
                 pending: None,
+                semantic_replies: vec![],
                 accepted_consent: None,
                 authority_events: vec![],
                 selected_source: None,
@@ -978,7 +1002,10 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                     authority: goal.plan().clone(),
                     outcome: "UNKNOWN".into(),
                 });
-            } else {
+            }
+            if let Some(runtime) = self.host.semantic_runtime() {
+                self.start_semantics(&mut initial, runtime)?;
+            } else if initial.goal.as_artifact().is_some() {
                 let prepared = self.host.prepare(&initial)?;
                 initial.initial_assessment = Some(assess_initial_goal(
                     &initial,
@@ -1017,6 +1044,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                 pending,
                 answer,
             } => {
+                if let Some(PendingInteraction::Semantic(questions)) = &next.pending {
+                    return self.clarify_semantics(&current, at, questions, answer);
+                }
                 let Some(PendingInteraction::Source(question)) = &next.pending else {
                     return Err(SessionError::InvalidInteraction);
                 };
@@ -1031,13 +1061,20 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                     .checkpoint
                     .snapshot)
             }
-            SessionCommand::Approve { at, consent, .. } => {
+            SessionCommand::Approve {
+                at,
+                pending,
+                consent,
+            } => {
                 let Some(PendingInteraction::Consent(binding)) = &next.pending else {
                     return Err(SessionError::InvalidInteraction);
                 };
                 let ConsentStatus::Granted(grant) = self.host.load_consent(owner, &consent)? else {
                     return Err(SessionError::AuthorityDenied);
                 };
+                if grant.record() != &consent || grant.binding() != binding.as_ref() {
+                    return Err(SessionError::InvalidInteraction);
+                }
                 if next.effect_claim.is_some() {
                     return self.approve_connector_effect(&current, at, *grant);
                 }
@@ -1050,7 +1087,25 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                     binding.dispatch.clone(),
                     binding.expires_at_ms,
                 )?;
-                grant.check_approval(&fresh, at.expected_revision, self.host.now_ms()?, false)?;
+                let now = self.host.now_ms()?;
+                next.snapshot
+                    .pending
+                    .as_ref()
+                    .ok_or(SessionError::InvalidInteraction)?
+                    .check(&pending, at.expected_revision, now)?;
+                if fresh != **binding {
+                    if now < next.budget.deadline_ms && self.needs_consent(&prepared) == Ok(true) {
+                        self.consent_pause(&current, None, &prepared, now)?;
+                    } else {
+                        self.fail(&current, SessionState::Failed)?;
+                    }
+                    return Err(SessionError::InvalidInteraction);
+                }
+                let live = matches!(
+                    self.host.live_status(&grant)?,
+                    ConsentStatus::Granted(current) if current == grant
+                );
+                grant.check_approval(&fresh, at.expected_revision, self.host.now_ms()?, !live)?;
                 next.accepted_consent = Some(*grant);
                 next.pending = None;
                 next.snapshot.pending = None;

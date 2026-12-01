@@ -81,10 +81,7 @@ pub fn decode(operation: &str, request: &Value) -> Result<Decoded, &'static str>
         "session.clarify" => SessionCommand::Clarify {
             at,
             pending: PendingId::new(id("pending_id")?).map_err(map)?,
-            answer: ClarificationAnswer::SelectSource(
-                serde_json::from_value(input["answer"]["selected_source"].clone())
-                    .map_err(|_| "CG_INVALID_INPUT")?,
-            ),
+            answer: decode_clarification(&input["answer"])?,
         },
         "session.approve" => SessionCommand::Approve {
             at,
@@ -98,6 +95,18 @@ pub fn decode(operation: &str, request: &Value) -> Result<Decoded, &'static str>
         "session.cancel" => SessionCommand::Cancel { at },
         _ => return Err("CG_INVALID_INPUT"),
     }))
+}
+fn decode_clarification(answer: &Value) -> Result<ClarificationAnswer, &'static str> {
+    if let Some(selected) = answer.get("selected_source") {
+        return Ok(ClarificationAnswer::SelectSource(
+            serde_json::from_value(selected.clone()).map_err(|_| "CG_INVALID_INPUT")?,
+        ));
+    }
+    let question = answer["question_id"].as_str().ok_or("CG_INVALID_INPUT")?;
+    Ok(ClarificationAnswer::Semantic {
+        question: RecordId::new(question).map_err(SessionError::code)?,
+        value: serde_json::from_value(answer["value"].clone()).map_err(|_| "CG_INVALID_INPUT")?,
+    })
 }
 pub fn execution(request: &Value) -> Result<RequestedExecution, &'static str> {
     Ok(RequestedExecution {
@@ -114,6 +123,11 @@ pub fn response(
 ) -> Value {
     let interaction = match &checkpoint.pending {
         Some(PendingInteraction::Source(q)) => json!({"kind":"source","payload":q}),
+        Some(PendingInteraction::Semantic(q)) => json!({"kind":"semantic","payload":{
+            "pending":q.pending,
+            "semantic_revision":q.plan.semantic_revision,
+            "questions":q.plan.questions,
+        }}),
         Some(PendingInteraction::Consent(a)) => json!({"kind":"consent","payload":a}),
         None => Value::Null,
     };

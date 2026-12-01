@@ -214,10 +214,14 @@ impl SupportedArtifactGoal {
     }
 }
 
-/// Only the registered non-authority answer shape is supported initially.
+/// A selection or interpretation supplied as input data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClarificationAnswer {
     SelectSource(RecordRef),
+    Semantic {
+        question: RecordId,
+        value: Box<gateway_domain::interpretation::InterpretationValue>,
+    },
 }
 
 /// This is a reference to be loaded from the trusted consent store, not a grant.

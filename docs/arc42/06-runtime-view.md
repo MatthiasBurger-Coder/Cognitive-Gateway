@@ -63,8 +63,13 @@ canonical semantics. Mandatory ambiguity or knowledge gaps remain explicit and
 may require retrieval or clarification. The offline CGSL frontend returns typed
 shapes/sidecars. Application resolution and completeness authenticate the captured
 basis and mandatory manifest before compilation and revalidate the emitted task.
-Clarification replies enter as fresh input through that same path; #275 owns
-persisted reply correlation and expiry. The semantic planning envelope delegates
+In a host that implements `SemanticClarificationPort`, the shared session
+coordinator checkpoints the EPIC-05 plan and pauses before dispatch.
+An authenticated, revision-bound reply re-enters that same validation path as
+fresh input. Recovery preserves the question, prior replies and cumulative
+budget. Action consent follows its own CG-09 decision and live-approval check.
+See the [session operator guide](../shared-session-implementation.md#operator-authority-and-recovery).
+The semantic planning envelope delegates
 to CG-07/08 and retains output/verification/evidence alongside Plan. See the
 [executable reference walkthroughs](../cgsl-reference-examples.md). These component
 proofs do not establish the full #279 hosted runtime or #263 invocation path.

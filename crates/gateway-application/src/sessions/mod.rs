@@ -8,12 +8,14 @@ pub mod boundary;
 mod contracts;
 mod coordinator;
 mod journal;
+mod semantic_clarification;
 mod verification;
 pub use admission::*;
 pub use authority::*;
 pub use contracts::*;
 pub use coordinator::*;
 pub use journal::*;
+pub use semantic_clarification::*;
 pub use verification::*;
 
 mod connector_goals;

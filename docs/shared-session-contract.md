@@ -137,8 +137,9 @@ enum InspectTarget { Session(SessionId), Command(CommandId) }
 `authenticated_owner` is a host-authenticated value, supplied separately from
 client DTOs. Start resolves its Intent and captures trusted snapshots through
 ports. Clients cannot populate authority, observations, verifier receipts or
-journal events. `ClarificationAnswer` is the exact registered typed answer
-contract requested by the stored question, not arbitrary JSON. `ConsentRecordRef`
+journal events. `ClarificationAnswer` supports a pinned source selection or
+one EPIC-05 question ID paired with a typed `InterpretationValue`.
+`ConsentRecordRef`
 is a pinned identity/version/revision/digest loaded from the trusted consent
 store, never a client-created grant. These private validated types must not have
 an unchecked client-deserialization path.
@@ -151,6 +152,18 @@ the committed command outcome and revision alongside the current authorized
 snapshot. An absent command returns `CG_SESSION_UNAVAILABLE`. This
 also recovers a lost start response without allocating a second task. Inspect
 never resumes work, polls an external effect or changes revision.
+
+For hosts implementing `SemanticClarificationPort`, the coordinator persists
+the authenticated EPIC-05 plan with a pending ID, issuance revision and expiry
+bounded by the run deadline. Public inspection returns the question ID, field,
+expected meaning, diagnostic and semantic revision. Full input, task and
+capture pins stay in the scoped checkpoint. Each accepted reply retains the
+owner through that checkpoint and the exact question, field, pending identity
+and value. Store append validates that the reply extends the prior history by
+one and preserves consumed budgets. The port reconstructs provenance and
+revalidates the reply through EPIC-05 before the coordinator commits it. A
+changed capture invalidates the response to the older plan. Recovery can publish
+a fresh question for the same task while the run deadline remains live.
 
 Transport connection, client-owner admission, SessionId, RunId, CommandId,
 DispatchId and PendingId are different identities. Reconnection may change the

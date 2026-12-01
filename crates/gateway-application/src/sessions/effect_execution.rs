@@ -19,7 +19,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .ok_or(SessionError::UnsupportedCapability)?;
         let before = load_prepared_before_current(&self.repository, &next, self.host.now_ms()?)?;
         let output = load_session_proposal(&self.repository, &next)?;
-        effect.check_prepared(runtime.prepare_effect(current, &before, &output)?)?;
+        if let Err(error) =
+            effect.check_prepared(runtime.prepare_effect(current, &before, &output)?)
+        {
+            self.fail(current, SessionState::Failed)?;
+            return Err(error);
+        }
         let live = matches!(
             self.host.live_status(&grant)?,
             ConsentStatus::Granted(current) if current.as_ref() == &grant
@@ -71,7 +76,10 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                 .checkpoint
                 .snapshot);
         };
-        effect.check_prepared(prepared)?;
+        if let Err(error) = effect.check_prepared(prepared) {
+            self.fail(&current, SessionState::Failed)?;
+            return Err(error);
+        }
         let grant = cp
             .accepted_consent
             .as_ref()

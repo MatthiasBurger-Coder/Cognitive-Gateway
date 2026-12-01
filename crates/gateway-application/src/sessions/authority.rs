@@ -112,7 +112,9 @@ impl SourceQuestion {
         answer: &ClarificationAnswer,
     ) -> Result<RecordRef, SessionError> {
         self.pending.check(id, revision, now_ms)?;
-        let ClarificationAnswer::SelectSource(selected) = answer;
+        let ClarificationAnswer::SelectSource(selected) = answer else {
+            return Err(SessionError::InvalidInteraction);
+        };
         if !self.alternatives.contains(selected) {
             return Err(SessionError::InvalidInput);
         }
