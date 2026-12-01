@@ -62,6 +62,34 @@ owners remain EPIC-05/06/07 and #274, respectively.
 | `ContextApplication::compile_step`, `CompiledStep` | Canonical context artifact production, disclosure and validated IR |
 | `ClosedLoop`, `VerifiedOutcomeReceipt` | Continue/Replan/Pause/Success/Stopped decisions and verified outcome evaluation; shared sessions add durable lifecycle/recovery around the existing evaluation |
 
+### Trusted composition and optional paths
+
+The daemon supplies the authenticated owner and captures the current admitted
+definitions. The coordinator owns command and revision checks, durable claims,
+and the completion decision. Every dispatch must use a fresh scope-bound
+capture of the referenced definitions, resolver inputs, Process readiness and
+Policy authority. Carry the exact step, input basis, provenance and disclosure
+limits into the existing Context Compiler and any invocation. Recheck the
+current authority and any exact action grant after reservation and before
+release. A persisted snapshot supports inspection and replay verification.
+Permission to release work comes from current authority.
+
+| Path | Registration and service handoff | Delivery |
+| --- | --- | --- |
+| Structured artifact | An admitted `cg.intent` and pinned plan, step, projection and sources. The plan comes from the existing planning services. The daemon re-resolves it and the coordinator compiles and verifies the stored artifact through CG-10 and CG-14. | Enabled by the artifact mapping. Requires PostgreSQL and runs without a model, reflex or connector. |
+| Observed connector goal | An explicitly registered goal and scoped read mapping. The daemon resolves the pinned plan and compiles native read context. The coordinator validates retained provider observations and delegates goal assessment to CG-14. | Enabled by the registered read profile. Further phases require their own registrations. |
+| Model proposal and connector effect | A registered connector goal with complete Before and an admitted `proposal_model`. The daemon delegates invocation preparation and dispatch to the shared invocation service with a registered capability and provider. The coordinator accepts verified proposals through `SessionProposalRuntimePort`. A native connector effect requires its own current CG-09 authorization and operator grant. | Opt-in #274 path. Model output proposes work. Authenticated readback supplies observations for CG-14. |
+| Natural-language or CGSL start | A host offering this route must use the existing semantic compiler and completeness validator. It must send a validated `SemanticTaskIR` to `plan_semantic_task` and use the existing resolver and context pipeline. Clarification must re-enter semantic validation with the current scoped basis. | The shipped session v2 `start` accepts a registered structured `cg.intent`. Semantic compilation remains available through its own service boundary. |
+| Dynamic routing or reflex | A host offering routing must use `route_invocations_and_execute` for CG-26 selection and budgets. Model transport uses the existing invocation ports (`ModelInvocationPort` or `BoundedInvocationPort` for bounded runs). An admitted reflex uses `ReflexEngine`. A selected route still requires the current native authority and session resource claim before release. | The shipped proposal profile pins an admitted capability and provider. Session route selection and reflex execution are unregistered. |
+
+A well-formed request for an unregistered goal or missing optional runtime
+capability fails with `CG_UNSUPPORTED_CAPABILITY`. A payload outside the
+versioned command schema, including caller-supplied observation or model-output
+fields, fails with `CG_INVALID_INPUT`. Current policy denial uses
+`CG_POLICY_DENIED` and stale bindings use `CG_STALE_REVISION`. Reject an
+unavailable requested path before it can release work. The structured route
+has its own registration and goal semantics.
+
 The application owns one session service used by CLI and Codex. The daemon
 composition root injects current authority, input admission, artifact storage,
 verification, interaction authority and journal ports. Adapters translate commands

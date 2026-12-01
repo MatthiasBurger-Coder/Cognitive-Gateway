@@ -188,12 +188,15 @@ fixture snapshots and full CLI envelope parity, separately from synthetic
 protocol/component tests. See [installed-client qualification](../codex-installed-client-qualification.md).
 For the registered structured artifact goal, the v2 `start` command admits the
 owner and persists the initial CG-14 assessment at revision 1. `continue` uses
-the current revision and rechecks Process, Policy and input bindings before
-compiling. `clarify` accepts a selected source from the recorded alternatives.
+the current revision, reloads scoped admission and re-resolves the pinned plan.
+The coordinator rechecks Process, Policy and input bindings after reservation
+before compiling. `clarify` accepts a selected source from the recorded
+alternatives.
 `approve` consumes a reference to a grant issued by the trusted operator path.
 `cancel` fences outstanding compiler results. Independent artifact verification
-and CG-14 goal assessment precede verified completion. `inspect` reads by
-session or owner-scoped command ID. Across reconnects, the same authenticated
+reloads the committed artifact under fresh authority. CG-14 evaluates the
+resulting authenticated observations before verified completion. `inspect` reads
+by session or owner-scoped command ID. Across reconnects, the same authenticated
 owner retains access to the same run and its command outcomes. The application
 refuses mutations of completed, failed and cancelled tasks. See the
 [contract and acceptance evidence](../shared-session-contract.md) and the

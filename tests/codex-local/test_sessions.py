@@ -107,6 +107,16 @@ class SharedSessions(unittest.TestCase):
         return self.cli({'session_id': result['result']['session']['session'],
                          'issuer': self.config['issuers'][0], 'decision': decision}, 'session.authority')
 
+    def read_evidence(self, client, result):
+        reference = result['result']['session']['final_evidence']
+        scope = self.request['scope']
+        uri = f"cg://workspaces/{scope['workspace_id']}/projects/{scope['project_id']}/bindings/{scope['binding_id']}/references/{reference['id']}/{reference['revision']}/{reference['digest']}"
+        resource = client.exchange('resources/read', {'uri': uri})
+        self.assertIn('result', resource, resource)
+        value = json.loads(resource['result']['contents'][0]['text'])
+        VALIDATORS['resource'].validate(value)
+        return value
+
     def test_baseline_cli_mcp_restart_verified_evidence_and_replay(self):
         self.configure()
         client = self.client()
@@ -123,20 +133,17 @@ class SharedSessions(unittest.TestCase):
         reconnected = self.client()
         inspected = self.call(reconnected, self.inspect(continued))
         self.assertEqual(inspected, self.cli(self.inspect(continued)))
-        reference = inspected['result']['session']['final_evidence']
-        scope = self.request['scope']
-        uri = f"cg://workspaces/{scope['workspace_id']}/projects/{scope['project_id']}/bindings/{scope['binding_id']}/references/{reference['id']}/{reference['revision']}/{reference['digest']}"
-        resource = reconnected.exchange('resources/read', {'uri': uri})
-        self.assertIn('result', resource, resource)
-        resource_value = json.loads(resource['result']['contents'][0]['text'])
-        VALIDATORS['resource'].validate(resource_value)
+        resource_value = self.read_evidence(reconnected, inspected)
         if os.environ.get('CG_SESSION_EVIDENCE_DIR'):
             (Path(os.environ['CG_SESSION_EVIDENCE_DIR']) / 'verified-evidence.resource.json').write_text(json.dumps(resource_value, indent=2) + '\n')
         document = resource_value['document']
         self.assertEqual(document['goal_outcome'], 'SATISFIED')
-        self.assertTrue(document['facts'])
-        self.assertTrue(document['evidence'])
-        self.assertEqual(document['verification']['basis']['projection'], self.config['basis']['projection'])
+        self.assertEqual(document['facts'], ['artifact-verified'])
+        self.assertEqual(document['evidence'], ['artifact-verification'])
+        receipt = document['verification']
+        self.assertEqual(receipt['basis'], self.config['basis'])
+        for field in ('session', 'run', 'dispatch'):
+            self.assertEqual(receipt[field], inspected['result']['session'][field])
         self.assertEqual(self.start_response('start')['diagnostics'][0]['code'], 'CG_DUPLICATE_COMMAND')
         outcome = self.cli(self.request_v2('inspect', {'command_id': 'compile'}))
         self.assertEqual(outcome['result']['session']['command_outcome']['command'], 'compile')
@@ -150,6 +157,11 @@ class SharedSessions(unittest.TestCase):
         self.assertEqual(self.cli(duplicate)['diagnostics'][0]['code'], 'CG_DUPLICATE_COMMAND')
         self.assertEqual(self.cli(self.inspect(next_task))['result'], next_task['result'])
         self.assertEqual(self.cli(self.inspect(continued))['result'], continued['result'])
+        repeated = self.call(reconnected, self.mutate('continue', next_task, 'compile-again'))
+        self.assertEqual(repeated['result']['session']['state'], 'completed')
+        repeated_evidence = self.read_evidence(reconnected, repeated)['document']
+        self.assertEqual(repeated_evidence['goal_outcome'], 'SATISFIED')
+        self.assertEqual(repeated_evidence['verification']['artifact']['digest'], receipt['artifact']['digest'])
 
     def assert_terminal(self, terminal):
         for operation in ('continue', 'cancel'):
@@ -260,10 +272,14 @@ class SharedSessions(unittest.TestCase):
             failed = self.cli(self.inspect(pending))
             self.assertEqual(failed['result']['session']['state'], 'failed')
             self.assert_terminal(failed)
-        started = self.start('policy')
+        client = self.client()
+        started = self.start('policy', client=client)
         self.admission['mappings'][0]['canonical']['policy']['steps']['step-condition.0']['authorizations'] = {}
         self.save()
-        self.assertEqual(self.cli(self.mutate('continue', started, 'policy-denied'))['status'], 'error')
+        denied = self.mutate('continue', started, 'policy-denied')
+        self.assertEqual(self.call(client, denied)['diagnostics'][0]['code'], 'CG_POLICY_DENIED')
+        self.assertEqual(self.cli(denied)['diagnostics'][0]['code'], 'CG_POLICY_DENIED')
+        self.assertEqual(self.call(client, self.inspect(started))['result'], started['result'])
         unrelated = copy.deepcopy(self.intent)
         unrelated['desired_state']['conditions'][0]['subject'] = 'architecture.clean'
         request = self.request_v2('start', {'command_id': 'unrelated', 'intent': {'kind': 'document', 'contract': 'cg.intent', 'contract_version': '1.0', 'document': unrelated}})
@@ -383,6 +399,21 @@ class SharedSessions(unittest.TestCase):
             self.assertEqual(json.loads(reply['result']['contents'][0]['text']), json.loads((V2 / ('catalog.json' if name == 'catalog' else name)).read_text()))
         self.assertIn('error', client.exchange('resources/read', {'uri': 'cg://contracts/2.0/unknown'}))
         started = self.start()
+        for field, value in (
+            ('observations', [{'subject': 'cg.context.projection.verified', 'value': True}]),
+            ('model_proposal', {'goal_outcome': 'SATISFIED'}),
+        ):
+            with self.subTest(field=field):
+                forged = self.mutate('continue', started, 'injected-input', **{field: value})
+                self.assertEqual(self.call(client, forged)['diagnostics'][0]['code'], 'CG_INVALID_INPUT')
+        self.assertEqual(self.call(client, self.inspect(started))['result'], started['result'])
+        semantic_start = self.request_v2('start', {
+            'command_id': 'semantic-start',
+            'intent': {'kind': 'text', 'text': 'Compile the context artifact'},
+        })
+        self.assertEqual(self.call(client, semantic_start)['diagnostics'][0]['code'], 'CG_INVALID_INPUT')
+        rejected = self.call(client, self.request_v2('inspect', {'command_id': 'semantic-start'}))
+        self.assertEqual(rejected['diagnostics'][0]['code'], 'CG_SESSION_UNAVAILABLE')
         invalid = self.inspect(started)
         invalid['input']['unknown'] = True
         self.assertEqual(self.call(client, invalid)['diagnostics'][0]['code'], 'CG_INVALID_INPUT')
