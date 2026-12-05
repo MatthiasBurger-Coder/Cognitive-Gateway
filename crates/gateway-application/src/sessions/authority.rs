@@ -177,6 +177,17 @@ impl SessionBudget {
         }
         Ok(())
     }
+    /// Charge another attempt without progress, including renewed interactions
+    /// and verification of a previously committed pure artifact.
+    pub(crate) fn reserve_retry(&mut self, now_ms: u64) -> Result<(), SessionError> {
+        self.validate()?;
+        if now_ms >= self.deadline_ms || self.retries == self.max_retries {
+            return Err(SessionError::LimitExceeded);
+        }
+        self.retries += 1;
+        Ok(())
+    }
+
     /// Reservation is committed with journal intent before any invocation.
     /// Failed validation leaves all counters intact.
     pub fn reserve(&mut self, now_ms: u64, retry: bool) -> Result<(), SessionError> {

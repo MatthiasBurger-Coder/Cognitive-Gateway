@@ -31,12 +31,13 @@ source tests/scripts/with-coverage-env.sh
 export CG_SESSION_EVIDENCE_DIR="$output"
 : > "$output/transitions.jsonl"
 : > "$output/effect-recovery.jsonl"
+: > "$output/aggregate-budgets.jsonl"
 export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$PWD/target/session-coverage}"
 export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
 cargo llvm-cov clean --workspace
 eval "$(cargo llvm-cov show-env --sh)"
-cargo test -p gateway-application -p gateway-daemon --lib --bin cg --bin cg-mcp --bin cg-local \
-  --test session_contracts --test session_runtime --test context_application --test local_mcp --test codex_facade --test codex_isolation \
+cargo test --no-fail-fast -p gateway-application -p gateway-daemon --lib --bin cg --bin cg-mcp --bin cg-local \
+  --test session_contracts --test session_runtime --test context_application --test connector_resilience --test local_mcp --test codex_facade --test codex_isolation \
   --test codex_local_cli --test codex_qualification --test codex_canonical --test codex_sessions --test declarative_cli \
   --test observed_goal_sessions --test complete_before_sessions --locked -- --test-threads=1
 cargo build -p gateway-daemon --bin cg --bin cg-mcp --bin cg-local --locked

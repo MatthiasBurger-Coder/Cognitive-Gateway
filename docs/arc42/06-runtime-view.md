@@ -231,6 +231,20 @@ evaluates the goal. The result and After record commit together. Lost
 acknowledgements or interrupted readbacks are recorded as `outcome_unknown`.
 See [restart qualification](../issue-276-acceptance.md).
 
+### Aggregate session limits and cancellation (#277)
+
+The session coordinator commits each action reservation with the command
+outcome and the CG-29 fence. Connector phases and the CG-28A model attempt
+debit the same immutable ledger. Each nested adapter uses its reserved
+slice and the earliest applicable deadline. Provider usage can refine local
+telemetry while the durable debit remains at the admitted upper bound.
+The CG-14 retry allowance bounds interaction renewal and pure verification
+retries across recovery. The PostgreSQL scope row serializes admission into
+the dispatch pool. A Cancel advances the fence so later sends and late results
+fail their ownership checks. In-flight mutations without conclusive evidence
+retain their dispatch and `outcome_unknown` state.
+See [operator limits](../shared-session-implementation.md#session-limits-and-backpressure).
+
 ## Context planning and CG-10 producer handoff (#285)
 
 For the supported `artifact-inspection/1.0` natural-language entry, the host first

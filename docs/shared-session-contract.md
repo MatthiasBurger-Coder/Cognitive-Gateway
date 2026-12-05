@@ -306,7 +306,9 @@ resolve it, never blind retry. `ClosedLoop::to_json()` is a redacted diagnostic,
 not a checkpoint. #277 owns cumulative resource/deadline accounting, including
 nested calls; counters cannot reset on reconnect/replan/restart. Without these
 gates, durable continuation is unsupported and must not be advertised. Storage
-failure/conflict cannot acknowledge acceptance or release an effect.
+failure/conflict cannot acknowledge acceptance or release an effect. The
+native #277 budget and cancellation rules are documented in the
+[operator guide](shared-session-implementation.md#session-limits-and-backpressure).
 
 `StructuredSessionHost` registers and prepares admitted goals, checks disclosure
 and authenticates consent issuers. `InteractionAuthorityPort` loads trusted

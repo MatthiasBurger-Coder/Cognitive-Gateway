@@ -60,6 +60,14 @@ impl Default for RetryPolicy {
     }
 }
 impl RetryPolicy {
+    /// Use when session admission reserved exactly one attempt per operation.
+    pub fn single_attempt() -> Self {
+        Self {
+            max_attempts: 1,
+            ..Self::default()
+        }
+    }
+
     pub fn new(max_attempts: u32, initial: Duration, maximum: Duration) -> Result<Self, Code> {
         if !(1..=32).contains(&max_attempts)
             || initial.is_zero()

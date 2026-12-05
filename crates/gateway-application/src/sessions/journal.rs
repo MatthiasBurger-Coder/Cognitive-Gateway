@@ -87,7 +87,7 @@ impl SessionCheckpoint {
             (SupportedSessionGoal::Connector(goal), Some(ledger)) => {
                 ledger.validate()?;
                 if (self.effect_claim.is_none()
-                    && ledger.reservations().len() > self.completed_steps.len() * 2 + 1)
+                    && ledger.connector_reservations().count() > self.completed_steps.len() * 2 + 1)
                     || (self.snapshot.state == SessionState::Completed
                         && self.pre_execution_goal.is_none()
                         && self
@@ -108,8 +108,12 @@ impl SessionCheckpoint {
                 {
                     return Err(SessionError::InvalidState);
                 }
-                if self.completed_steps.len() >= goal.steps().len()
-                    || ledger.reservations().len() < self.completed_steps.len() * 2
+                let model_claims =
+                    self.completed_steps.len() + usize::from(self.model_proposal.is_some());
+                if (ledger.limits().amounts.model_attempts != 0
+                    && ledger.used().model_attempts != model_claims as u64)
+                    || self.completed_steps.len() >= goal.steps().len()
+                    || ledger.connector_reservations().count() < self.completed_steps.len() * 2
                     || (!self.completed_steps.is_empty() && self.pre_execution_goal.is_some())
                 {
                     return Err(SessionError::InvalidState);
@@ -131,8 +135,8 @@ impl SessionCheckpoint {
                 }
                 if self.snapshot.state == SessionState::Dispatching && self.effect_claim.is_none() {
                     let r = ledger
-                        .reservations()
-                        .last()
+                        .connector_reservations()
+                        .next_back()
                         .ok_or(SessionError::InvalidState)?;
                     if self.lease_until_ms.is_none()
                         || self.snapshot.dispatch.as_ref() != Some(&r.binding().dispatch)
@@ -385,7 +389,11 @@ impl JournalAppend {
             || self.next.budget.max_retries != old.budget.max_retries
             || self.next.budget.deadline_ms != old.budget.deadline_ms
             || self.next.budget.actions < old.budget.actions
+            || self.next.budget.actions - old.budget.actions > 1
             || self.next.budget.retries < old.budget.retries
+            || self.next.budget.retries - old.budget.retries > 1
+            || old.snapshot.state == SessionState::OutcomeUnknown
+                && old.goal.as_connector().is_some()
             || !self
                 .next
                 .authority_events
@@ -402,13 +410,26 @@ impl JournalAppend {
                     || (added == 1
                         && (old.snapshot.state != SessionState::Runnable
                             || old.pre_execution_goal.is_some()
-                            || (old.prepared_before.is_some()
-                                && self.next.effect_claim.as_ref().is_none_or(|claim| {
-                                    claim.claim_revision != Some(self.next.snapshot.revision)
-                                }))
+                            || old.budget.actions.checked_add(1) != Some(self.next.budget.actions)
+                            || old.budget.retries != self.next.budget.retries
                             || self.next.snapshot.state != SessionState::Dispatching
-                            || new_ledger.reservations().last().unwrap().binding().revision
-                                != self.next.snapshot.revision))
+                            || !new_ledger.reservations().last().is_some_and(|reservation| {
+                                reservation.binding().revision == self.next.snapshot.revision
+                                    && if old.model_proposal.is_none()
+                                        && self.next.model_proposal.is_some()
+                                    {
+                                        reservation.amounts().model_attempts == 1
+                                    } else {
+                                        reservation.amounts().validate_readonly().is_ok()
+                                            && (old.prepared_before.is_none()
+                                                || self.next.effect_claim.as_ref().is_some_and(
+                                                    |claim| {
+                                                        claim.claim_revision
+                                                            == Some(self.next.snapshot.revision)
+                                                    },
+                                                ))
+                                    }
+                            })))
                 {
                     return Err(SessionError::InvalidState);
                 }
@@ -628,6 +649,13 @@ impl JournalAppend {
                     && old.snapshot.state == SessionState::Runnable
                     && self.next.snapshot.state == SessionState::Dispatching
                     && claim.result.is_none()
+                    && old
+                        .resource_ledger
+                        .as_ref()
+                        .zip(self.next.resource_ledger.as_ref())
+                        .is_some_and(|(a, b)| {
+                            b.reservations().len() == a.reservations().len() + 1
+                        })
                     && old.budget.actions.checked_add(1) == Some(self.next.budget.actions) => {}
             (Some(a), Some(b))
                 if old.snapshot.state == SessionState::Dispatching

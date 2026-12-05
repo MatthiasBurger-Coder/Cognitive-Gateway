@@ -83,6 +83,7 @@ enum ModelAttempt {
 fn model_admission() -> SessionProposalAdmission {
     SessionProposalAdmission {
         profile_digest: context_content_digest(b"qualified-fixture-model"),
+        cost_unit: Some(ReferenceId::new("LOCAL").unwrap()),
         limits: InvocationRunLimits {
             schema_version: SchemaVersion::V1,
             max_attempts: 1,
@@ -435,18 +436,13 @@ impl ReadonlyGoalObservationRuntimePort for Host<'_> {
         &self,
         _: &SessionCheckpoint,
     ) -> Result<SessionResourceLimits, SessionError> {
+        let mut amounts = amounts();
+        if matches!(self.mode, Mode::EffectClaim) {
+            amounts.connector_calls += 1 + self.readback_amounts().connector_calls;
+        }
         Ok(SessionResourceLimits {
             cost_unit: ReferenceId::new("LOCAL").unwrap(),
-            amounts: if matches!(self.mode, Mode::EffectClaim) {
-                SessionResourceAmounts {
-                    connector_calls: amounts().connector_calls
-                        + 1
-                        + self.readback_amounts().connector_calls,
-                    ..amounts()
-                }
-            } else {
-                amounts()
-            },
+            amounts: amounts.checked_add(&model_admission().resource_amounts())?,
         })
     }
     fn preparation_budget(
@@ -1416,6 +1412,20 @@ fn exercise_effect_claim(expected: EffectResult) {
         admission,
         result: None,
     };
+    let reservation = ResourceReservationBinding {
+        owner: next.owner.clone(),
+        scope: next.goal.scope().clone(),
+        session: next.snapshot.session.clone(),
+        run: next.snapshot.run.clone(),
+        revision,
+        step: reference.binding.capture.step.clone(),
+        dispatch: DispatchId::new(invocation.as_str()).unwrap(),
+    };
+    next.resource_ledger
+        .as_mut()
+        .unwrap()
+        .reserve(reservation, model.admission.resource_amounts())
+        .unwrap();
     next.model_proposal = Some(model);
     next.budget.reserve(c.host.now.get(), false).unwrap();
     next.snapshot.revision = revision;

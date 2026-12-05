@@ -302,7 +302,7 @@ impl StructuredSessionHost for Host {
                 actions: 0,
                 retries: 0,
                 max_actions: 2,
-                max_retries: 1,
+                max_retries: 2,
                 deadline_ms: 1_000_000,
             },
         ))
@@ -508,9 +508,89 @@ fn failure_before_and_after_artifact_commit_is_reconciled_without_budget_reset()
                 SessionState::Completed
             }
         );
-        assert_eq!(c.details(&owner(), &s.session).unwrap().budget, old.budget);
+        let budget = c.details(&owner(), &s.session).unwrap().budget;
+        assert_eq!(budget.actions, old.budget.actions);
+        assert_eq!(budget.retries, old.budget.retries + u32::from(point == 3));
+        assert_eq!(budget.deadline_ms, old.budget.deadline_ms);
         assert_eq!(c.recover(&owner(), &s.session).unwrap(), recovered);
     }
+}
+
+#[test]
+fn interrupted_artifact_verification_stops_at_the_cumulative_retry_limit() {
+    let c = coordinator(false);
+    let initial = start(&c);
+    c.repository.fail_at.store(3, Ordering::SeqCst);
+    assert_eq!(
+        continue_task(&c, &initial),
+        Err(SessionError::StorageUnavailable)
+    );
+
+    for attempt in 1..=2 {
+        c.host.now.store(attempt * 31_000, Ordering::SeqCst);
+        let stop_before_evidence = c.repository.appends.load(Ordering::SeqCst) + 2;
+        c.repository
+            .fail_at
+            .store(stop_before_evidence, Ordering::SeqCst);
+        assert_eq!(
+            c.recover(&owner(), &initial.session),
+            Err(SessionError::StorageUnavailable)
+        );
+        let checkpoint = c.details(&owner(), &initial.session).unwrap();
+        assert_eq!(checkpoint.budget.retries, attempt as u32);
+        assert_eq!(checkpoint.budget.actions, 1);
+        assert!(checkpoint.artifact.is_some());
+    }
+
+    c.host.now.store(93_000, Ordering::SeqCst);
+    let failed = c.recover(&owner(), &initial.session).unwrap();
+    assert_eq!(failed.state, SessionState::Failed);
+    assert!(failed.final_evidence.is_none());
+    assert_eq!(
+        c.details(&owner(), &initial.session)
+            .unwrap()
+            .budget
+            .retries,
+        2
+    );
+}
+
+#[test]
+fn start_with_expired_preparation_commits_neither_session_nor_command() {
+    let c = coordinator(false);
+    c.host.change_at.store(1, Ordering::SeqCst);
+    c.host.change.store(3, Ordering::SeqCst);
+    let command = CommandId::new("start").unwrap();
+    assert_eq!(
+        c.execute(
+            &owner(),
+            SessionCommand::Start {
+                command: command.clone(),
+                intent: goal(false).intent().clone(),
+                execution: selection(),
+            },
+        ),
+        Err(SessionError::LimitExceeded)
+    );
+    assert_eq!(
+        c.inspect(&owner(), InspectTarget::Command(command)),
+        Err(SessionError::Unavailable)
+    );
+}
+
+#[test]
+fn continue_at_the_session_deadline_closes_without_claiming_an_action() {
+    let c = coordinator(false);
+    let initial = start(&c);
+    let budget = c.details(&owner(), &initial.session).unwrap().budget;
+    c.host.now.store(budget.deadline_ms, Ordering::SeqCst);
+    let failed = continue_task(&c, &initial).unwrap();
+    assert_eq!(failed.state, SessionState::Failed);
+    assert_eq!(
+        c.details(&owner(), &initial.session).unwrap().budget,
+        budget
+    );
+    assert!(failed.command_outcome.is_some());
 }
 
 #[test]
@@ -622,11 +702,19 @@ fn expired_questions_are_renewed_only_by_explicit_recovery() {
             pending.pending.as_ref().unwrap().id
         );
         assert!(renewed.revision > pending.revision);
-        c.host.now.store(1_000_001, Ordering::SeqCst);
-        assert_eq!(
-            c.recover(&owner(), &pending.session).unwrap().state,
-            SessionState::Failed
-        );
+        let mut current = renewed;
+        for expected in [2, 2] {
+            c.host.now.store(
+                current.pending.as_ref().unwrap().expires_at_ms,
+                Ordering::SeqCst,
+            );
+            current = c.recover(&owner(), &pending.session).unwrap();
+            let budget = c.details(&owner(), &pending.session).unwrap().budget;
+            assert_eq!(budget.retries, expected);
+            assert_eq!(budget.actions, 0);
+        }
+        assert_eq!(current.state, SessionState::Failed);
+        assert!(c.host.now.load(Ordering::SeqCst) < 1_000_000);
     }
 }
 #[test]

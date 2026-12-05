@@ -396,7 +396,8 @@ class SharedSessions(unittest.TestCase):
         self.assertEqual(recovered['status'], 'ok', recovered)
         self.assertEqual(recovered['result']['session']['state'], 'completed')
         final = self.cli(self.inspect(started))
-        self.assertEqual(final['result']['budget'], pending['result']['budget'])
+        budget = pending['result']['budget']
+        self.assertEqual(final['result']['budget'], dict(budget, retries=budget['retries'] + 1))
         self.assertEqual(self.cli(self.mutate('continue', pending, 'old-host'))['diagnostics'][0]['code'], 'CG_STALE_REVISION')
 
     def test_v2_discovery_strict_wire_and_current_host_denials(self):

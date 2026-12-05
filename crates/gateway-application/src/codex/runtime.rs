@@ -6,11 +6,21 @@ use std::sync::{
 };
 use std::time::Instant;
 
+#[derive(Clone)]
+struct RequestGuard(Arc<dyn Fn() -> Result<(), FacadeError> + Send + Sync>);
+
+impl std::fmt::Debug for RequestGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RequestGuard")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RequestContext {
     pub correlation_id: String,
     pub deadline: Instant,
     cancelled: Arc<AtomicBool>,
+    guard: Option<RequestGuard>,
 }
 impl RequestContext {
     pub fn new(correlation_id: String, deadline: Instant) -> Self {
@@ -18,12 +28,29 @@ impl RequestContext {
             correlation_id,
             deadline,
             cancelled: Arc::new(AtomicBool::new(false)),
+            guard: None,
         }
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
+    pub fn with_guard(
+        mut self,
+        guard: impl Fn() -> Result<(), FacadeError> + Send + Sync + 'static,
+    ) -> Self {
+        self.guard = Some(RequestGuard(Arc::new(guard)));
+        self
+    }
+
     pub fn check(&self) -> Result<(), FacadeError> {
+        self.check_local()?;
+        if let Some(guard) = &self.guard {
+            (guard.0)()?;
+        }
+        self.check_local()
+    }
+
+    fn check_local(&self) -> Result<(), FacadeError> {
         if self.cancelled.load(Ordering::Acquire) {
             Err(FacadeError::Cancelled)
         } else if Instant::now() >= self.deadline {
@@ -52,6 +79,18 @@ mod tests {
         let expired = RequestContext::new("local-2".into(), Instant::now());
         assert_eq!(expired.check(), Err(FacadeError::Timeout));
     }
+    #[test]
+    fn trusted_guard_is_shared_and_rechecks_local_cancellation() {
+        let context = RequestContext::new("claim".into(), Instant::now() + Duration::from_secs(1));
+        let cancellation = context.clone();
+        let guarded = context.with_guard(move || {
+            cancellation.cancel();
+            Ok(())
+        });
+        assert_eq!(guarded.clone().check(), Err(FacadeError::Cancelled));
+        assert!(format!("{guarded:?}").contains("RequestGuard"));
+    }
+
     #[test]
     fn facade_propagates_context_before_policy_and_blocks_cancelled_work() {
         struct Host;

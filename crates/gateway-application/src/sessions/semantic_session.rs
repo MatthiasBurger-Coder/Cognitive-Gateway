@@ -85,6 +85,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         if !replies_resolved(&result, &next.semantic_replies) {
             return Err(SessionError::StaleRevision);
         }
+        if !result.is_complete() && next.budget.reserve_retry(now).is_err() {
+            return self.fail(current, SessionState::Failed);
+        }
         let revision = next.snapshot.revision.next()?;
         self.project_semantic_result(&mut next, result, revision, now)?;
         Ok(self

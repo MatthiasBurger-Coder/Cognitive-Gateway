@@ -14,8 +14,25 @@ use std::time::Instant;
 pub struct SessionProposalAdmission {
     pub profile_digest: ContentDigest,
     pub limits: InvocationRunLimits,
+    /// Host-attested price ceiling in the immutable session ledger's unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_unit: Option<ReferenceId>,
 }
 impl SessionProposalAdmission {
+    pub fn resource_amounts(&self) -> SessionResourceAmounts {
+        let limits = &self.limits;
+        SessionResourceAmounts {
+            model_attempts: u64::from(limits.max_attempts),
+            input_tokens: limits.run_input_tokens.min(limits.invocation_input_tokens),
+            output_tokens: limits
+                .run_output_tokens
+                .min(limits.invocation_output_tokens),
+            cost_microunits: limits.cost_microunits,
+            output_bytes: limits.output_bytes,
+            ..SessionResourceAmounts::default()
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), SessionError> {
         self.limits
             .validate()
@@ -56,12 +73,47 @@ impl SessionProposalClaim {
         })
     }
 
+    pub(crate) fn reservation_dispatch(&self) -> Result<DispatchId, SessionError> {
+        DispatchId::new(self.invocation.as_str().to_owned())
+    }
+
+    pub(crate) fn validate_reservation(
+        &self,
+        checkpoint: &SessionCheckpoint,
+        step: &gateway_domain::PlanStepId,
+    ) -> Result<(), SessionError> {
+        self.admission.validate()?;
+        let ledger = checkpoint
+            .resource_ledger
+            .as_ref()
+            .ok_or(SessionError::InvalidState)?;
+        // Legacy histories were admitted with no model allowance. They remain
+        // inspectable and their existing effects remain fenced by the journal.
+        if ledger.limits().amounts.model_attempts == 0 {
+            return Ok(());
+        }
+        let dispatch = self.reservation_dispatch()?;
+        if self.admission.cost_unit.as_ref() != Some(&ledger.limits().cost_unit)
+            || !ledger.reservations().iter().any(|r| {
+                let b = r.binding();
+                b.dispatch == dispatch
+                    && b.revision == self.revision
+                    && &b.step == step
+                    && r.amounts() == &self.admission.resource_amounts()
+            })
+        {
+            return Err(SessionError::InvalidState);
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self, checkpoint: &SessionCheckpoint) -> Result<(), SessionError> {
         self.admission.validate()?;
         let before = checkpoint
             .prepared_before
             .as_ref()
             .ok_or(SessionError::InvalidState)?;
+        self.validate_reservation(checkpoint, &before.binding.capture.step)?;
         if self.before != before.record
             || self.revision <= before.committed_revision
             || self.revision > checkpoint.snapshot.revision

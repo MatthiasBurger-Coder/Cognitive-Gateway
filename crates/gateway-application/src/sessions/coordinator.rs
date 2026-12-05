@@ -226,7 +226,26 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         now: u64,
     ) -> Result<FencedSession, SessionError> {
         let mut next = current.checkpoint.clone();
+        if next.snapshot.dispatch.is_some() && next.budget.reserve_retry(now).is_err() {
+            return self.append(
+                current,
+                command,
+                stopped(next, SessionState::Failed),
+                vec![],
+            );
+        }
         let revision = next.snapshot.revision.next()?;
+        self.set_consent_pause(&mut next, prepared, revision, now)?;
+        self.append(current, command, next, vec![])
+    }
+
+    fn set_consent_pause(
+        &self,
+        next: &mut SessionCheckpoint,
+        prepared: &PreparedTask,
+        revision: Revision,
+        now: u64,
+    ) -> Result<(), SessionError> {
         let pending = PendingId::new(format!(
             "consent-{}-{}",
             next.snapshot.run.as_str(),
@@ -242,7 +261,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .ok_or(SessionError::LimitExceeded)?
             .min(next.budget.deadline_ms);
         let binding = self.binding(
-            &next,
+            next,
             prepared,
             revision,
             pending.clone(),
@@ -261,7 +280,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         next.accepted_consent = None;
         next.artifact = None;
         next.lease_until_ms = None;
-        self.append(current, command, next, vec![])
+        Ok(())
     }
     fn valid_grant(
         &self,
@@ -566,19 +585,51 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             return self.continue_connector_effect(current, command, runtime);
         }
         let admission = runtime.admission(&current.checkpoint)?;
+        let ledger = current
+            .checkpoint
+            .resource_ledger
+            .as_ref()
+            .ok_or(SessionError::InvalidState)?;
+        if admission.cost_unit.as_ref() != Some(&ledger.limits().cost_unit) {
+            return Err(SessionError::UnsupportedCapability);
+        }
         let model = SessionProposalClaim::new(&current.checkpoint, admission)?;
         let started = std::time::Instant::now();
         let now = self.host.now_ms()?;
-        load_prepared_before_current(&self.repository, &current.checkpoint, now)?;
+        let before = load_prepared_before_current(&self.repository, &current.checkpoint, now)?;
+        let fresh_until = super::before_snapshot::before_fresh_until(&before, now)?;
         let mut next = current.checkpoint.clone();
         next.budget.reserve(now, false)?;
-        let lease = u64::from(model.admission.limits.timeout_ms).min(next.budget.deadline_ms - now);
+        let lease = u64::from(model.admission.limits.timeout_ms)
+            .min(next.budget.deadline_ms.min(fresh_until) - now);
         let deadline = started
             .checked_add(std::time::Duration::from_millis(lease))
             .ok_or(SessionError::LimitExceeded)?;
         next.snapshot.state = SessionState::Dispatching;
         next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
         next.lease_until_ms = Some(now + lease);
+        next.resource_ledger
+            .as_mut()
+            .ok_or(SessionError::InvalidState)?
+            .reserve(
+                ResourceReservationBinding {
+                    owner: next.owner.clone(),
+                    scope: next.goal.scope().clone(),
+                    session: next.snapshot.session.clone(),
+                    run: next.snapshot.run.clone(),
+                    revision: model.revision,
+                    step: next
+                        .prepared_before
+                        .as_ref()
+                        .ok_or(SessionError::InvalidState)?
+                        .binding
+                        .capture
+                        .step
+                        .clone(),
+                    dispatch: model.reservation_dispatch()?,
+                },
+                model.admission.resource_amounts(),
+            )?;
         next.model_proposal = Some(model.clone());
         let claim = self.append(&current, Some(command), next, vec![])?;
         let work = (|| {
@@ -628,8 +679,11 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         &self,
         current: FencedSession,
         command: CommandId,
-        _now: u64,
+        now: u64,
     ) -> Result<SessionSnapshot, SessionError> {
+        if now >= current.checkpoint.budget.deadline_ms {
+            return self.fail_with_command(&current, SessionState::Failed, Some(command));
+        }
         self.revalidate_semantic_replies(&current.checkpoint)?;
         if current.checkpoint.goal.as_connector().is_some() {
             return self.continue_observed_goal(current, command);
@@ -765,14 +819,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         state: SessionState,
         command: Option<CommandId>,
     ) -> Result<SessionSnapshot, SessionError> {
-        let mut next = current.checkpoint.clone();
-        next.snapshot.state = state;
-        next.pending = None;
-        next.snapshot.pending = None;
-        if next.snapshot.dispatch.is_some() {
-            next.snapshot.dispatch_knowledge = DispatchKnowledge::Stopped;
-        }
-        next.lease_until_ms = None;
+        let next = stopped(current.checkpoint.clone(), state);
         Ok(self
             .append(current, command, next, vec![])?
             .checkpoint
@@ -866,21 +913,19 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             if now >= current.checkpoint.budget.deadline_ms {
                 return self.fail(&current, SessionState::Failed);
             }
-            if matches!(
-                current.checkpoint.pending,
-                Some(PendingInteraction::Source(_))
-            ) {
-                let mut next = current.checkpoint.clone();
-                let revision = next.snapshot.revision.next()?;
-                self.question(&mut next, revision, now)?;
-                return Ok(self
-                    .append(&current, None, next, vec![])?
-                    .checkpoint
-                    .snapshot);
+            let mut next = current.checkpoint.clone();
+            if next.budget.reserve_retry(now).is_err() {
+                return self.fail(&current, SessionState::Failed);
             }
-            let prepared = self.host.prepare(&current.checkpoint)?;
+            let revision = next.snapshot.revision.next()?;
+            if matches!(next.pending, Some(PendingInteraction::Source(_))) {
+                self.question(&mut next, revision, now)?;
+            } else {
+                let prepared = self.host.prepare(&next)?;
+                self.set_consent_pause(&mut next, &prepared, revision, now)?;
+            }
             return Ok(self
-                .consent_pause(&current, None, &prepared, now)?
+                .append(&current, None, next, vec![])?
                 .checkpoint
                 .snapshot);
         }
@@ -907,13 +952,27 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             // proves no result was released; stop without dispatching a retry.
             return self.fail(&current, SessionState::Failed);
         }
+        if next.budget.reserve_retry(now).is_err() {
+            return self.fail(&current, SessionState::Failed);
+        }
         next.snapshot.state = SessionState::Dispatching;
         next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
-        next.lease_until_ms = Some(now.checked_add(30_000).ok_or(SessionError::LimitExceeded)?);
+        next.lease_until_ms = Some(now.saturating_add(30_000).min(next.budget.deadline_ms));
         let fenced = self.append(&current, None, next, vec![])?;
         self.finish(fenced)
     }
 }
+fn stopped(mut next: SessionCheckpoint, state: SessionState) -> SessionCheckpoint {
+    next.snapshot.state = state;
+    next.pending = None;
+    next.snapshot.pending = None;
+    if next.snapshot.dispatch.is_some() {
+        next.snapshot.dispatch_knowledge = DispatchKnowledge::Stopped;
+    }
+    next.lease_until_ms = None;
+    next
+}
+
 impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
     for SessionCoordinator<J, H>
 {
@@ -1020,6 +1079,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                 if !initial.goal.artifact_basis()?.sources.is_empty() {
                     self.question(&mut initial, Revision::new(1)?, now)?;
                 }
+            }
+            if self.host.now_ms()? >= initial.budget.deadline_ms {
+                return Err(SessionError::LimitExceeded);
             }
             return Ok(self
                 .repository
@@ -1130,15 +1192,13 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                     return self.settle_connector_claim(&current, None, Some(at.command));
                 }
                 // Fenced pure compiler cannot release any result after this append.
-                next.snapshot.state = SessionState::Cancelled;
-                next.pending = None;
-                next.snapshot.pending = None;
-                next.lease_until_ms = None;
-                if next.snapshot.dispatch.is_some() {
-                    next.snapshot.dispatch_knowledge = DispatchKnowledge::Stopped;
-                }
                 Ok(self
-                    .append(&current, Some(at.command), next, vec![])?
+                    .append(
+                        &current,
+                        Some(at.command),
+                        stopped(next, SessionState::Cancelled),
+                        vec![],
+                    )?
                     .checkpoint
                     .snapshot)
             }
