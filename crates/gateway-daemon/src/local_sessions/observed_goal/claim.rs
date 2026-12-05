@@ -232,35 +232,47 @@ impl SessionResourceAuthorityPort for GoalClaim {
         {
             return Err(SessionError::AuthorityDenied);
         }
-        match (allocation.phase(), cp.effect_claim.as_ref()) {
-            (SessionResourcePhase::Preparation, None) => {}
+        let effect = cp.effect_claim.as_ref();
+        let authority = match (allocation.phase(), effect) {
+            (SessionResourcePhase::Preparation, None) => None,
             (SessionResourcePhase::ConnectorEffect, Some(effect))
-                if effect.claim_revision == Some(cp.snapshot.revision) =>
+                if effect.readback.is_none()
+                    && effect.claim_revision == Some(cp.snapshot.revision) =>
             {
-                let consent = cp
-                    .accepted_consent
-                    .as_ref()
-                    .ok_or(SessionError::ConsentRequired)?;
-                let config = host
-                    .sessions
-                    .as_ref()
-                    .ok_or(SessionError::UnsupportedCapability)?;
-                if !config.issuers.contains(consent.issuer()) {
-                    return Err(SessionError::AuthorityDenied);
-                }
-                let live = matches!(
-                    self.repository.consent(&cp.owner, consent.record())?,
-                    ConsentStatus::Granted(current) if current.as_ref() == consent
-                );
-                consent.check_dispatch(
-                    &effect.action,
-                    effect.action.issued_revision.next()?,
-                    now_ms()?,
-                    !live,
-                )?;
-                self.validate_durable()?;
+                Some(effect)
+            }
+            (SessionResourcePhase::ConnectorReadback, Some(effect))
+                if effect.readback.as_ref().and_then(|read| read.revision)
+                    == Some(cp.snapshot.revision)
+                    && allocation.amounts().within(&effect.readback_resources) =>
+            {
+                Some(effect)
             }
             _ => return Err(SessionError::AuthorityDenied),
+        };
+        if let Some(effect) = authority {
+            let consent = cp
+                .accepted_consent
+                .as_ref()
+                .ok_or(SessionError::ConsentRequired)?;
+            let config = host
+                .sessions
+                .as_ref()
+                .ok_or(SessionError::UnsupportedCapability)?;
+            if !config.issuers.contains(consent.issuer()) {
+                return Err(SessionError::AuthorityDenied);
+            }
+            let live = matches!(
+                self.repository.consent(&cp.owner, consent.record())?,
+                ConsentStatus::Granted(current) if current.as_ref() == consent
+            );
+            consent.check_dispatch(
+                &effect.action,
+                effect.action.issued_revision.next()?,
+                now_ms()?,
+                !live,
+            )?;
+            self.validate_durable()?;
         }
         if std::time::Instant::now() >= allocation.deadline() {
             return Err(SessionError::ExpiredInteraction);

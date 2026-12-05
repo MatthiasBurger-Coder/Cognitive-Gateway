@@ -21,10 +21,22 @@ pub struct SessionEffectClaim {
     pub proposal: RecordRef,
     pub batch: ProposalBatchBinding,
     pub resources: SessionResourceAmounts,
+    #[serde(default, skip_serializing_if = "SessionResourceAmounts::is_zero")]
+    pub readback_resources: SessionResourceAmounts,
     pub claim_revision: Option<Revision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readback: Option<SessionEffectReadback>,
     pub report: Option<SessionEffectReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<SessionEffectAfter>,
+}
+
+/// A validated provider acknowledgement is committed before the read is claimed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionEffectReadback {
+    pub effect_started_at_ms: u64,
+    pub revision: Option<Revision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +82,7 @@ impl CompletedConnectorStep {
             .as_ref()
             .ok_or(SessionError::InvalidState)?;
         report.validate(&self.effect.batch)?;
+        self.effect.validate_readback(cp)?;
         if before.owner != cp.owner
             || before.session != cp.snapshot.session
             || before.run != cp.snapshot.run
@@ -225,6 +238,19 @@ impl SessionEffectReport {
         Ok(())
     }
 
+    pub fn acknowledgement(&self) -> Option<&RecordedConnectorCall> {
+        match (self.returned.as_slice(), &self.failure) {
+            ([call], None)
+                if !call.partial
+                    && call.effect == ConnectorEffect::Acknowledged
+                    && call.source_revision.is_some() =>
+            {
+                Some(call)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn no_effect(&self) -> bool {
         self.returned.is_empty()
             && self.failure.as_ref().is_some_and(|(_, error)| match error {
@@ -242,6 +268,7 @@ pub struct PreparedConnectorEffect {
     pub batch: ProposalBatchBinding,
     pub authority: RecordRef,
     pub resources: SessionResourceAmounts,
+    pub readback_resources: SessionResourceAmounts,
 }
 
 impl SessionEffectClaim {
@@ -297,19 +324,19 @@ impl SessionEffectClaim {
             proposal,
             batch: prepared.batch,
             resources: prepared.resources,
+            readback_resources: prepared.readback_resources,
             claim_revision: None,
+            readback: None,
             report: None,
             after: None,
         })
     }
 
-    pub(crate) fn check_prepared(
-        &self,
-        prepared: PreparedConnectorEffect,
-    ) -> Result<(), SessionError> {
+    pub fn check_prepared(&self, prepared: PreparedConnectorEffect) -> Result<(), SessionError> {
         if self.batch != prepared.batch
             || self.action.authority != prepared.authority
             || self.resources != prepared.resources
+            || self.readback_resources != prepared.readback_resources
         {
             return Err(SessionError::StaleRevision);
         }
@@ -328,6 +355,16 @@ impl SessionEffectClaim {
             .ok_or(SessionError::InvalidState)?;
         let (action, arguments) = self.batch.action_references()?;
         self.resources.validate_readonly()?;
+        self.readback_resources.validate_readonly()?;
+        if self
+            .resources
+            .checked_sub(&self.readback_resources)?
+            .connector_calls
+            < self.batch.ordered_requests().len() as u64
+        {
+            return Err(SessionError::InvalidInteraction);
+        }
+        let dispatch_revision = self.validate_readback(checkpoint)?;
         let ledger = checkpoint
             .resource_ledger
             .as_ref()
@@ -379,7 +416,7 @@ impl SessionEffectClaim {
                 || !matches!(
                     snapshot.state,
                     SessionState::Failed | SessionState::OutcomeUnknown | SessionState::Completed
-                )
+                ) && !(snapshot.state == SessionState::Dispatching && self.readback.is_some())
                 || (snapshot.state == SessionState::Failed && self.after.is_none())
                     != report.no_effect()
             {
@@ -429,7 +466,7 @@ impl SessionEffectClaim {
                 snapshot.dispatch_knowledge == DispatchKnowledge::Reserved
                     && grant_matches
                     && revision == approved_revision.next()?
-                    && revision == snapshot.revision
+                    && dispatch_revision == Some(snapshot.revision)
                     && checkpoint
                         .lease_until_ms
                         .is_some_and(|until| until <= self.action.expires_at_ms)
@@ -454,6 +491,44 @@ impl SessionEffectClaim {
             return Err(SessionError::InvalidState);
         }
         Ok(())
+    }
+
+    fn validate_readback(
+        &self,
+        checkpoint: &SessionCheckpoint,
+    ) -> Result<Option<Revision>, SessionError> {
+        let Some(readback) = &self.readback else {
+            return Ok(self.claim_revision);
+        };
+        let acknowledged = self
+            .claim_revision
+            .ok_or(SessionError::InvalidState)?
+            .next()?;
+        let read_revision = acknowledged.next()?;
+        if self.readback_resources.is_zero()
+            || self
+                .report
+                .as_ref()
+                .and_then(SessionEffectReport::acknowledgement)
+                .is_none()
+            || readback.effect_started_at_ms == 0
+            || readback.effect_started_at_ms >= self.action.expires_at_ms
+            || checkpoint
+                .lease_until_ms
+                .is_some_and(|until| readback.effect_started_at_ms >= until)
+            || readback
+                .revision
+                .is_some_and(|revision| revision != read_revision)
+            || readback.revision.unwrap_or(acknowledged) > checkpoint.snapshot.revision
+            || self.after.as_ref().is_some_and(|after| {
+                readback.revision.is_none()
+                    || after.effect_started_at_seconds
+                        != (readback.effect_started_at_ms / 1000) as i64
+            })
+        {
+            return Err(SessionError::InvalidState);
+        }
+        Ok(Some(readback.revision.unwrap_or(acknowledged)))
     }
 
     pub(crate) fn validate_transition(
@@ -489,9 +564,12 @@ impl SessionEffectClaim {
                     .last()
                     .ok_or(SessionError::InvalidState)?;
                 let mut expected = previous_claim.clone();
-                expected.report = completed.effect.report.clone();
                 expected.after = completed.effect.after.clone();
                 if expected != completed.effect
+                    || !previous_claim
+                        .readback
+                        .as_ref()
+                        .is_some_and(|read| read.revision.is_some())
                     || previous.prepared_before.as_ref() != Some(&completed.before)
                     || previous.model_proposal.as_ref() != Some(&completed.proposal)
                     || previous
@@ -506,13 +584,58 @@ impl SessionEffectClaim {
             }
             (Some(previous_claim), Some(next_claim))
                 if previous.snapshot.state == SessionState::Dispatching
+                    && next.snapshot.state == SessionState::Dispatching
+                    && previous.budget == next.budget =>
+            {
+                let mut expected = previous_claim.clone();
+                match (&previous_claim.readback, &next_claim.readback) {
+                    (None, Some(readback))
+                        if readback.revision.is_none()
+                            && previous.lease_until_ms == next.lease_until_ms =>
+                    {
+                        expected.report = next_claim.report.clone();
+                        expected.readback = Some(readback.clone());
+                    }
+                    (Some(before), Some(after))
+                        if before.revision.is_none()
+                            && after.revision == Some(next.snapshot.revision) =>
+                    {
+                        expected.readback.as_mut().unwrap().revision = after.revision;
+                    }
+                    _ => return Err(SessionError::InvalidState),
+                }
+                if &expected != next_claim {
+                    return Err(SessionError::InvalidState);
+                }
+                Ok(())
+            }
+            (Some(previous_claim), Some(next_claim))
+                if previous.snapshot.state == SessionState::Dispatching
+                    && previous_claim
+                        .readback
+                        .as_ref()
+                        .is_some_and(|r| r.revision.is_some())
+                    && previous_claim.after.is_none()
+                    && next_claim.after.is_some()
+                    && previous.budget == next.budget =>
+            {
+                let mut expected = previous_claim.clone();
+                expected.after = next_claim.after.clone();
+                if &expected != next_claim {
+                    return Err(SessionError::InvalidState);
+                }
+                Ok(())
+            }
+            (Some(previous_claim), Some(next_claim))
+                if previous.snapshot.state == SessionState::Dispatching
+                    && next.snapshot.state != SessionState::Dispatching
                     && previous_claim.report.is_none()
                     && next_claim.report.is_some()
+                    && next_claim.after.is_none()
                     && previous.budget == next.budget =>
             {
                 let mut expected = previous_claim.clone();
                 expected.report = next_claim.report.clone();
-                expected.after = next_claim.after.clone();
                 if &expected != next_claim {
                     return Err(SessionError::InvalidState);
                 }

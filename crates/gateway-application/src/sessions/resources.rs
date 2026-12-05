@@ -68,6 +68,7 @@ resource_amounts!(
 pub enum SessionResourcePhase {
     Preparation,
     ConnectorEffect,
+    ConnectorReadback,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -367,6 +368,14 @@ impl SessionPhaseResources {
             deadline,
         })
     }
+    pub(crate) fn restrict(&mut self, ceiling: SessionResourceAmounts) -> Result<(), SessionError> {
+        if !ceiling.within(&self.remaining) {
+            return Err(SessionError::LimitExceeded);
+        }
+        self.remaining = ceiling;
+        Ok(())
+    }
+
     pub fn reservation_id(&self) -> &ContentDigest {
         &self.reservation_id
     }

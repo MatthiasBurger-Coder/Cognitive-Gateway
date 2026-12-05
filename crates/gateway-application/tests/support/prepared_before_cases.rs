@@ -62,6 +62,14 @@ enum EffectResult {
     ExpiredAcceptedConsent,
     InterruptedModelClaim,
     InterruptedEffectClaim,
+    Acknowledged(AcknowledgementFault),
+}
+
+#[derive(Clone, Copy)]
+enum AcknowledgementFault {
+    StorageUnavailable,
+    ExpiredBefore,
+    WithdrawnConsent,
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +142,17 @@ struct Host<'a> {
     effect_result: Cell<EffectResult>,
     model_attempt: Cell<Option<ModelAttempt>>,
     model_invoked: Cell<bool>,
+}
+impl Host<'_> {
+    fn readback_amounts(&self) -> SessionResourceAmounts {
+        SessionResourceAmounts {
+            connector_calls: u64::from(matches!(
+                self.effect_result.get(),
+                EffectResult::Acknowledged(_)
+            )),
+            ..Default::default()
+        }
+    }
 }
 impl InteractionAuthorityPort for Host<'_> {
     fn load_consent(
@@ -217,11 +236,13 @@ impl SessionProposalRuntimePort for Host<'_> {
             "ordered_requests": [context_content_digest(arguments)],
         }))
         .unwrap();
+        let readback_resources = self.readback_amounts();
         Ok(PreparedConnectorEffect {
             batch,
             authority: content_reference("fixture-native-policy", b"pinned")?,
+            readback_resources,
             resources: SessionResourceAmounts {
-                connector_calls: 1,
+                connector_calls: 1 + readback_resources.connector_calls,
                 ..Default::default()
             },
         })
@@ -257,24 +278,19 @@ impl SessionProposalRuntimePort for Host<'_> {
             | EffectResult::InterruptedModelClaim => {
                 panic!("must stop before release")
             }
-            EffectResult::InterruptedEffectClaim => panic!("fixture interrupted after claim"),
+            EffectResult::InterruptedEffectClaim | EffectResult::Acknowledged(_) => {
+                panic!("fixture interrupted after claim")
+            }
             EffectResult::UnconfiguredAdapter => {
-                use gateway_application::connector_proposals::DispatchedProposal;
                 let adapter = ProposalOnlyAdapter::default();
                 assert_eq!(
                     adapter.prepare_effect(claim, before, output),
                     Err(SessionError::UnsupportedCapability)
                 );
                 assert!(adapter.verified.get());
-                let acquisition = &before.acquisitions()[0];
-                let read = DispatchedProposal {
-                    ordinal: 0,
-                    request: acquisition.request.clone(),
-                    observation: acquisition.observation.clone(),
-                };
                 assert!(
                     adapter
-                        .capture_effect_after(claim, &read, resources)?
+                        .capture_effect_after(claim, before, output, resources)?
                         .is_none()
                 );
                 assert!(matches!(
@@ -423,7 +439,9 @@ impl ReadonlyGoalObservationRuntimePort for Host<'_> {
             cost_unit: ReferenceId::new("LOCAL").unwrap(),
             amounts: if matches!(self.mode, Mode::EffectClaim) {
                 SessionResourceAmounts {
-                    connector_calls: amounts().connector_calls + 1,
+                    connector_calls: amounts().connector_calls
+                        + 1
+                        + self.readback_amounts().connector_calls,
                     ..amounts()
                 }
             } else {
@@ -1191,6 +1209,17 @@ fn exact_effect_claim_survives_restart_and_distinguishes_effect_uncertainty() {
     }
 }
 
+#[test]
+fn acknowledged_effect_recovery_rechecks_records_freshness_and_consent() {
+    for fault in [
+        AcknowledgementFault::StorageUnavailable,
+        AcknowledgementFault::ExpiredBefore,
+        AcknowledgementFault::WithdrawnConsent,
+    ] {
+        exercise_effect_claim(EffectResult::Acknowledged(fault));
+    }
+}
+
 fn verified_model_fixture(invocation: ReferenceId) -> VerifiedOutput {
     use gateway_application::{output_verification::*, prompt_ir::*};
     use gateway_domain::{
@@ -1547,7 +1576,10 @@ fn exercise_effect_claim(expected: EffectResult) {
         assert_eq!(c.host.release_calls.get(), 0);
         return;
     }
-    if matches!(expected, EffectResult::InterruptedEffectClaim) {
+    if matches!(
+        expected,
+        EffectResult::InterruptedEffectClaim | EffectResult::Acknowledged(_)
+    ) {
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             c.execute(
                 &c.host.owner,
@@ -1557,8 +1589,84 @@ fn exercise_effect_claim(expected: EffectResult) {
             )
         }));
         assert!(interrupted.is_err());
-        let checkpoint = stored(&c, &approved.session).checkpoint;
+        let dispatch = stored(&c, &approved.session);
+        let checkpoint = &dispatch.checkpoint;
         assert_eq!(checkpoint.snapshot.state, SessionState::Dispatching);
+        if let EffectResult::Acknowledged(fault) = expected {
+            let mut next = checkpoint.clone();
+            next.snapshot.revision = next.snapshot.revision.next().unwrap();
+            let claim = next.effect_claim.as_mut().unwrap();
+            claim.report = Some(SessionEffectReport {
+                returned: vec![RecordedConnectorCall {
+                    request: claim.batch.ordered_requests()[0].clone(),
+                    result: context_content_digest(b"fixture acknowledgement"),
+                    source: SourceId::new("fixture-provider").unwrap(),
+                    source_revision: Some(SourceTimestamp::new("fixture-change").unwrap()),
+                    effect: ConnectorEffect::Acknowledged,
+                    partial: false,
+                }],
+                failure: None,
+            });
+            claim.readback = Some(SessionEffectReadback {
+                effect_started_at_ms: c.host.now.get(),
+                revision: None,
+            });
+            let command = CommandId::new("forged-client-acknowledgement").unwrap();
+            let mut client_transition = next.clone();
+            client_transition.snapshot.command_outcome = Some(CommandOutcome {
+                command: command.clone(),
+                session: approved.session.clone(),
+                revision: next.snapshot.revision,
+            });
+            assert_eq!(
+                c.repository.append(
+                    &c.host.owner,
+                    JournalAppend {
+                        session: approved.session.clone(),
+                        expected_revision: checkpoint.snapshot.revision,
+                        fence: dispatch.fence,
+                        command: Some(command),
+                        next: client_transition,
+                        records: vec![],
+                    },
+                ),
+                Err(SessionError::InvalidState)
+            );
+            let acknowledged = append(&dispatch, next, vec![]);
+            match fault {
+                AcknowledgementFault::StorageUnavailable => {
+                    c.repository.fault.set(ReadFault::MissingCommittedBytes);
+                    assert_eq!(
+                        c.recover(&c.host.owner, &approved.session),
+                        Err(SessionError::Unavailable)
+                    );
+                    assert_eq!(stored(&c, &approved.session), acknowledged);
+                    c.repository.fault.set(ReadFault::None);
+                }
+                AcknowledgementFault::ExpiredBefore => {
+                    c.host.now.set(checkpoint.budget.deadline_ms);
+                }
+                AcknowledgementFault::WithdrawnConsent => {
+                    c.host.grant.replace(None);
+                }
+            }
+            let settled = c.recover(&c.host.owner, &approved.session).unwrap();
+            let restored = stored(&c, &approved.session).checkpoint;
+            assert_eq!(settled.state, SessionState::OutcomeUnknown);
+            assert_eq!(restored.budget, checkpoint.budget);
+            assert_eq!(restored.resource_ledger, checkpoint.resource_ledger);
+            let restored = restored.effect_claim.unwrap();
+            assert_eq!(
+                restored.report,
+                acknowledged.checkpoint.effect_claim.unwrap().report
+            );
+            assert_eq!(
+                restored.readback.unwrap().revision.is_some(),
+                !matches!(fault, AcknowledgementFault::ExpiredBefore)
+            );
+            assert_eq!(c.host.release_calls.get(), 1);
+            return;
+        }
         assert_eq!(
             c.recover(&c.host.owner, &approved.session).unwrap(),
             checkpoint.snapshot
@@ -1630,7 +1738,8 @@ fn exercise_effect_claim(expected: EffectResult) {
         | EffectResult::ExpiredConsent
         | EffectResult::ExpiredAcceptedConsent
         | EffectResult::InterruptedModelClaim
-        | EffectResult::InterruptedEffectClaim => unreachable!(),
+        | EffectResult::InterruptedEffectClaim
+        | EffectResult::Acknowledged(_) => unreachable!(),
     }
     assert_eq!(c.recover(&c.host.owner, &result.session).unwrap(), result);
     assert_eq!(

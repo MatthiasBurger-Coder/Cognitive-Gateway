@@ -207,6 +207,13 @@ def register(root, entry, runtime, documents, case):
   v={'content':[],'structuredContent':{'object':'target-project','change_id':'fixture-change-43'},'isError':False}
 '''
     peer = peer.replace(" elif m=='tools/call':", Update + " elif m=='tools/call':", 1)
+    if case == 'authorized-effect-crash-after-send':
+        peer = peer.replace("  v={'content':[],'structuredContent':{'object':'target-project','change_id':'fixture-change-43'},'isError':False}",
+                            """  (root/'mutation-waiting').touch();until=time.monotonic()+20
+  while not (root/'release-mutation').exists():
+   assert time.monotonic()<until,'qualification mutation barrier timed out'
+   time.sleep(.01)
+  v={'content':[],'structuredContent':{'object':'target-project','change_id':'fixture-change-43'},'isError':False}""")
     if case == 'authorized-effect-lost-response':
         peer = peer.replace("  v={'content':[],'structuredContent':{'object':'target-project','change_id':'fixture-change-43'},'isError':False}",
                             "  raise SystemExit(0)")

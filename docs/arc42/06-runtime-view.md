@@ -219,6 +219,18 @@ step's snapshots and uses the complete history for final CG-14 verification.
 Recovery preserves uncertain effect claims without resending the mutation.
 See [installed proposal generation](../connector-proposal-dispatch-v1.md#installed-proposal-generation).
 
+### Connector effect restart recovery (#276)
+
+The shared coordinator commits the mutation reservation before native MCP
+dispatch. An admitted provider change ID commits with the scoped effect report
+before the coordinator claims the readback on a new fence. A restarted
+coordinator can take this unclaimed readback after revalidating current
+authority. Its reserved read-only slice is separate from the mutation slice.
+The same Read/Inspect admission validates the complete After export and CG-14
+evaluates the goal. The result and After record commit together. Lost
+acknowledgements or interrupted readbacks are recorded as `outcome_unknown`.
+See [restart qualification](../issue-276-acceptance.md).
+
 ## Context planning and CG-10 producer handoff (#285)
 
 For the supported `artifact-inspection/1.0` natural-language entry, the host first

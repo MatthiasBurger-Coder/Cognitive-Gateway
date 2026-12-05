@@ -155,6 +155,21 @@ absent artifact is fenced and the pure task fails without releasing another
 result. Expired questions are renewed only by explicit recovery when the run's
 absolute deadline still permits it. Expired runs stop with retained usage.
 
+For a connector effect, the command outcome and dispatch reservation commit
+before the first mutating call. If the process disappears before it journals a
+validated provider acknowledgement, wait for the dispatch lease and run
+`recover`. The session reports `outcome_unknown` and keeps its dispatch ID and
+consumed budget. A lost acknowledgement can hide a completed external effect.
+
+The opt-in atomic After profile accepts a single acknowledged mutation with a
+provider change ID. If that acknowledgement committed, `recover` can claim the
+one reserved readback, even after the send lease expires. Recovery checks the
+current owner, plan, policy, scope, model proposal pins and live consent. The
+readback must observe the same provider change ID and verify the goal against
+the complete scoped world. An expired or already interrupted readback, a
+missing provider change ID or lack of a qualified readback profile leaves the
+result blocked. Follow the [recovery evidence and deployment notes](issue-276-acceptance.md).
+
 Use `session.inspect` with `{"command_id":"<id>"}` to recover the result of a
 mutation whose response was lost. The command outcome gives the committed
 revision. The accompanying snapshot gives the current revision for a new command.
@@ -168,7 +183,7 @@ revision. The accompanying snapshot gives the current revision for a new command
 | `CG_STALE_REVISION` | Inspect the task and confirm the intended operation still applies at its current revision. |
 | `CG_SCOPE_DENIED` | Check the launcher admission and original owner binding, including the stable `--session` value. |
 | `CG_INVALID_SESSION_STATE` | Inspect the state and pending interaction. A completed, failed or cancelled task remains inspectable. To run a separate task, use a new `start` command ID. |
-| `CG_OUTCOME_UNKNOWN` | Inspect before submitting another mutation. Use trusted recovery for a reserved compiler after lease expiry. |
+| `CG_OUTCOME_UNKNOWN` | Inspect the dispatch and its report. Use trusted recovery and investigate unresolved external effects before issuing another command with an external effect. |
 
 Completed evidence is read through the existing owner-scoped reference URI:
 `cg://workspaces/<w>/projects/<p>/bindings/<b>/references/<id>/<revision>/<digest>`.

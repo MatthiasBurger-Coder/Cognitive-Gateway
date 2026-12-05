@@ -47,6 +47,164 @@ def deny_fixture_audit(scope):
     return name
 
 
+def exercise_effect_recovery(case, root, scope, client, launch, environment,
+                             request, release, approved, operator):
+    """Kill an installed process at a provider barrier or interrupt a PostgreSQL commit."""
+    session = approved['session']
+    if case in ('authorized-effect-crash-before-send', 'authorized-effect-crash-after-send'):
+        before_send = case.endswith('before-send')
+        if before_send:
+            (root/'pause-discovery').touch()
+        barrier = 'discovery-waiting' if before_send else 'mutation-waiting'
+        release_barrier = 'release-discovery' if before_send else 'release-mutation'
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(before.legacy.call, client, release)
+            try:
+                until = time.monotonic() + 15
+                while not (root/barrier).exists():
+                    assert time.monotonic() < until, barrier
+                    time.sleep(.01)
+                other = before.legacy.Client(launch, environment=environment)
+                try:
+                    other.initialize()
+                    contender = deepcopy(release)
+                    contender['input']['command_id'] = 'competing-release'
+                    denied = before.legacy.call(other, contender, 'error')
+                    assert denied['diagnostics'] == [{'code':'CG_STALE_REVISION'}], denied
+                finally:
+                    assert other.close() == 0
+                client.process.kill()
+                try:
+                    pending.result(timeout=10)
+                except AssertionError:
+                    pass
+                else:
+                    raise AssertionError('killed caller unexpectedly received a result')
+            finally:
+                (root/release_barrier).touch()
+        expected_updates = 0 if before_send else 1
+        expected_state = 'outcome_unknown'
+    else:
+        stop_before_readback = case != 'authorized-effect-after-crash-before-commit'
+        if stop_before_readback:
+            condition = """NEW.payload::jsonb #>> '{sessions,0,checkpoint,effect_claim,readback,revision}' IS NOT NULL"""
+        else:
+            condition = """NEW.payload::jsonb #>> '{sessions,0,checkpoint,effect_claim,after,record,id}' IS NOT NULL"""
+        assert scope.replace('-', '').isalnum()
+        trigger = 'interrupt_effect_' + scope.replace('-', '_')
+        lock = int(hashlib.sha256(scope.encode()).hexdigest()[:7], 16)
+        barrier_sql = f'PERFORM pg_advisory_xact_lock({lock}); PERFORM pg_sleep(4);'
+        before.legacy.sql(f"""
+            CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.scope='{scope}' AND NEW.kind='task-sessions-v2' AND {condition} THEN
+                {'' if stop_before_readback else barrier_sql}
+                RAISE EXCEPTION 'qualification interrupts the transaction';
+              END IF;
+              RETURN NEW;
+            END $$;
+            CREATE TRIGGER {trigger} BEFORE UPDATE ON cg_cognitive_journals
+            FOR EACH ROW EXECUTE FUNCTION {trigger}();
+        """)
+        try:
+            if stop_before_readback:
+                denied = before.legacy.call(client, release, 'error')
+                assert denied['diagnostics'] == [{'code':'CG_STORAGE_UNAVAILABLE'}], denied
+                client.process.kill()
+            else:
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    pending = worker.submit(before.legacy.call, client, release)
+                    until = time.monotonic() + 30
+                    try:
+                        while before.legacy.sql(f'SELECT pg_try_advisory_lock({lock})') == 't':
+                            assert not pending.done(), pending.result()
+                            assert time.monotonic() < until, 'result transaction never acquired its barrier'
+                    finally:
+                        client.process.kill()
+                    try:
+                        pending.result(timeout=10)
+                    except AssertionError:
+                        pass
+                    else:
+                        raise AssertionError('killed caller unexpectedly received a result')
+        finally:
+            before.legacy.sql(f'DROP TRIGGER {trigger} ON cg_cognitive_journals; DROP FUNCTION {trigger}();')
+        expected_updates = 1
+        expected_state = 'completed' if case == 'authorized-effect-after-recover-ack' else 'outcome_unknown'
+
+    store = before.journal(scope)
+    cp = store['sessions'][0]['checkpoint']
+    effect = cp['effect_claim']
+    readback = effect.get('readback')
+    assert cp['snapshot']['state'] == 'dispatching' and not effect.get('after'), cp
+    assert cp['snapshot']['command_outcome']['command'] == 'release-connector-effect', cp
+    if readback:
+        assert effect['report']['returned'][0]['source_revision'] == 'fixture-change-43', effect
+    if readback and readback['revision'] is not None:
+        cp['lease_until_ms'] = min(effect['action']['expires_at_ms'], int(time.time() * 1000) + 10_000)
+        replace_fixture_journal(scope, store)
+        assert operator(session, 'recover')['session'] == cp['snapshot']
+    # Advance only the persisted lease boundary for deterministic crash recovery.
+    cp['lease_until_ms'] = int(time.time() * 1000)
+    replace_fixture_journal(scope, store)
+
+    if case == 'authorized-effect-after-recover-ack':
+        reconnect = before.legacy.Client(launch, environment=environment)
+        try:
+            reconnect.initialize()
+            for corrupt in ('schema', 'ack'):
+                invalid = deepcopy(store)
+                if corrupt == 'schema':
+                    invalid['schema_version'] += 1
+                    diagnostic = 'CG_STORAGE_UNAVAILABLE'
+                else:
+                    invalid['sessions'][0]['checkpoint']['effect_claim']['report']['returned'][0]['partial'] = True
+                    diagnostic = 'CG_INVALID_SESSION_STATE'
+                replace_fixture_journal(scope, invalid)
+                denied = before.legacy.call(reconnect, request('inspect', {'session_id': session}), 'error')
+                assert denied['diagnostics'] == [{'code':diagnostic}], denied
+                replace_fixture_journal(scope, store)
+        finally:
+            assert reconnect.close() == 0
+    if case == 'authorized-effect-after-recover-drift':
+        path = Path(launch[13])
+        config = json.loads(path.read_bytes())
+        config['mappings'][0]['sessions']['observed_goal_runtime']['proposal_model']['generation']['revision'] = '2'
+        path.write_bytes(before.encoded(config))
+
+    finished = operator(session, 'recover')['session']
+    assert finished['state'] == expected_state, finished
+    assert finished['dispatch'] == cp['snapshot']['dispatch'], finished
+    assert bool(finished.get('final_evidence')) == (expected_state == 'completed'), finished
+    final = before.journal(scope)['sessions'][0]['checkpoint']
+    assert final['budget'] == cp['budget'] and final['resource_ledger'] == cp['resource_ledger'], final
+    assert final['effect_claim']['report'] == effect['report'], final
+    assert operator(session, 'recover')['session'] == finished
+    calls = [json.loads(line) for line in (root/'wire.jsonl').read_text().splitlines()]
+    names = [entry['params']['name'] for entry in calls if entry['method'] == 'tools/call']
+    updates = names.count('records.update')
+    assert updates == expected_updates, names
+    after_reads = names[names.index('records.update') + 1:].count('records.read') if updates else 0
+    expected_after_reads = int(expected_state == 'completed' or case == 'authorized-effect-after-crash-before-commit')
+    assert after_reads == expected_after_reads, names
+    if destination := os.environ.get('CG_SESSION_EVIDENCE_DIR'):
+        evidence = {
+            'case': case,
+            'mutation_calls': updates,
+            'readback_calls': after_reads,
+            'release_revision': effect['claim_revision'],
+            'retained_readback_revision': readback['revision'] if readback else None,
+            'recovered_readback_revision': (final['effect_claim'].get('readback') or {}).get('revision'),
+            'recovered_revision': finished['revision'],
+            'recovered_state': finished['state'],
+            'spent_action_budget': final['budget']['actions'],
+            'verified_evidence': bool(finished.get('final_evidence')),
+        }
+        with (Path(destination) / 'effect-recovery.jsonl').open('a', encoding='utf-8') as output:
+            output.write(json.dumps(evidence, sort_keys=True) + '\n')
+    print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
+
+
 def assert_invalid_step_registrations(admission_path, client, start):
     original = admission_path.read_bytes()
     for fault, diagnostic in (
@@ -526,6 +684,14 @@ def run(case):
                         'session_id': approved['session'], 'expected_revision': approved['revision'],
                         'command_id': 'release-connector-effect',
                     })
+                    if case in (
+                        'authorized-effect-crash-before-send', 'authorized-effect-crash-after-send',
+                        'authorized-effect-after-recover-ack', 'authorized-effect-after-recover-drift',
+                        'authorized-effect-after-crash-before-commit',
+                    ):
+                        exercise_effect_recovery(case, root, scope, client, launch, environment,
+                                                 request, release, approved, operator)
+                        return
                     if case in ('authorized-effect-withdraw-after-claim', 'authorized-effect-cancel-after-claim'):
                         (root/'pause-discovery').touch()
                         with ThreadPoolExecutor(max_workers=1) as worker:

@@ -14,13 +14,17 @@ GATE.EXPECTED = tuple(
     f"crates/gateway-application/src/sessions/{name}.rs"
     for name in ("contracts", "admission", "authority", "journal", "coordinator",
                  "verification", "boundary", "semantic_clarification", "semantic_session",
-                 "effect_execution")
+                 "effect_execution", "effect_claim", "proposal_generation", "resources")
 )
 GATE.EXPECTED += (
     "crates/gateway-application/src/codex/ports.rs",
     "crates/gateway-daemon/src/session_store.rs",
     "crates/gateway-daemon/src/local_sessions.rs",
     "crates/gateway-daemon/src/cognitive_store.rs",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/claim.rs",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model.rs",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model/effect_transport.rs",
+    "crates/gateway-daemon/src/session_store_observation_audit.rs",
     "crates/gateway-daemon/src/codex_workspace.rs",
     "crates/gateway-daemon/src/local_mcp/mod.rs",
     "crates/gateway-daemon/src/bin/cg-local.rs",

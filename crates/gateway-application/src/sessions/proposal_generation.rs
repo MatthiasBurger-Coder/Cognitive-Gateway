@@ -148,14 +148,16 @@ pub trait SessionProposalRuntimePort {
         Err(SessionError::UnsupportedCapability)
     }
 
-    /// Acquire a separately authorized full-world read for the acknowledged
-    /// effect using an unused slice of the same durable phase ceiling.
+    /// Reconstruct the exact acknowledged request from current authority and
+    /// execute only its separately authorized, independently observed readback.
     fn capture_effect_after(
         &self,
         _claim: &FencedSession,
-        _effect: &crate::connector_proposals::DispatchedProposal,
+        _before: &CompleteScopedSnapshot,
+        _output: &OutputProposalData,
         _resources: &mut SessionPhaseResources,
-    ) -> Result<Option<CompleteScopedSnapshot>, SessionError> {
+    ) -> Result<Option<(crate::connectors::ConnectorRequest, CompleteScopedSnapshot)>, SessionError>
+    {
         Ok(None)
     }
 

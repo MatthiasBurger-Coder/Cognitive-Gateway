@@ -142,6 +142,19 @@ fn installed_mutation_with_a_physically_lost_reply_remains_unknown() {
 }
 
 #[test]
+fn installed_effect_recovery_fences_crashes_and_reconciles_only_a_durable_acknowledgement() {
+    for case in [
+        "authorized-effect-crash-before-send",
+        "authorized-effect-crash-after-send",
+        "authorized-effect-after-recover-ack",
+        "authorized-effect-after-recover-drift",
+        "authorized-effect-after-crash-before-commit",
+    ] {
+        run_model(case);
+    }
+}
+
+#[test]
 fn installed_two_step_effect_workflow_reloads_both_complete_pairs_after_restart() {
     run_model("authorized-effect-after-two");
 }

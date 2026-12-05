@@ -1,0 +1,205 @@
+{
+  "artifacts_sha256": {
+    "coverage-counts.txt": "f70b77e775d2fc00ec94c3ca56148020cb4532221990de1831bfabaabf0a3aa5",
+    "coverage.json": "981cad08127148ed14c2ca4ed7977f204ca8f4a94a041d9f06577d43825e4c4b",
+    "effect-recovery.jsonl": "e49a396cf44ca569444f865a48cca903fc3df6f58dd3b49e3aaf2ee9bbf372c1",
+    "qualification.log": "7f93629e43eca3822b3a8473b41e2aafe04519c75b9293a4b724f5b0d64d013e",
+    "source.sha256": "9ff40d3d84c635d6c0dea7f7da55976c101019a6c8c7508e11269b1c97c858e1",
+    "transitions.jsonl": "9fac7ecb8574d384dde27fd1ba3c01bee952b8896c6c9e729154f56efcf7d7ed",
+    "verified-evidence.resource.json": "80c4aff67f0f44f68b3ddffe658c67ec652139074d1145e5c01d574014fe654f"
+  },
+  "base_revision": "620baa28baa76caa3e18762f672c0d502f2343f9",
+  "binaries_sha256": {
+    "cg": "5dff839ab72b8dc8d223ee63fc44c722c3da4d7f6beb509f48afd4cf359190d3",
+    "cg-local": "03bf6cd00ac07cb4cc185578b72cb2f7e55464f1c1770c402ca5172a3c242c8d",
+    "cg-mcp": "c5083e27c736b2dd29d7798e0b831de3a2e64e1a5167ea7a087c9a6a64a299d0"
+  },
+  "cargo_llvm_cov": "0.9.0",
+  "cli_mcp_tests_passed": 9,
+  "coverage": {
+    "crates/gateway-application/src/codex/ports.rs": {
+      "covered": 89,
+      "total": 89
+    },
+    "crates/gateway-application/src/sessions/admission.rs": {
+      "covered": 79,
+      "total": 79
+    },
+    "crates/gateway-application/src/sessions/authority.rs": {
+      "covered": 90,
+      "total": 91
+    },
+    "crates/gateway-application/src/sessions/boundary.rs": {
+      "covered": 120,
+      "total": 122
+    },
+    "crates/gateway-application/src/sessions/contracts.rs": {
+      "covered": 157,
+      "total": 157
+    },
+    "crates/gateway-application/src/sessions/coordinator.rs": {
+      "covered": 930,
+      "total": 978
+    },
+    "crates/gateway-application/src/sessions/effect_claim.rs": {
+      "covered": 491,
+      "total": 513
+    },
+    "crates/gateway-application/src/sessions/effect_execution.rs": {
+      "covered": 419,
+      "total": 434
+    },
+    "crates/gateway-application/src/sessions/journal.rs": {
+      "covered": 466,
+      "total": 486
+    },
+    "crates/gateway-application/src/sessions/proposal_generation.rs": {
+      "covered": 135,
+      "total": 139
+    },
+    "crates/gateway-application/src/sessions/resources.rs": {
+      "covered": 326,
+      "total": 329
+    },
+    "crates/gateway-application/src/sessions/semantic_clarification.rs": {
+      "covered": 101,
+      "total": 101
+    },
+    "crates/gateway-application/src/sessions/semantic_session.rs": {
+      "covered": 160,
+      "total": 160
+    },
+    "crates/gateway-application/src/sessions/verification.rs": {
+      "covered": 179,
+      "total": 185
+    },
+    "crates/gateway-daemon/src/bin/cg-local.rs": {
+      "covered": 137,
+      "total": 142
+    },
+    "crates/gateway-daemon/src/codex_workspace.rs": {
+      "covered": 449,
+      "total": 456
+    },
+    "crates/gateway-daemon/src/cognitive_store.rs": {
+      "covered": 93,
+      "total": 94
+    },
+    "crates/gateway-daemon/src/local_mcp/mod.rs": {
+      "covered": 360,
+      "total": 377
+    },
+    "crates/gateway-daemon/src/local_sessions.rs": {
+      "covered": 675,
+      "total": 695
+    },
+    "crates/gateway-daemon/src/local_sessions/observed_goal/claim.rs": {
+      "covered": 220,
+      "total": 231
+    },
+    "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model.rs": {
+      "covered": 670,
+      "total": 700
+    },
+    "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model/effect_transport.rs": {
+      "covered": 430,
+      "total": 448
+    },
+    "crates/gateway-daemon/src/session_store.rs": {
+      "covered": 859,
+      "total": 890
+    },
+    "crates/gateway-daemon/src/session_store_observation_audit.rs": {
+      "covered": 315,
+      "total": 331
+    }
+  },
+  "coverage_minimum_percent": 95,
+  "issue": 276,
+  "recorded_at": "2026-12-02T00:09:25+01:00",
+  "rust_tests_passed": 482,
+  "rust_toolchain": "1.99.1",
+  "scenarios": [
+    {
+      "case": "authorized-effect-crash-before-send",
+      "mutation_calls": 0,
+      "readback_calls": 0,
+      "recovered_readback_revision": null,
+      "recovered_revision": 9,
+      "recovered_state": "outcome_unknown",
+      "release_revision": 8,
+      "retained_readback_revision": null,
+      "spent_action_budget": 3,
+      "verified_evidence": false
+    },
+    {
+      "case": "authorized-effect-crash-after-send",
+      "mutation_calls": 1,
+      "readback_calls": 0,
+      "recovered_readback_revision": null,
+      "recovered_revision": 9,
+      "recovered_state": "outcome_unknown",
+      "release_revision": 8,
+      "retained_readback_revision": null,
+      "spent_action_budget": 3,
+      "verified_evidence": false
+    },
+    {
+      "case": "authorized-effect-after-recover-ack",
+      "mutation_calls": 1,
+      "readback_calls": 1,
+      "recovered_readback_revision": 10,
+      "recovered_revision": 11,
+      "recovered_state": "completed",
+      "release_revision": 8,
+      "retained_readback_revision": null,
+      "spent_action_budget": 3,
+      "verified_evidence": true
+    },
+    {
+      "case": "authorized-effect-after-recover-drift",
+      "mutation_calls": 1,
+      "readback_calls": 0,
+      "recovered_readback_revision": 10,
+      "recovered_revision": 11,
+      "recovered_state": "outcome_unknown",
+      "release_revision": 8,
+      "retained_readback_revision": null,
+      "spent_action_budget": 3,
+      "verified_evidence": false
+    },
+    {
+      "case": "authorized-effect-after-crash-before-commit",
+      "mutation_calls": 1,
+      "readback_calls": 1,
+      "recovered_readback_revision": 10,
+      "recovered_revision": 11,
+      "recovered_state": "outcome_unknown",
+      "release_revision": 8,
+      "retained_readback_revision": 10,
+      "spent_action_budget": 3,
+      "verified_evidence": false
+    }
+  ],
+  "scope": "Shared runtime and installed CLI/MCP recovery with disposable PostgreSQL 16 and a controlled MCP provider",
+  "source_sha256": {
+    "crates/gateway-application/src/sessions/coordinator.rs": "227b8fd19eb42ca8afc79b68cb6bef60bbb409f2a15d713df344ad8214f224c5",
+    "crates/gateway-application/src/sessions/effect_claim.rs": "bd81895ae60b34a0cac8bfd2bd246c35834f969193c26fb1fb8e5979d965aec1",
+    "crates/gateway-application/src/sessions/effect_execution.rs": "f095c68f04add51b5f83b2f78b5b301fc738702d57c4a4dc80cb5726bbbf4bda",
+    "crates/gateway-application/src/sessions/journal.rs": "08f9056ebe002383bb621bf9dd65e67fb5622306388f00fdc0f6e5ca73cd7fe9",
+    "crates/gateway-application/src/sessions/proposal_generation.rs": "6040e81701dd6b25ca149e70d553fd3d5357f46da68b9cb0d6521f307c6485a9",
+    "crates/gateway-application/src/sessions/resources.rs": "6f0685f8cd8f51249bf02ec29ed7dbaf3774983573edf3d685cc35249d77d052",
+    "crates/gateway-application/tests/support/prepared_before_cases.rs": "9bdfc7a1ac6b23fc0d22cdce05a959267c0b8630b78ad805394633ea4a86ec50",
+    "crates/gateway-daemon/src/cognitive_store.rs": "2b42d26754954d0998dfbaf06804b3a6d517358ac9b61f5cdc89737056c61b6e",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/claim.rs": "a7e8f492eae94712c57c4dc8d373e7e97f104a365d2c14314c83eb40bc8b9a69",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model.rs": "eb9ecfec2bc30c48ffff08c59d3eb592ce99da2d61580106e52a3e73ae520330",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model/effect_transport.rs": "cb4d21ab6509a30045daa2b3ca51fd63f39e7154dc5e8095d2835530eb53e396",
+    "crates/gateway-daemon/src/session_store_observation_audit.rs": "ae1aea055e71df838a5a71a96c3de14df32086ad7e8156212d22625cc0fb9eea",
+    "crates/gateway-daemon/tests/complete_before_sessions.rs": "a0b4f92ad34770380d8343d1b89a5913dc5adf079fd7db70fbdbb03cbbbeda6e",
+    "crates/gateway-daemon/tests/support/effect_connector_fixture.py": "f9f32f0ddeb986070db8df11f52acb28d581a52dd3aad1d192da750732ab3595",
+    "crates/gateway-daemon/tests/support/model_proposal_session.py": "a3e637f07e4fa2ad6911306058ddf20d303b65dda8fe88f9349b0f1653a99d3c",
+    "tests/scripts/check-session-runtime-coverage.py": "e7ceb77302ccd75fe898e96673061f351d8a4eb0fa4511e5cb21b7872ef821ec",
+    "tests/scripts/qualify-shared-sessions.sh": "49837b1b18f40f0d60f16c366ae24bfc8fce3a50888826648d8238ee2899d74a"
+  },
+  "status": "PASS"
+}
