@@ -375,6 +375,15 @@ pub(super) fn prepare(
     ir: &InvocationIr,
     output: &VerifiedOutput,
 ) -> Result<PreparedConnectorEffect, SessionError> {
+    prepare_with_requests(checkpoint, defs, ir, output).map(|(prepared, _)| prepared)
+}
+
+pub(super) fn prepare_with_requests(
+    checkpoint: &SessionCheckpoint,
+    defs: &ReadonlyDefinitions,
+    ir: &InvocationIr,
+    output: &VerifiedOutput,
+) -> Result<(PreparedConnectorEffect, Vec<BoundConnectorProposal>), SessionError> {
     if defs.runtime.effect_after && output.output().data().tools.len() != 1 {
         return Err(SessionError::UnsupportedCapability);
     }
@@ -448,7 +457,7 @@ pub(super) fn prepare(
     }
     let batch = connector_proposal_batch_binding(ir, &requests)
         .map_err(|_| SessionError::InvalidInteraction)?;
-    operations = operations.checked_add(&super::super::target::effect_after_budget(defs)?)?;
+    let readback_resources = super::super::target::effect_after_budget(defs)?;
     let authority = content_reference(
         "native-connector-effect-authority",
         &bytes(&(
@@ -463,11 +472,15 @@ pub(super) fn prepare(
                 .clone(),
         ))?,
     )?;
-    Ok(PreparedConnectorEffect {
-        batch,
-        authority,
-        resources: operations,
-    })
+    Ok((
+        PreparedConnectorEffect {
+            batch,
+            authority,
+            resources: operations.checked_add(&readback_resources)?,
+            readback_resources,
+        },
+        requests,
+    ))
 }
 
 pub(super) fn release(
@@ -483,17 +496,9 @@ pub(super) fn release(
         .effect_claim
         .as_ref()
         .ok_or(SessionError::InvalidState)?;
-    let fresh = prepare(checkpoint, &definitions, ir, verified)?;
-    if fresh.batch != effect.batch
-        || fresh.authority != effect.action.authority
-        || fresh.resources != effect.resources
-    {
-        return Err(SessionError::StaleRevision);
-    }
+    effect.check_prepared(prepare(checkpoint, &definitions, ir, verified)?)?;
     let binding = binding(checkpoint, &definitions)?;
-    let effect_amounts = fresh
-        .resources
-        .checked_sub(&super::super::target::effect_after_budget(&definitions)?)?;
+    let effect_amounts = effect.resources.checked_sub(&effect.readback_resources)?;
     let authority = Arc::new(NativeEffect {
         claim: guard,
         defs: definitions,
@@ -519,6 +524,11 @@ pub(super) fn release(
         .map_err(|_| SessionError::Unavailable)?;
     let requests = bind_connector_proposals(ir, verified, &binding, &inventory)
         .map_err(|_| SessionError::StaleRevision)?;
+    for bound in &requests {
+        connector
+            .recovery_support(&bound.request, None)
+            .map_err(|_| SessionError::InvalidInteraction)?;
+    }
     let consent = ConnectorBatchConsent {
         binding: &effect.action,
         grant: &authority.consent,

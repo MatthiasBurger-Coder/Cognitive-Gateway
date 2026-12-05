@@ -802,6 +802,11 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                     return self.fail(&current, SessionState::Failed);
                 }
                 if current.checkpoint.snapshot.state == SessionState::Dispatching
+                    && effect.readback.is_some()
+                {
+                    return self.reconcile_connector_claim(&current, None);
+                }
+                if current.checkpoint.snapshot.state == SessionState::Dispatching
                     && effect.claim_revision.is_some()
                     && self.host.now_ms()?
                         >= current

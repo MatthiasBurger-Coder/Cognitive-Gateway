@@ -30,6 +30,7 @@ export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_TEST_OPT_LEVEL=1
 source tests/scripts/with-coverage-env.sh
 export CG_SESSION_EVIDENCE_DIR="$output"
 : > "$output/transitions.jsonl"
+: > "$output/effect-recovery.jsonl"
 export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$PWD/target/session-coverage}"
 export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
 cargo llvm-cov clean --workspace

@@ -511,6 +511,13 @@ impl JournalAppend {
             return Err(SessionError::InvalidState);
         }
         self.validate_model_transition(old)?;
+        if self.command.is_some()
+            && old.effect_claim.is_some()
+            && old.snapshot.state == SessionState::Dispatching
+            && self.next.snapshot.state == SessionState::Dispatching
+        {
+            return Err(SessionError::InvalidState);
+        }
         SessionEffectClaim::validate_transition(old, &self.next)?;
         let mut after_records = self
             .records

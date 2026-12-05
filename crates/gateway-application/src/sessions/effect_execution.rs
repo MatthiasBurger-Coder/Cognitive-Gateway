@@ -134,6 +134,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             Ok(resources) => resources,
             Err(_) => return self.settle_connector_claim(&claimed, None, None),
         };
+        resources.restrict(effect.resources.checked_sub(&effect.readback_resources)?)?;
         let batch = match runtime.release_effect(&claimed, &before, &output, &mut resources) {
             Ok(batch) => batch,
             Err(_) => return self.settle_connector_claim(&claimed, None, None),
@@ -142,32 +143,132 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             Ok(report) => report,
             Err(_) => return self.settle_connector_claim(&claimed, None, None),
         };
-        if let [call] = batch.results.as_slice()
-            && batch.all_calls_returned
-            && !call.observation.metadata.partial
-            && call.observation.metadata.effect == crate::connectors::ConnectorEffect::Acknowledged
-            && let Ok(Some(after)) = runtime.capture_effect_after(&claimed, call, &mut resources)
-        {
-            let started = gateway_domain::UnixTimestamp::new((now / 1000) as i64);
-            if let Ok((next, records)) = self.finish_verified_after(
-                &claimed,
-                &before,
-                after,
-                &call.request,
-                started,
-                report.clone(),
-                runtime,
-            ) {
-                return Ok(self
-                    .append(&claimed, None, next, records)?
-                    .checkpoint
-                    .snapshot);
-            }
+        if report.acknowledgement().is_none() || effect.readback_resources.is_zero() {
+            return self.settle_connector_claim(&claimed, Some(report), None);
         }
-        self.settle_connector_claim(&claimed, Some(report), None)
+        let mut next = claimed.checkpoint.clone();
+        let effect = next
+            .effect_claim
+            .as_mut()
+            .ok_or(SessionError::InvalidState)?;
+        effect.report = Some(report);
+        effect.readback = Some(SessionEffectReadback {
+            effect_started_at_ms: now,
+            revision: None,
+        });
+        let acknowledged = self.append(&claimed, None, next, vec![])?;
+        self.reconcile_connector_claim(&acknowledged, Some(monotonic_until))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reconcile_connector_claim(
+        &self,
+        acknowledged: &FencedSession,
+        original_deadline: Option<std::time::Instant>,
+    ) -> Result<SessionSnapshot, SessionError> {
+        let cp = &acknowledged.checkpoint;
+        let effect = cp.effect_claim.as_ref().ok_or(SessionError::InvalidState)?;
+        let readback = effect.readback.as_ref().ok_or(SessionError::InvalidState)?;
+        let until = cp.lease_until_ms.ok_or(SessionError::InvalidState)?;
+        let clock = std::time::Instant::now();
+        let now = self.host.now_ms()?;
+        if readback.revision.is_some() {
+            if now >= until {
+                return self.settle_connector_claim(acknowledged, None, None);
+            }
+            return Ok(cp.snapshot.clone());
+        }
+        let limit = if original_deadline.is_some() {
+            until
+        } else {
+            effect.action.expires_at_ms.min(now.saturating_add(30_000))
+        };
+        let before = match load_prepared_before_current(&self.repository, cp, now) {
+            Ok(before) => before,
+            Err(SessionError::ExpiredInteraction) => {
+                return self.settle_connector_claim(acknowledged, None, None);
+            }
+            Err(error) => return Err(error),
+        };
+        let limit = limit.min(crate::sessions::before_snapshot::before_fresh_until(
+            &before, now,
+        )?);
+        if original_deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline || now >= limit)
+        {
+            // The caller's send window ended before the read was claimed.
+            // A trusted recovery can revalidate the unused readback later.
+            return Ok(cp.snapshot.clone());
+        }
+        if now >= limit {
+            return self.settle_connector_claim(acknowledged, None, None);
+        }
+        let deadline = clock
+            .checked_add(std::time::Duration::from_millis(limit - now))
+            .ok_or(SessionError::LimitExceeded)?;
+        let deadline = original_deadline.map_or(deadline, |original| deadline.min(original));
+        let mut next = cp.clone();
+        let read = next
+            .effect_claim
+            .as_mut()
+            .and_then(|effect| effect.readback.as_mut())
+            .ok_or(SessionError::InvalidState)?;
+        read.revision = Some(cp.snapshot.revision.next()?);
+        next.lease_until_ms = Some(limit);
+        let claimed = self.append(acknowledged, None, next, vec![])?;
+        let verified = (|| {
+            let runtime = self
+                .host
+                .proposal_runtime()
+                .ok_or(SessionError::UnsupportedCapability)?;
+            let grant = cp
+                .accepted_consent
+                .as_ref()
+                .ok_or(SessionError::ConsentRequired)?;
+            let now = self.host.now_ms()?;
+            let live = matches!(
+                self.host.live_status(grant)?,
+                ConsentStatus::Granted(current) if current.as_ref() == grant
+            );
+            grant.check_dispatch(
+                &effect.action,
+                effect.action.issued_revision.next()?,
+                now,
+                !live,
+            )?;
+            let output = load_session_proposal(&self.repository, cp)?;
+            let ledger = cp
+                .resource_ledger
+                .as_ref()
+                .ok_or(SessionError::InvalidState)?;
+            let reservation = ledger
+                .reservations()
+                .last()
+                .ok_or(SessionError::InvalidState)?;
+            let mut resources = SessionPhaseResources::mint(
+                reservation,
+                SessionResourcePhase::ConnectorReadback,
+                ledger.limits().cost_unit.clone(),
+                claimed.checkpoint.snapshot.revision,
+                claimed.fence,
+                deadline,
+            )?;
+            resources.restrict(effect.readback_resources)?;
+            let (request, after) = runtime
+                .capture_effect_after(&claimed, &before, &output, &mut resources)?
+                .ok_or(SessionError::UnsupportedCapability)?;
+            let started =
+                gateway_domain::UnixTimestamp::new((readback.effect_started_at_ms / 1000) as i64);
+            self.finish_verified_after(&claimed, &before, after, &request, started, runtime)
+        })();
+        if let Ok((next, records)) = verified {
+            return Ok(self
+                .append(&claimed, None, next, records)?
+                .checkpoint
+                .snapshot);
+        }
+        self.settle_connector_claim(&claimed, None, None)
+    }
+
     fn finish_verified_after(
         &self,
         current: &FencedSession,
@@ -175,7 +276,6 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         after: scoped_snapshots::CompleteScopedSnapshot,
         request: &crate::connectors::ConnectorRequest,
         started: gateway_domain::UnixTimestamp,
-        report: SessionEffectReport,
         runtime: &dyn SessionProposalRuntimePort,
     ) -> Result<(SessionCheckpoint, Vec<RecordWrite>), SessionError> {
         let cp = &current.checkpoint;
@@ -233,7 +333,6 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .effect_claim
             .as_mut()
             .ok_or(SessionError::InvalidState)?;
-        effect.report = Some(report);
         effect.after = Some(SessionEffectAfter {
             record: after_record.clone(),
             binding: after.binding().clone(),
@@ -341,11 +440,17 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         command: Option<CommandId>,
     ) -> Result<SessionSnapshot, SessionError> {
         let mut next = current.checkpoint.clone();
-        let stopped = report.as_ref().is_some_and(SessionEffectReport::no_effect);
-        next.effect_claim
+        let effect = next
+            .effect_claim
             .as_mut()
-            .ok_or(SessionError::InvalidState)?
-            .report = report;
+            .ok_or(SessionError::InvalidState)?;
+        if report.is_some() {
+            effect.report = report;
+        }
+        let stopped = effect
+            .report
+            .as_ref()
+            .is_some_and(SessionEffectReport::no_effect);
         next.snapshot.state = if stopped {
             SessionState::Failed
         } else {

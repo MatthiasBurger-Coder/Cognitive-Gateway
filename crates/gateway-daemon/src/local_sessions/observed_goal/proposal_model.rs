@@ -705,28 +705,53 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
     fn capture_effect_after(
         &self,
         fenced: &FencedSession,
-        effect: &gateway_application::connector_proposals::DispatchedProposal,
+        before: &CompleteScopedSnapshot,
+        retained: &OutputProposalData,
         resources: &mut SessionPhaseResources,
-    ) -> Result<Option<CompleteScopedSnapshot>, SessionError> {
-        let (_, definitions) = metadata(&self.access, &fenced.checkpoint)?;
-        if !definitions.runtime.effect_after {
-            return Ok(None);
-        }
-        let revision = effect
-            .observation
+    ) -> Result<
+        Option<(
+            gateway_application::connectors::ConnectorRequest,
+            CompleteScopedSnapshot,
+        )>,
+        SessionError,
+    > {
+        let checkpoint = &fenced.checkpoint;
+        let effect = checkpoint
+            .effect_claim
+            .as_ref()
+            .ok_or(SessionError::InvalidState)?;
+        let ack = effect
+            .report
+            .as_ref()
+            .and_then(SessionEffectReport::acknowledgement)
+            .ok_or(SessionError::InvalidInteraction)?;
+        let change_id = ack
             .source_revision
             .clone()
             .ok_or(SessionError::InvalidInteraction)?;
-        super::target::capture_after(
+        let (guard, definitions) = self.retained_context(fenced, retained, true)?;
+        let (_, ir, verified) = replay(fenced, before, retained, &guard, &definitions)?;
+        let (prepared, requests) =
+            effect_transport::prepare_with_requests(checkpoint, &definitions, &ir, &verified)?;
+        effect.check_prepared(prepared)?;
+        let [bound] = requests.as_slice() else {
+            return Err(SessionError::InvalidInteraction);
+        };
+        let request = &bound.request;
+        if connector_request_digest(request)? != ack.request {
+            return Err(SessionError::StaleRevision);
+        }
+        guard.validate_durable()?;
+        let after = super::target::capture_after(
             self.access.clone(),
-            &fenced.checkpoint,
+            checkpoint,
             resources,
             super::source::EffectReadback {
-                request: effect.request.clone(),
-                change_id: revision,
+                request: request.clone(),
+                change_id,
             },
-        )
-        .map(Some)
+        )?;
+        Ok(Some((request.clone(), after)))
     }
 
     fn effect_goal_rules(

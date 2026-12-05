@@ -90,6 +90,10 @@ impl CognitiveStore {
         let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
         let mut client = self.client.lock().map_err(|_| StoreError::Storage)?;
         let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
+        // A successful journal acknowledgement must survive a PostgreSQL
+        // process restart even when the connection default is asynchronous.
+        tx.batch_execute("SET LOCAL synchronous_commit = on")
+            .map_err(|_| StoreError::Storage)?;
         tx.execute(
             "INSERT INTO cg_cognitive_journals VALUES ($1,$2,0,$3,$4) ON CONFLICT DO NOTHING",
             &[&self.scope.as_str(), &kind, &raw, &hash],

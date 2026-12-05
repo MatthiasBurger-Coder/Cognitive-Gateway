@@ -103,7 +103,7 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
             || body.recorded_at_ms == 0
             || body.binding.scope != *scope
             || body.owner != body.binding.owner
-            || body.claim_revision != body.binding.revision
+            || body.claim_revision < body.binding.revision
             || body.fence == 0
             || body.amounts.validate_readonly().is_err()
             || body.amounts.is_zero()
@@ -135,6 +135,22 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
                             .ordered_requests()
                             .contains(&body.request_digest)
                 })
+        {
+            return Err(SessionError::StorageUnavailable);
+        }
+        if body.claim_revision != body.binding.revision
+            && (body.contract != OBSERVATION_CONTRACT
+                || !cp
+                    .effect_claim
+                    .iter()
+                    .chain(cp.completed_steps.iter().map(|step| &step.effect))
+                    .any(|effect| {
+                        effect.claim_revision == Some(body.binding.revision)
+                            && effect.action.dispatch == body.binding.dispatch
+                            && effect.readback.as_ref().and_then(|read| read.revision)
+                                == Some(body.claim_revision)
+                            && body.amounts.within(&effect.readback_resources)
+                    }))
         {
             return Err(SessionError::StorageUnavailable);
         }
@@ -265,9 +281,16 @@ impl PostgresSessionStore {
                 journal.sessions[journal.index(owner, &allocation.binding().session)?].typed()?;
             let cp = &current.checkpoint;
             let now = now_ms()?;
+            let readback = allocation.phase() == SessionResourcePhase::ConnectorReadback
+                && cp.effect_claim.as_ref().is_some_and(|claim| {
+                    claim.claim_revision == Some(allocation.binding().revision)
+                        && claim.readback.as_ref().and_then(|read| read.revision)
+                            == Some(allocation.claim_revision())
+                        && allocation.amounts().within(&claim.readback_resources)
+                });
             if current.fence != allocation.fence()
                 || cp.snapshot.revision != allocation.claim_revision()
-                || allocation.binding().revision != allocation.claim_revision()
+                || (allocation.binding().revision != allocation.claim_revision() && !readback)
             {
                 return Err(SessionError::StaleRevision);
             }
