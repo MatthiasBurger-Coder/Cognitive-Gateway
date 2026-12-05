@@ -103,6 +103,45 @@ reports `session_schema_version: "2.0"` and enabled mutations only for an enable
 session mapping. Unconfigured hosts advertise the original 13 tools; configured
 hosts add the six `cg_session_*_v2` tools and v2 contract resources.
 
+## Session limits and backpressure
+
+Set `ttl_ms`, `max_actions` and `max_retries` in the trusted session mapping.
+The coordinator fixes the absolute deadline at Start. Interaction pauses,
+reconnects and recovery consume the same lifetime. A claimed operation uses
+the earlier of the session deadline and its own lease. Source freshness and
+provider limits can shorten that window further.
+
+Connector sessions also use `resource_limits.amounts`. For model-enabled
+steps, budget `model_attempts`, `input_tokens`, `output_tokens`,
+`output_bytes` and `cost_microunits` across the whole run, including later
+steps. Set each `proposal_model.cost_unit` to the ledger's
+`resource_limits.cost_unit`. The profile's cost is a trusted upper bound per
+attempt in that unit. An explicit zero certifies an unbilled invocation.
+Missing or mismatched price units return `CG_UNSUPPORTED_CAPABILITY`. The
+coordinator retains the full bound through failure, cancellation and missing
+provider usage reports.
+
+Connector discovery, tool attempts and readback spend their reserved
+`connector_calls`, retrieval rounds, results, tokens and cost. Independent
+readback uses its own slice of the effect reservation. Native sessions admit
+one proposal attempt per step and one attempt per registered connector
+operation. Repair and worker execution require a bounded
+runtime contract and are refused by this host.
+
+An expired or replaced interaction and repeated verification of an already
+committed compiler artifact consume the shared retry allowance when they
+start another attempt without progress. Exhaustion stops the session.
+Connector progression uses a finite registered step list and requires
+independent After evidence before advancing to another step. An interrupted
+mutation or a spent After claim stops at `outcome_unknown`.
+
+PostgreSQL permits eight dispatching sessions per project scope, with 64
+retained sessions and 4,096 retained command outcomes. A full dispatch pool
+returns `CG_LIMIT_EXCEEDED` without committing a claim or consuming its command
+ID. Inspect with the current revision and retry after work settles. An expired
+dispatch with a durable claim needs trusted recovery to release the slot.
+See [qualification and diagnostic details](issue-277-acceptance.md).
+
 ## Operator authority and recovery
 
 The operator uses the same authenticated launch binding, with an allowed issuer
@@ -153,7 +192,7 @@ compiler, wait for its persisted 30-second lease to expire before trusted recove
 A committed artifact is independently verified against current authority; an
 absent artifact is fenced and the pure task fails without releasing another
 result. Expired questions are renewed only by explicit recovery when the run's
-absolute deadline still permits it. Expired runs stop with retained usage.
+absolute deadline and retry allowance still permit it. Expired runs stop with retained usage.
 
 For a connector effect, the command outcome and dispatch reservation commit
 before the first mutating call. If the process disappears before it journals a

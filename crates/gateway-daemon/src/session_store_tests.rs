@@ -773,3 +773,62 @@ fn postgres_reopens_semantic_interaction_and_preserves_a_consumed_budget() {
         accepted.checkpoint.snapshot.revision
     );
 }
+
+#[test]
+fn scope_dispatch_backpressure_leaves_the_refused_claim_retryable() {
+    let Some(repo) = repository() else { return };
+    let sessions: Vec<_> = (0..9)
+        .map(|index| {
+            let name = format!("budget-{index}");
+            repo.create(&CommandId::new(&name).unwrap(), checkpoint(&repo, &name))
+                .unwrap()
+        })
+        .collect();
+    let claim = |current: &FencedSession| {
+        let mut transition = append(current);
+        transition.next.budget.reserve(1, false).unwrap();
+        transition.next.snapshot.state = SessionState::Dispatching;
+        transition.next.snapshot.dispatch = Some(DispatchId::new("reserved").unwrap());
+        transition.next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
+        transition.next.lease_until_ms = Some(100);
+        transition
+    };
+    let mut running: Vec<_> = sessions[..7]
+        .iter()
+        .map(|session| repo.append(&owner(), claim(session)).unwrap())
+        .collect();
+    let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+    let peer = PostgresSessionStore::new(
+        CognitiveStore::connect(&connection, repo.store.scope().clone()).unwrap(),
+    );
+    let (left, right) = std::thread::scope(|threads| {
+        let first = threads.spawn(|| repo.append(&owner(), claim(&sessions[7])));
+        let second = threads.spawn(|| peer.append(&owner(), claim(&sessions[8])));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let (admitted, waiting) = match (left, right) {
+        (Ok(claimed), Err(SessionError::LimitExceeded)) => (claimed, &sessions[8]),
+        (Err(SessionError::LimitExceeded), Ok(claimed)) => (claimed, &sessions[7]),
+        other => panic!("expected exactly one final slot: {other:?}"),
+    };
+    running.push(admitted);
+    assert_eq!(
+        repo.load(&owner(), &waiting.checkpoint.snapshot.session)
+            .unwrap(),
+        *waiting
+    );
+
+    let mut stop = append(&running[0]);
+    stop.next.snapshot.state = SessionState::Cancelled;
+    stop.next.snapshot.dispatch_knowledge = DispatchKnowledge::Stopped;
+    stop.next.lease_until_ms = None;
+    repo.append(&owner(), stop).unwrap();
+    assert_eq!(
+        repo.append(&owner(), claim(waiting))
+            .unwrap()
+            .checkpoint
+            .budget
+            .actions,
+        1
+    );
+}

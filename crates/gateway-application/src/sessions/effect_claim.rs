@@ -83,6 +83,7 @@ impl CompletedConnectorStep {
             .ok_or(SessionError::InvalidState)?;
         report.validate(&self.effect.batch)?;
         self.effect.validate_readback(cp)?;
+        self.proposal.validate_reservation(cp, &before.step)?;
         if before.owner != cp.owner
             || before.session != cp.snapshot.session
             || before.run != cp.snapshot.run
@@ -102,14 +103,14 @@ impl CompletedConnectorStep {
             || self.effect.batch.invocation_id() != &self.proposal.invocation
             || self.before.binding.reservation.as_ref().is_none_or(|r| {
                 ledger
-                    .reservations()
-                    .get(ordinal * 2)
+                    .connector_reservations()
+                    .nth(ordinal * 2)
                     .is_none_or(|saved| saved.binding() != before || saved.id() != &r.reservation)
             })
             || after.binding.reservation.as_ref().is_none_or(|r| {
                 ledger
-                    .reservations()
-                    .get(ordinal * 2 + 1)
+                    .connector_reservations()
+                    .nth(ordinal * 2 + 1)
                     .is_none_or(|saved| {
                         saved.binding() != after_binding
                             || saved.id() != &r.reservation
@@ -370,19 +371,19 @@ impl SessionEffectClaim {
             .as_ref()
             .ok_or(SessionError::InvalidState)?;
         let reserved = ledger
-            .reservations()
-            .last()
+            .connector_reservations()
+            .next_back()
             .ok_or(SessionError::InvalidState)?;
         let history_reservations = checkpoint.completed_steps.len() * 2;
         let resources_bound = match self.claim_revision {
             Some(revision) => {
-                ledger.reservations().len() == history_reservations + 2
+                ledger.connector_reservations().count() == history_reservations + 2
                     && reserved.binding().dispatch == self.action.dispatch
                     && reserved.binding().revision == revision
                     && reserved.binding().step == before.binding.capture.step
                     && reserved.amounts() == &self.resources
             }
-            None => ledger.reservations().len() == history_reservations + 1,
+            None => ledger.connector_reservations().count() == history_reservations + 1,
         };
         if self.action.owner != checkpoint.owner
             || self.action.session != snapshot.session

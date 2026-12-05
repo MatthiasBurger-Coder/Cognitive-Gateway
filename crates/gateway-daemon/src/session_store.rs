@@ -947,6 +947,18 @@ impl SessionJournalPort for PostgresSessionStore {
                 return Err(SessionError::Duplicate);
             }
             transition.validate_against(&current)?;
+            const MAX_IN_FLIGHT_PER_SCOPE: usize = 8;
+            if transition.next.snapshot.state == SessionState::Dispatching
+                && current.checkpoint.snapshot.state != SessionState::Dispatching
+                && j.sessions
+                    .iter()
+                    .filter(|entry| entry.checkpoint.snapshot.state == SessionState::Dispatching)
+                    .take(MAX_IN_FLIGHT_PER_SCOPE)
+                    .count()
+                    == MAX_IN_FLIGHT_PER_SCOPE
+            {
+                return Err(SessionError::LimitExceeded);
+            }
             if transition.records.len() > 2
                 || j.records.len() + transition.records.len() > 4096
                 || (transition.command.is_some() && j.commands.len() == 4096)

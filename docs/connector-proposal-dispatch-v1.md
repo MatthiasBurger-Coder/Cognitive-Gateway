@@ -68,7 +68,8 @@ at the existing 95% per-file threshold. See the
 An operator may register `observed_goal_runtime.proposal_model` before
 starting a session. This profile selects a loopback Chat Completions
 endpoint, a scope-bound OnDevice provider, its model capability and health
-pins, a `TOOL_PROPOSAL` generation profile, a single-attempt budget, and
+pins, a `TOOL_PROPOSAL` generation profile, a single-attempt budget with a
+matching `cost_unit`, and
 complete advertised tool entries keyed by native capability. Each entry
 must match the pinned connector manifest and the current step's capability
 closure. Model-visible arguments bind the full mapped schema and the
@@ -93,16 +94,19 @@ durable state without issuing another inference. The private
 `inspect-model-proposal` to inspect the retained proposal under the existing
 operator ownership and output guards.
 
-The model attempt consumes one additional session action. An interrupted
-attempt keeps the claim and its full single-attempt budget. Recovery waits
-for the claim lease to expire, then records failure. An owned completed
-proposal reload validates the saved record bytes and scope.
+The model attempt consumes one session action and permanently reserves its
+token, byte and cost bounds in the same journal as Connector Before, effects
+and After. An interrupted attempt keeps the complete reservation. Recovery
+waits for the claim lease to expire, then records failure. A session Cancel
+fences the claim, interrupts the local HTTP wait and prevents a late result
+from committing. An owned completed proposal reload validates the saved
+record bytes and scope.
 
 Operators can distinguish the following proposal-phase diagnostics.
 
 | Diagnostic | Meaning |
 | --- | --- |
-| `CG_UNSUPPORTED_CAPABILITY` | No proposal profile is registered for the current Before path |
+| `CG_UNSUPPORTED_CAPABILITY` | The current Before path lacks a proposal profile or its model price unit is missing or different from the ledger |
 | `CG_STALE_REVISION` | The current profile or native definition basis differs from the retained Before |
 | `CG_POLICY_DENIED` | The declared profile, project scope or tool schema fails current admission |
 | `CG_LIMIT_EXCEEDED` | The model claim exceeds a session or invocation limit |

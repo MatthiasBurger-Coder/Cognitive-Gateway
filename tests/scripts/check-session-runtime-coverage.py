@@ -18,10 +18,13 @@ GATE.EXPECTED = tuple(
 )
 GATE.EXPECTED += (
     "crates/gateway-application/src/codex/ports.rs",
+    "crates/gateway-application/src/codex/runtime.rs",
+    "crates/gateway-application/src/connector_resilience.rs",
     "crates/gateway-daemon/src/session_store.rs",
     "crates/gateway-daemon/src/local_sessions.rs",
     "crates/gateway-daemon/src/cognitive_store.rs",
     "crates/gateway-daemon/src/local_sessions/observed_goal/claim.rs",
+    "crates/gateway-daemon/src/local_sessions/observed_goal/target.rs",
     "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model.rs",
     "crates/gateway-daemon/src/local_sessions/observed_goal/proposal_model/effect_transport.rs",
     "crates/gateway-daemon/src/session_store_observation_audit.rs",

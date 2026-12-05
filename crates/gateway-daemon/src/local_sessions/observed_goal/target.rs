@@ -555,11 +555,12 @@ fn read_one(
         None
     };
     source.begin(&request, selected)?;
-    let observation = match selected {
-        Some(s) => run.read_resource(&request, s),
-        None => run.invoke(&request),
-    }
-    .map_err(session_error)?;
+    // The total quote covers each planned read once. Spending the next
+    // read's slice on a retry would bypass the session retry allowance.
+    let retry = gateway_application::connector_resilience::RetryPolicy::single_attempt();
+    let observation = run
+        .invoke_with_retry(&request, selected, &retry)
+        .map_err(session_error)?;
     source.current()?;
     let batch = source.batch(&request, &observation)?;
     let ReadSemantics::DirectCurrentReadProfile {

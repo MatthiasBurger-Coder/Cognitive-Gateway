@@ -205,6 +205,21 @@ def exercise_effect_recovery(case, root, scope, client, launch, environment,
     print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
 
 
+def record_budget_evidence(case, checkpoint, model_requests, diagnostic=None):
+    if destination := os.environ.get('CG_SESSION_EVIDENCE_DIR'):
+        evidence = {
+            'case': case,
+            'state': checkpoint['snapshot']['state'],
+            'model_requests': model_requests,
+            'used': checkpoint['resource_ledger']['used'],
+            'actions': checkpoint['budget']['actions'],
+            'retries': checkpoint['budget']['retries'],
+            'diagnostic': diagnostic,
+        }
+        with (Path(destination) / 'aggregate-budgets.jsonl').open('a', encoding='utf-8') as output:
+            output.write(json.dumps(evidence, sort_keys=True) + '\n')
+
+
 def assert_invalid_step_registrations(admission_path, client, start):
     original = admission_path.read_bytes()
     for fault, diagnostic in (
@@ -247,6 +262,7 @@ def assert_history_tampering_rejected(scope, journal, session_id, client, reques
         ('archived-step', 'CG_INVALID_SESSION_STATE'),
         ('archived-action', 'CG_INVALID_INTERACTION'),
         ('archived-consent', 'CG_STORAGE_UNAVAILABLE'),
+        ('archived-model-unit', 'CG_INVALID_SESSION_STATE'),
         ('archived-before-bytes', 'CG_STORAGE_UNAVAILABLE'),
         ('archived-proposal-bytes', 'CG_STORAGE_UNAVAILABLE'),
         ('archived-after-bytes', 'CG_STORAGE_UNAVAILABLE'),
@@ -262,6 +278,8 @@ def assert_history_tampering_rejected(scope, journal, session_id, client, reques
             historical['effect']['action']['action']['digest'] = 'sha256:' + '0' * 64
         elif fault == 'archived-consent':
             historical['consent']['digest'] = 'sha256:' + '0' * 64
+        elif fault == 'archived-model-unit':
+            historical['proposal']['admission']['cost_unit'] = 'other-credits'
         elif fault.startswith('audit-'):
             audit = next(a for a in corrupt['observation_policy_audits']
                          if json.loads(bytes(a['bytes']))['contract'] == 'cg.connector-effect-policy-audit')
@@ -405,6 +423,7 @@ def register(root, launch, endpoint, case):
     output = next(d['pin'] for d in runtime['documents'] if d['pin']['id'] == 'read-output')
     runtime['proposal_model'] = {
         'endpoint': endpoint,
+        'cost_unit': 'credits',
         'output': {'schema_version': '1.0', 'schema': output, 'shape': docs['read-output']['body']},
         'provider': {'schema_version': '1.0', 'identity': provider, 'adapter': pin('adapter'),
                      'locality': 'ON_DEVICE', 'maximum_sensitivity': 'INTERNAL', 'controls': {},
@@ -421,7 +440,7 @@ def register(root, launch, endpoint, case):
         'limits': {'schema_version': '1.0', 'max_attempts': 1,
                    'timeout_ms': 3000 if case == 'interrupted-model' else 25000,
                    'invocation_input_tokens': 290000, 'invocation_output_tokens': 512,
-                   'run_input_tokens': 290000, 'run_output_tokens': 512, 'cost_microunits': 0,
+                   'run_input_tokens': 290000, 'run_output_tokens': 512, 'cost_microunits': 7,
                    'output_bytes': 4096, 'reconciliation_tolerance': 0},
         'tools': {'architecture.dependency-analysis': json.loads((root / 'wire-tool.json').read_bytes())},
     }
@@ -442,8 +461,17 @@ def register(root, launch, endpoint, case):
     if case == 'oversized-budget':
         model['limits']['max_attempts'] = 2
     entry['sessions']['observed_goal_runtime'] = runtime
-    if case == 'authorized-effect-after-two':
+    if case in ('authorized-effect-after-two', 'authorized-effect-after-two-budget'):
         native_effect.second_step(root, entry, runtime, docs)
+    if case == 'unknown-model-price':
+        model.pop('cost_unit')
+    elif case == 'wrong-model-cost-unit':
+        model['cost_unit'] = 'other-credits'
+    count = 1 if case == 'authorized-effect-after-two-budget' else len(entry['sessions']['connector_goal']['steps'])
+    entry['sessions']['resource_limits']['amounts'].update(
+        model_attempts=count, input_tokens=count * 290000,
+        output_tokens=count * 512, output_bytes=count * 4096, cost_microunits=count * 7,
+    )
     path.write_bytes(before.encoded(config))
     return scope
 
@@ -464,10 +492,16 @@ def run(case):
             assert checkpoint['model_proposal']['result'] is None
             assert checkpoint['prepared_before']['record'] == checkpoint['model_proposal']['before']
             assert checkpoint['budget']['actions'] == 2 + 3 * len(checkpoint.get('completed_steps', []))
+            used = checkpoint['resource_ledger']['used']
+            assert used['model_attempts'] == 1 + len(checkpoint.get('completed_steps', []))
+            assert used['cost_microunits'] == used['model_attempts'] * 7
+            assert used['input_tokens'] == used['model_attempts'] * 290000
+            assert used['output_tokens'] == used['model_attempts'] * 512
+            assert used['output_bytes'] == used['model_attempts'] * 4096
             claim_observed.append(checkpoint['model_proposal']['invocation'])
             observed_requests.append(body)
             requested.set()
-            if case == 'interrupted-model' and not respond.wait(8):
+            if case in ('interrupted-model', 'cancelled-model') and not respond.wait(8):
                 return
             capability = native_effect.CAPABILITY if case.startswith('authorized-effect') else 'architecture.dependency-analysis'
             result = {'result': False, 'tools': [{'capability': capability,
@@ -476,7 +510,7 @@ def run(case):
                 result['tools'].append({'capability': capability, 'arguments': {'query': 'project'}})
             if case == 'authorized-effect-read-proposal':
                 result['tools'][0]['capability'] = 'architecture.dependency-analysis'
-            if case == 'authorized-effect-after-two':
+            if case in ('authorized-effect-after-two', 'authorized-effect-after-two-budget'):
                 result['tools'][0]['arguments']['query'] = 'second' if checkpoint.get('completed_steps') else 'first'
             if case == 'authorized-effect-wrong-arguments':
                 result['tools'][0]['arguments']['query'] = 'foreign-project'
@@ -493,7 +527,7 @@ def run(case):
             try:
                 self.wfile.write(reply)
             except BrokenPipeError:
-                if case != 'interrupted-model':
+                if case not in ('interrupted-model', 'cancelled-model'):
                     raise
 
         def log_message(self, *_):
@@ -536,7 +570,7 @@ def run(case):
                     assert not observed_requests and not (root/'wire.jsonl').exists()
                     print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                     return
-                if case == 'authorized-effect-after-two':
+                if case in ('authorized-effect-after-two', 'authorized-effect-after-two-budget'):
                     assert_invalid_step_registrations(Path(launch[13]), client, start)
                 initial = before.legacy.call(client, start)['result']['session']
                 prepared = before.legacy.call(client, request('continue', {'session_id':initial['session'],
@@ -545,10 +579,15 @@ def run(case):
                 wire_before = (root / 'wire.jsonl').read_bytes()
                 command = request('continue', {'session_id':prepared['session'], 'expected_revision':prepared['revision'],
                                                'command_id':'model'})
-                if case in ('foreign-model-scope', 'unmapped-schema', 'oversized-budget'):
+                if case in ('foreign-model-scope', 'unmapped-schema', 'oversized-budget',
+                            'unknown-model-price', 'wrong-model-cost-unit'):
                     persisted = before.journal(scope)
                     denied = before.legacy.call(client, command, 'error')
-                    code = 'CG_LIMIT_EXCEEDED' if case == 'oversized-budget' else 'CG_POLICY_DENIED'
+                    code = {
+                        'oversized-budget': 'CG_LIMIT_EXCEEDED',
+                        'unknown-model-price': 'CG_UNSUPPORTED_CAPABILITY',
+                        'wrong-model-cost-unit': 'CG_UNSUPPORTED_CAPABILITY',
+                    }.get(case, 'CG_POLICY_DENIED')
                     assert denied['diagnostics'] == [{'code':code}], denied
                     after = before.journal(scope)
                     if case == 'unmapped-schema':
@@ -558,6 +597,36 @@ def run(case):
                     else:
                         assert after == persisted
                     assert not observed_requests and (root / 'wire.jsonl').read_bytes() == wire_before
+                    if case in ('unknown-model-price', 'wrong-model-cost-unit'):
+                        record_budget_evidence(case, after['sessions'][0]['checkpoint'], 0, code)
+                    print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
+                    return
+                if case == 'cancelled-model':
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        result = worker.submit(before.legacy.call, client, command, 'error')
+                        try:
+                            assert requested.wait(12)
+                            claim = before.journal(scope)['sessions'][0]['checkpoint']
+                            other = before.legacy.Client(launch, environment=environment)
+                            try:
+                                other.initialize()
+                                cancelled = before.legacy.call(other, request('cancel', {
+                                    'session_id': prepared['session'],
+                                    'expected_revision': claim['snapshot']['revision'],
+                                    'command_id': 'cancel-model',
+                                }))['result']['session']
+                                assert cancelled['state'] == 'cancelled', cancelled
+                                denied = result.result(timeout=5)
+                                assert denied['diagnostics'] == [{'code': 'CG_STALE_REVISION'}], denied
+                            finally:
+                                assert other.close() == 0
+                        finally:
+                            respond.set()
+                    saved = before.journal(scope)['sessions'][0]['checkpoint']
+                    assert saved['resource_ledger'] == claim['resource_ledger']
+                    assert saved['model_proposal']['result'] is None
+                    assert len(observed_requests) == 1 and (root / 'wire.jsonl').read_bytes() == wire_before
+                    record_budget_evidence(case, saved, 1)
                     print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                     return
                 if case == 'interrupted-model':
@@ -620,7 +689,7 @@ def run(case):
                 saved = json.loads(bytes(records[0]['bytes']))
                 assert saved['invocation']['invocation_id'] == claim['invocation']
                 expected_query = {'authorized-effect-wrong-arguments':'foreign-project',
-                                  'authorized-effect-after-two':'first'}.get(case, 'project')
+                                  'authorized-effect-after-two':'first', 'authorized-effect-after-two-budget':'first'}.get(case, 'project')
                 assert saved['result'] is False and saved['tools'][0]['arguments'] == {'query': expected_query}
                 assert operator(prepared['session'], 'inspect-model-proposal')['output'] == saved
                 assert operator(prepared['session'], 'recover')['session'] == result
@@ -738,7 +807,7 @@ def run(case):
                         transcript = [json.loads(line) for line in (root/'wire.jsonl').read_text().splitlines()]
                         methods = [(line['method'], line.get('params', {}).get('name')) for line in transcript]
                         return finished, claim and claim.get('report'), methods
-                    if case == 'authorized-effect-after-two':
+                    if case in ('authorized-effect-after-two', 'authorized-effect-after-two-budget'):
                         assert finished['state'] == 'runnable' and not finished.get('final_evidence'), observed_effect()
                         cp = before.journal(scope)['sessions'][0]['checkpoint']
                         assert len(cp['completed_steps']) == 1 and not cp.get('effect_claim')
@@ -748,10 +817,22 @@ def run(case):
                         client.initialize()
                         current = finished
                         for stage in ('capture', 'model', 'prepare'):
-                            current = before.legacy.call(client, request('continue', {
+                            subsequent = request('continue', {
                                 'session_id': current['session'], 'expected_revision': current['revision'],
                                 'command_id': 'second-' + stage,
-                            }))['result']['session']
+                            })
+                            if stage == 'model' and case == 'authorized-effect-after-two-budget':
+                                retained = before.journal(scope)
+                                transcript = (root / 'wire.jsonl').read_bytes()
+                                denied = before.legacy.call(client, subsequent, 'error')
+                                assert denied['diagnostics'] == [{'code': 'CG_LIMIT_EXCEEDED'}], denied
+                                assert before.journal(scope) == retained
+                                assert len(observed_requests) == 1 and (root / 'wire.jsonl').read_bytes() == transcript
+                                record_budget_evidence(case, retained['sessions'][0]['checkpoint'],
+                                                       1, 'CG_LIMIT_EXCEEDED')
+                                print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
+                                return
+                            current = before.legacy.call(client, subsequent)['result']['session']
                         assert current['state'] == 'pending_consent', current
                         receipt = operator(current['session'], 'approve')['reference']
                         current = before.legacy.call(client, request('approve', {
@@ -844,6 +925,8 @@ def run(case):
                     assert len(observed_requests) == 1
                     print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                     return
+                assert operator(result['session'], 'recover')['session'] == result
+                assert before.journal(scope) == store
                 next_command = request('continue', {'session_id':result['session'],
                     'expected_revision':result['revision'], 'command_id':'dispatch-proposal'})
                 rejected = before.legacy.call(client, next_command, 'error')

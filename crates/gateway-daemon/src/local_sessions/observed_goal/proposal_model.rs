@@ -53,6 +53,10 @@ pub(in crate::local_sessions) struct ModelAdmission {
     health: ModelRuntimeStatus,
     generation: GenerationProfile,
     limits: InvocationRunLimits,
+    /// Host-attested price ceiling in the immutable session ledger's unit.
+    /// Missing pricing contracts can be replayed as data but cannot invoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_unit: Option<ReferenceId>,
     tools: BTreeMap<CapabilityId, Value>,
 }
 
@@ -588,6 +592,7 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
         Ok(SessionProposalAdmission {
             profile_digest: digest,
             limits: model.limits.clone(),
+            cost_unit: model.cost_unit.clone(),
         })
     }
     fn generate(
@@ -604,10 +609,17 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
         if self.admission(checkpoint)? != model_claim.admission {
             return Err(SessionError::StaleRevision);
         }
-        let guard = GoalClaim::capture(self.access.clone(), checkpoint)?;
+        let guard = std::sync::Arc::new(GoalClaim::capture(self.access.clone(), checkpoint)?);
         guard.validate_fence(fenced.fence)?;
         let (_, defs) = metadata(&self.access, checkpoint)?;
         let model = registration(&defs)?;
+        let ledger = checkpoint
+            .resource_ledger
+            .as_ref()
+            .ok_or(SessionError::InvalidState)?;
+        if ledger.limits().amounts.model_attempts == 0 {
+            return Err(SessionError::UnsupportedCapability);
+        }
         let runtime = ModelRun::new(&guard, &defs, model, &model_claim.invocation, before)?;
         let ir = runtime.admit()?;
         let kind = AdapterKind::ChatCompletionsV1;
@@ -626,7 +638,20 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
             &ir, &runtime, profile, &renderer, &runtime,
         ))?;
         let transport = invalid(HttpModelAdapter::new(kind, model.endpoint.clone(), None))?;
-        let context = RequestContext::new(model_claim.invocation.as_str().into(), deadline);
+        let cancellation_claim = guard.clone();
+        let next_poll = std::sync::Mutex::new(Instant::now());
+        let context = RequestContext::new(model_claim.invocation.as_str().into(), deadline)
+            .with_guard(move || {
+                let now = Instant::now();
+                let mut next = next_poll.lock().expect("session model guard");
+                if now >= *next {
+                    cancellation_claim
+                        .validate_durable()
+                        .map_err(|_| gateway_application::codex::FacadeError::Cancelled)?;
+                    *next = now + std::time::Duration::from_millis(100);
+                }
+                Ok(())
+            });
         let mut run = invalid(InvocationRun::new(
             ir.clone(),
             model.limits.clone(),

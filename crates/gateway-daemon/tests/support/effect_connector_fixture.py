@@ -71,7 +71,7 @@ def register(root, entry, runtime, documents, case):
     context = json.loads((before.legacy.FIXTURE / 'context.json').read_text())
     context['scope'] = entry['canonical_scope']
     context['unknown_subjects'] = ['state.first', 'state.second']
-    two_steps = case == 'authorized-effect-after-two'
+    two_steps = case in ('authorized-effect-after-two', 'authorized-effect-after-two-budget')
     for subject, value in [('state.first', not two_steps), ('state.second', False)]:
         suffix = subject.split('.')[1]
         source, observation, fact, evidence = [prefix + '-' + suffix for prefix in ('source', 'observation', 'fact', 'evidence')]

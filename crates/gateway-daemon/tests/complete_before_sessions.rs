@@ -106,6 +106,8 @@ fn installed_session_model_denies_stale_profiles_and_unverified_model_output() {
         "foreign-model-scope",
         "unmapped-schema",
         "oversized-budget",
+        "unknown-model-price",
+        "wrong-model-cost-unit",
         "invalid-arguments",
         "claimed-goal",
     ] {
@@ -116,6 +118,16 @@ fn installed_session_model_denies_stale_profiles_and_unverified_model_output() {
 #[test]
 fn installed_session_model_recovers_a_lost_attempt_without_reinvocation() {
     run_model("interrupted-model");
+}
+
+#[test]
+fn installed_model_cancel_interrupts_the_provider_wait_and_retains_usage() {
+    run_model("cancelled-model");
+}
+
+#[test]
+fn installed_model_budget_is_cumulative_across_steps_and_restart() {
+    run_model("authorized-effect-after-two-budget");
 }
 
 #[test]

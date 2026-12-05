@@ -473,6 +473,48 @@ fn persisted_semantic_values_are_scoped_bounded_and_credential_free() {
 }
 
 #[test]
+fn oscillating_consent_authority_stops_at_the_retry_limit() {
+    let c = coordinator(false);
+    c.host.consent.store(1, Ordering::SeqCst);
+    let mut pending = continue_task(&c, &start(&c)).unwrap();
+    c.host.change_at.store(1, Ordering::SeqCst);
+
+    for attempt in 0..=2 {
+        let checkpoint = c.details(&owner(), &pending.session).unwrap();
+        let Some(PendingInteraction::Consent(binding)) = checkpoint.pending else {
+            panic!("consent pause required")
+        };
+        let consent = ConsentRecordRef(reference("current-grant"));
+        *c.host.grant.lock().unwrap() = Some(VerifiedConsent::from_trusted_record(
+            consent.clone(),
+            *binding,
+            owner().principal,
+        ));
+        c.host
+            .change
+            .store(if attempt == 1 { 0 } else { 5 }, Ordering::SeqCst);
+        assert_eq!(
+            c.execute(
+                &owner(),
+                SessionCommand::Approve {
+                    at: mutation(&pending, "stale-approval"),
+                    pending: pending.pending.as_ref().unwrap().id.clone(),
+                    consent,
+                }
+            ),
+            Err(SessionError::InvalidInteraction)
+        );
+        pending = c
+            .inspect(&owner(), InspectTarget::Session(pending.session))
+            .unwrap();
+    }
+
+    assert_eq!(pending.state, SessionState::Failed);
+    let budget = c.details(&owner(), &pending.session).unwrap().budget;
+    assert_eq!((budget.actions, budget.retries), (0, 2));
+}
+
+#[test]
 fn changed_artifact_authority_replaces_the_pending_consent_before_approval() {
     let c = coordinator(false);
     c.host.consent.store(1, Ordering::SeqCst);
@@ -504,7 +546,13 @@ fn changed_artifact_authority_replaces_the_pending_consent_before_approval() {
     let refreshed = c.details(&owner(), &pending.session).unwrap();
     assert_eq!(refreshed.snapshot.state, SessionState::PendingConsent);
     assert_ne!(refreshed.snapshot.pending, pending.pending);
-    assert_eq!(refreshed.budget, cp.budget);
+    assert_eq!(
+        refreshed.budget,
+        SessionBudget {
+            retries: cp.budget.retries + 1,
+            ..cp.budget
+        }
+    );
     c.host.change.store(0, Ordering::SeqCst);
     assert_eq!(
         c.execute(

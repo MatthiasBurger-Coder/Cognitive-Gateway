@@ -80,7 +80,7 @@ pub struct SessionResourceLimits {
 }
 impl SessionResourceLimits {
     pub fn validate(&self) -> Result<(), SessionError> {
-        self.amounts.validate_readonly()?;
+        self.amounts.validate_supported()?;
         if self.amounts.is_zero() {
             return Err(SessionError::LimitExceeded);
         }
@@ -173,7 +173,7 @@ impl SessionResourceReservation {
     }
     pub fn validate(&self) -> Result<(), SessionError> {
         self.binding.validate()?;
-        self.amounts.validate_readonly()?;
+        self.amounts.validate_reservable()?;
         if self.amounts.is_zero()
             || self.id != reservation_digest(&self.admission_digest, &self.binding, &self.amounts)?
         {
@@ -225,6 +225,16 @@ impl SessionResourceLedger {
     pub fn used(&self) -> &SessionResourceAmounts {
         &self.used
     }
+    pub(crate) fn connector_reservations(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &SessionResourceReservation> {
+        // Model and connector reservations use disjoint resource shapes. Keep
+        // chronological connector indices compatible with existing checkpoints.
+        self.reservations
+            .iter()
+            .filter(|r| r.amounts.model_attempts == 0)
+    }
+
     pub fn reservations(&self) -> &[SessionResourceReservation] {
         &self.reservations
     }
@@ -277,7 +287,7 @@ impl SessionResourceLedger {
     ) -> Result<SessionResourceReservation, SessionError> {
         self.validate()?;
         binding.validate()?;
-        amounts.validate_readonly()?;
+        amounts.validate_reservable()?;
         if amounts.is_zero() {
             return Err(SessionError::InvalidInput);
         }
@@ -471,6 +481,33 @@ impl SessionResourceAllocation {
 }
 
 impl SessionResourceAmounts {
+    fn validate_supported(&self) -> Result<(), SessionError> {
+        if self.repair_attempts != 0 || self.worker_attempts != 0 || self.worker_compute_units != 0
+        {
+            return Err(SessionError::UnsupportedCapability);
+        }
+        Ok(())
+    }
+
+    fn validate_reservable(&self) -> Result<(), SessionError> {
+        if self.model_attempts == 0 {
+            return self.validate_readonly();
+        }
+        self.validate_supported()?;
+        if self.model_attempts != 1
+            || self.input_tokens == 0
+            || self.output_tokens == 0
+            || self.output_bytes == 0
+            || self.connector_calls != 0
+            || self.retrieval_rounds != 0
+            || self.retrieval_results != 0
+            || self.retrieval_tokens != 0
+        {
+            return Err(SessionError::InvalidInput);
+        }
+        Ok(())
+    }
+
     pub fn validate_readonly(&self) -> Result<(), SessionError> {
         if self.model_attempts != 0
             || self.input_tokens != 0
