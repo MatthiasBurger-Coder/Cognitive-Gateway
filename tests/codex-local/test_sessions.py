@@ -67,10 +67,10 @@ class SharedSessions(unittest.TestCase):
                 transcript.write(json.dumps({'scenario': self._testMethodName, 'operation': operation or request['operation'],
                                              'request': request, 'response': response}, sort_keys=True) + '\n')
 
-    def cli(self, request, operation=None):
+    def cli(self, request, operation=None, bin_dir=existing.BIN):
         path = self.root / ('request-' + uuid.uuid4().hex + '.json')
         path.write_text(json.dumps(request))
-        result = subprocess.run([str((existing.BIN / 'cg-local').resolve()), '--operation', operation or request['operation'],
+        result = subprocess.run([str((bin_dir / 'cg-local').resolve()), '--operation', operation or request['operation'],
                                  '--request', str(path), *self.launch], env=canonical.CHILD_ENV,
                                 capture_output=True, text=True, timeout=30)
         self.assertIn(result.returncode, (0, 1), result.stderr)
@@ -172,6 +172,82 @@ class SharedSessions(unittest.TestCase):
                 request = self.mutate(operation, terminal, 'terminal-' + operation)
                 self.assertEqual(self.cli(request)['diagnostics'][0]['code'], 'CG_INVALID_SESSION_STATE')
         self.assertEqual(self.cli(self.inspect(terminal))['result'], terminal['result'])
+
+    def test_transport_health_does_not_require_a_working_session_store(self):
+        self.configure()
+        client = self.client()
+        started = self.start(client=client)
+        store = Path(self.config['store_file'])
+        store.write_text(store.read_text().replace('dbname=cognitive_gateway', 'dbname=missing_session_probe'))
+        health_uri = 'cg://runtime/health'
+        health = client.exchange('resources/read', {'uri': health_uri})
+        self.assertTrue(json.loads(health['result']['contents'][0]['text'])['healthy'])
+        denied = self.call(client, self.inspect(started))
+        self.assertEqual(denied['diagnostics'], [{'code': 'CG_STORAGE_UNAVAILABLE'}])
+
+    @unittest.skipUnless(os.environ.get('CG_COGNITIVE_TEST_CONTAINER'), 'requires disposable Docker PostgreSQL host')
+    def test_backup_restore_and_version_checks_preserve_scoped_session(self):
+        self.configure()
+        previous = Path(os.environ.get('CG_SESSION_PREVIOUS_BIN_DIR', existing.BIN))
+        started = self.cli(self.request_v2('start', {
+            'command_id': 'start',
+            'intent': {'kind': 'document', 'contract': 'cg.intent', 'contract_version': '1.0', 'document': self.intent},
+        }), bin_dir=previous)
+        self.assertEqual(started['status'], 'ok', started)
+        client = self.client()
+        self.assertEqual(self.call(client, self.inspect(started))['result']['session']['state'], 'runnable')
+        self.assertEqual(client.close(), 0)
+        completed = self.cli(self.mutate('continue', started, 'compile-before-backup'), bin_dir=previous)
+        self.assertEqual(completed['result']['session']['state'], 'completed')
+        before_backup = self.cli(self.inspect(completed))
+        trace = self.operator(completed, 'inspect-trace')['result']
+        self.assertEqual(trace['contract'], 'cg.session-trace')
+        self.assertEqual(trace['session'], completed['result']['session']['session'])
+        self.assertEqual(trace['evidence'], completed['result']['session']['final_evidence'])
+        self.assertEqual(trace['steps'], [{'step': 'step-condition.0', 'model': None, 'tool': None}])
+
+        container = os.environ['CG_COGNITIVE_TEST_CONTAINER']
+        restored_db = 'restore_' + uuid.uuid4().hex
+        def db(*args, payload=None):
+            return subprocess.run(['docker', 'exec', '-i', container, *args], input=payload,
+                                  capture_output=True, timeout=30, check=True).stdout
+        backup = db('pg_dump', '-U', 'cognitive_gateway', '-d', 'cognitive_gateway', '-Fc')
+        db('createdb', '-U', 'cognitive_gateway', restored_db)
+        db('pg_restore', '-U', 'cognitive_gateway', '--exit-on-error', '-d', restored_db, payload=backup)
+        store = Path(self.config['store_file'])
+        connection = store.read_text()
+        self.assertIn('dbname=cognitive_gateway', connection)
+        store.write_text(connection.replace('dbname=cognitive_gateway', 'dbname=' + restored_db))
+        subprocess.run(['docker', 'restart', '--time', '10', container], capture_output=True, timeout=30, check=True)
+        for _ in range(30):
+            ready = subprocess.run(['docker', 'exec', container, 'pg_isready', '-U', 'cognitive_gateway',
+                                    '-d', restored_db], capture_output=True, timeout=5)
+            if ready.returncode == 0:
+                break
+            time.sleep(0.5)
+        else:
+            self.fail('restored database did not become ready after restart')
+
+        reconnected = self.client()
+        restored = self.call(reconnected, self.inspect(completed))
+        self.assertEqual(restored, self.cli(self.inspect(completed)))
+        self.assertEqual(restored['result'], before_backup['result'])
+        evidence = self.read_evidence(reconnected, restored)
+        self.assertEqual(evidence['reference'], trace['evidence'])
+        stale = self.mutate('continue', started, 'stale-after-restore')
+        self.assertEqual(self.cli(stale)['diagnostics'], [{'code': 'CG_STALE_REVISION'}])
+        request = self.inspect(completed)
+        request['scope']['project_id'] = 'foreign-project'
+        self.assertEqual(self.cli(request)['diagnostics'], [{'code': 'CG_SCOPE_DENIED'}])
+        request = self.inspect(completed)
+        request['schema_version'] = '3.0'
+        bad_version = self.call(reconnected, request)
+        self.assertEqual(bad_version['diagnostics'], [{'code': 'CG_UNSUPPORTED_VERSION'}])
+        self.config['issuers'] = []
+        self.save()
+        revoked = {'session_id': trace['session'], 'issuer': self.admission['mappings'][0]['principal'],
+                   'decision': 'inspect-trace'}
+        self.assertEqual(self.cli(revoked, 'session.authority')['diagnostics'], [{'code': 'CG_POLICY_DENIED'}])
 
     def start_response(self, command):
         return self.cli(self.request_v2('start', {'command_id': command, 'intent': {'kind': 'document', 'contract': 'cg.intent', 'contract_version': '1.0', 'document': self.intent}}))

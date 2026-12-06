@@ -47,6 +47,10 @@ and add `/absolute/path/bin` to `PATH`. Rerunning the script updates both CLIs
 to the current checkout. The script can also be called from another directory
 by its absolute path.
 
+Use `./install/linux-cli.sh --with-sessions` to install `cg-local` and
+`cg-mcp` as well. See the [session operator guide](docs/session-operations.md)
+for the supported Linux and WSL 2 container setup.
+
 ### Optional PostgreSQL service
 
 Installation and service startup are separate operations. To start PostgreSQL

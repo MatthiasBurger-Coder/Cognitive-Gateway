@@ -874,6 +874,30 @@ def run(case):
                         cp = journal['sessions'][0]['checkpoint']
                         assert len(cp['completed_steps']) == 1
                         assert cp['completed_steps'][0]['effect']['after']['binding']['capture']['step'] != cp['effect_claim']['after']['binding']['capture']['step']
+                        trace_wire = (root/'wire.jsonl').read_bytes()
+                        trace = operator(finished['session'], 'inspect-trace')
+                        assert set(trace) == {'contract', 'contract_version', 'task', 'session', 'run',
+                                              'revision', 'state', 'dispatch', 'steps', 'evidence'}
+                        assert trace['task'] == intent['id']
+                        assert trace['session'] == finished['session'] and trace['run'] == finished['run']
+                        assert trace['evidence'] == finished['final_evidence']
+                        assert len(trace['steps']) == 2
+                        history = cp['completed_steps'] + [{'proposal': cp['model_proposal'], 'effect': cp['effect_claim']}]
+                        for item, logged in zip(history, trace['steps'], strict=True):
+                            effect = item['effect']
+                            proposal = item['proposal']
+                            assert logged == {
+                                'step': effect['action']['step'],
+                                'model': {'invocation': proposal['invocation'], 'revision': proposal['revision'],
+                                          'result_digest': proposal['result']['digest']},
+                                'tool': {'dispatch': effect['action']['dispatch'], 'claim_revision': effect['claim_revision'],
+                                         'request_digests': effect['batch']['ordered_requests'],
+                                         'readback_digest': effect['after']['snapshot_digest']},
+                            }, logged
+                        assert before.journal(scope) == journal
+                        assert (root/'wire.jsonl').read_bytes() == trace_wire
+                        if evidence_dir := os.environ.get('CG_SESSION_EVIDENCE_DIR'):
+                            (Path(evidence_dir) / 'two-step-session-trace.json').write_bytes(before.encoded(trace))
                         assert_history_tampering_rejected(scope, journal, finished['session'], client, request)
                         lines = [json.loads(line) for line in (root/'wire.jsonl').read_text().splitlines()]
                         calls = [(line['params']['name'], line['params']['arguments']['query']) for line in lines if line['method']=='tools/call']

@@ -7,6 +7,7 @@ mod before_inspection_tests;
 mod boundary_tests;
 mod definition_json;
 mod observed_goal;
+mod trace;
 use crate::{
     codex_workspace::{LocalCodexHost, LocalWorkspaceResolver},
     cognitive_store::CognitiveStore,
@@ -293,11 +294,16 @@ impl LocalApplication {
         let repository = host.access.selected_repository(&admitted)?;
         if matches!(
             decision,
-            "inspect-before" | "inspect-model-proposal" | "inspect-connector-effect"
+            "inspect-before"
+                | "inspect-model-proposal"
+                | "inspect-connector-effect"
+                | "inspect-trace"
         ) {
             let current = repository.load(&owner, session)?;
             let checkpoint = &current.checkpoint;
-            let result = if decision == "inspect-connector-effect" {
+            let result = if decision == "inspect-trace" {
+                trace::project(checkpoint)
+            } else if decision == "inspect-connector-effect" {
                 let effect = checkpoint
                     .effect_claim
                     .as_ref()

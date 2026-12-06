@@ -75,6 +75,8 @@ to CG-07/08 and retains output/verification/evidence alongside Plan. See the
 proofs do not establish the full #279 hosted runtime or #263 invocation path.
 The [EPIC-08.08 qualification matrix](../issue-279-acceptance.md) traces the
 installed session path, effect verification, recovery and release prerequisites.
+The [session operator guide](../session-operations.md) defines the packaged
+entrypoints, transport health, scoped readiness and the operator trace projection.
 
 ## 6.4 Retrieval flow
 
