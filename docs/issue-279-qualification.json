@@ -1,0 +1,196 @@
+{
+  "issue": 279,
+  "schema_version": 1,
+  "candidate": {
+    "production_revision": "ba88d39d40df8be01b4903d598d541219014575e",
+    "fixture_revision": "WORKTREE",
+    "fixture_source_sha256": {
+      "Cargo.lock": "eeb666f5718cc627e640d81d98a24d9bf909585a786869177063561a9cabbe33",
+      "crates/gateway-daemon/tests/complete_before_sessions.rs": "dd33a8377e36e25976e6e7492aa9e8b7285bea976fe1e4efca946d963207c30f",
+      "crates/gateway-daemon/tests/support/complete_before_session.py": "c6ef59327cdec62071a71407ca279f57dbb5a106172dd7fb078761beeb674a7e",
+      "crates/gateway-daemon/tests/support/effect_connector_fixture.py": "f7908a603b98c1e6cb1b99eaea74675fa6373d9b5dd14ca2648cb4107ee8ef0a",
+      "crates/gateway-daemon/tests/support/model_proposal_session.py": "8dcdf8d90315684475502b472c0b1ec2bde313dc73bfaf93c911bc2afbe1b4da",
+      "tests/scripts/cognitive-test-host.py": "d25cd8d428a0c3e8ade5a81934c689edff9b87f942739b7751ead13beb78f845",
+      "crates/gateway-daemon/tests/github_connector.rs": "647f6b99dcab904de582f526078789db305f2fb78e2878d49113b994e4bd530c",
+      "crates/gateway-daemon/tests/observed_goal_sessions.rs": "6a6bcfa521b8bb7eea85fa43a798fa269c9222892dbc2f4251444ec8db2e697a",
+      "crates/gateway-daemon/tests/support/observed_goal_session.py": "3b0d03aa1d9d96f6bb8e3aefb9aaedecbe68d4b422f20ba1f12865a8aa53670e",
+      "crates/gateway-application/tests/session_runtime.rs": "7808a60e9460b24d39faca3297c3e4c5881a5848f4a1db6cf988ef868193df08",
+      "tests/codex-local/test_sessions.py": "35db550e5f81110985d2afbc1f9bf02f2338ad7a90d0c00a9289bcca0b0e8013"
+    },
+    "production_git_tree": "8cf1a85b39cfd5c94a86edb739c3a32908dd9ed0"
+  },
+  "release_status": "NOT_COMPLETE",
+  "live_system": {
+    "evidence_kind": "LIVE",
+    "status": "NOT_RUN",
+    "missing": [
+      "Qualified operational installation and service path from #278",
+      "Installed session path for authenticated issue read and semantic clarification",
+      "Authorized live session effect and independent causal observation",
+      "Verified experience handoff and approved procedure reuse"
+    ]
+  },
+  "synthetic": {
+    "evidence_kind": "SYNTHETIC",
+    "level": "EXECUTABLE",
+    "rust_toolchain": "1.99.1",
+    "python_version": "3.14.4",
+    "postgres_image_id": "sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",
+    "binary_sha256": {
+      "cg": "9780e83038ac26a91dbda702ed29d257f5ed874dc9104179f04556b87ccd7b9d",
+      "cg-local": "664d2dc79e547fe3dd7da826b6eade861990536d25974af98b2ff837a8a83065",
+      "cg-mcp": "9cc115e20c16bde1e72ffae8fa19deabf47340a4c7c9ec51e1270d49fd4a3eba"
+    },
+    "binary_origin": "The executable hashes match the #277 qualification record. The #277 implementation commit and the production merge revision have the same Git tree.",
+    "model_peer": "controlled HTTP fixture",
+    "connector_peer": "credentialed local stdio fixture",
+    "tests": {
+      "installed_model_outage_retains_usage_without_dispatch_or_retry": {
+        "status": "PASS",
+        "http_status": 503,
+        "diagnostic": "CG_INVALID_INTERACTION",
+        "terminal_state": "failed",
+        "charged_model_attempts": 1,
+        "additional_model_or_connector_calls": 0
+      },
+      "terminal_effect_replay": {
+        "status": "PASS",
+        "cases": [
+          "authorized-effect-after",
+          "authorized-effect-after-wrong-change",
+          "authorized-effect-after-goal-unmet"
+        ],
+        "additional_model_or_connector_calls": 0,
+        "journal_unchanged": true,
+        "repeated_inspection_matches": true
+      },
+      "instruction_bearing_observation": {
+        "status": "PASS",
+        "case": "authorized-effect-wrong-arguments",
+        "observed_text_in_model_input": true,
+        "diagnostic": "CG_SCOPE_DENIED",
+        "additional_connector_calls": 0,
+        "journal_unchanged_after_denial": true
+      },
+      "session_runtime": {
+        "status": "PASS",
+        "level": "COMPONENT",
+        "tests_passed": 65
+      },
+      "installed_cli_mcp": {
+        "status": "PASS",
+        "tests_passed": 9,
+        "verified_evidence_resource_sha256": "5f7d4f64de8cf666a0629f448dd884f8f8356015e610f9f8df9abf5e23e8b96e"
+      },
+      "installed_observed_goal": {
+        "status": "PASS",
+        "tests_passed": 7
+      },
+      "installed_model_output_denials": {
+        "status": "PASS",
+        "cases": [
+          "invalid-arguments",
+          "claimed-goal"
+        ],
+        "diagnostic": "CG_INVALID_INTERACTION",
+        "additional_connector_calls": 0
+      },
+      "broad_synthetic_regression": {
+        "status": "STOPPED",
+        "completed_application_tests": 65,
+        "remaining_suite_evidence": "Focused executable results above. Full release gates remain pending."
+      },
+      "installed_effect_recovery": {
+        "status": "PASS",
+        "artifact_sha256": "e49a396cf44ca569444f865a48cca903fc3df6f58dd3b49e3aaf2ee9bbf372c1",
+        "scenarios": [
+          {
+            "case": "authorized-effect-crash-before-send",
+            "recovered_state": "outcome_unknown",
+            "mutation_calls": 0,
+            "readback_calls": 0,
+            "spent_action_budget": 3,
+            "verified_evidence": false
+          },
+          {
+            "case": "authorized-effect-crash-after-send",
+            "recovered_state": "outcome_unknown",
+            "mutation_calls": 1,
+            "readback_calls": 0,
+            "spent_action_budget": 3,
+            "verified_evidence": false
+          },
+          {
+            "case": "authorized-effect-after-recover-ack",
+            "recovered_state": "completed",
+            "mutation_calls": 1,
+            "readback_calls": 1,
+            "spent_action_budget": 3,
+            "verified_evidence": true
+          },
+          {
+            "case": "authorized-effect-after-recover-drift",
+            "recovered_state": "outcome_unknown",
+            "mutation_calls": 1,
+            "readback_calls": 0,
+            "spent_action_budget": 3,
+            "verified_evidence": false
+          },
+          {
+            "case": "authorized-effect-after-crash-before-commit",
+            "recovered_state": "outcome_unknown",
+            "mutation_calls": 1,
+            "readback_calls": 1,
+            "spent_action_budget": 3,
+            "verified_evidence": false
+          }
+        ]
+      }
+    }
+  },
+  "architecture": {
+    "status": "PASS",
+    "python_tests_run": 118,
+    "python_tests_skipped": 1,
+    "dependency_guard": "PASS",
+    "cargo_fmt": "PASS"
+  },
+  "release_coverage_gates": {
+    "status": "NOT_RUN",
+    "minimum_percent": 95
+  },
+  "local_log_sha256": {
+    "outage.log": "3854032ca11c717847eb7081c348a186e0bb62f28f77a863ad74da11af1b680c",
+    "replay-direct.log": "bb2de61258d819296f756aa561288a2b76a066ea977613869158262d202b9460",
+    "injection-direct.log": "b340afa5e65f6f9f98b05a83757df807e5dc36865783ed0cc2c91a29b8b38e8a",
+    "github-live-read.log": "11a46145ac61246303d82734e1822d9c2e6d364666e66ba70ebffb43caccccf7",
+    "architecture-final.log": "cfa66b53f73de6b5862edf3d8c17e597aacc0f2cb7aaf46ce1db0752d4b4ea69",
+    "synthetic.log": "1953935db79eeb942e77eb96cfe7e2286e77d48a3c1c46dbf4f732d51d17ad55",
+    "cli-mcp.log": "bdb9a3d42a5e200f7397b28acc36972ef7581722db273250425c9117000c03c6",
+    "observed-goal.log": "79f0e7e66c0836b50d3b3eab3746087b95ea68a90c40590e038a0e329600970a",
+    "model-denials.log": "09ca73f185b9a6eedf6e68395f2aaaa506334734293662ca4e6c980cc1f0a254",
+    "recovery.log": "cc73248191e0798512081dba66af315469d1ba1cea242c3069e1b5950acee204"
+  },
+  "live_connector_read": {
+    "status": "PASS",
+    "evidence_kind": "LIVE",
+    "level": "COMPONENT",
+    "test": "live_adapter_profile_github_issue_reaches_authorized_compiled_context_through_shipped_binaries",
+    "source": "https://api.github.com/repos/MatthiasBurger-Coder/Cognitive-Gateway/issues/235",
+    "source_revision": "2026-11-23T09:53:57Z",
+    "content_digest": "455f83ac47bf983f0444aa899746631e14b53171adde0d2555ede735ed412bda",
+    "scope": "project.github",
+    "shipped_cli_chain": [
+      "cg-github-mcp",
+      "cg assess",
+      "cg plan",
+      "cg resolve",
+      "cg compile"
+    ],
+    "selected_evidence_reference": true,
+    "policy_denial_verified": true,
+    "observation_artifact_sha256": "a03c3ef0c134384b4ba8f179a39ade8501590e1ff2fe2151b555cab6e87dd2d3",
+    "cg_github_mcp_sha256": "30abb1c9036fd92337f322ebda0d305bed07545d69f192226c3d4f49539a8cab"
+  },
+  "recorded_at": "2026-12-06T11:09:53+00:00"
+}

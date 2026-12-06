@@ -121,6 +121,11 @@ fn installed_session_model_recovers_a_lost_attempt_without_reinvocation() {
 }
 
 #[test]
+fn installed_model_outage_retains_usage_without_dispatch_or_retry() {
+    run_model("model-outage");
+}
+
+#[test]
 fn installed_model_cancel_interrupts_the_provider_wait_and_retains_usage() {
     run_model("cancelled-model");
 }
