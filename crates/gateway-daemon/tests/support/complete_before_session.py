@@ -81,8 +81,8 @@ def repin_registry(runtime,docs):
     runtime['documents']=[{'pin':done[name],'path':str(row['path'])} for name,row in docs.items()]
     return runtime
 
-def configure(root):
-    launch, request, intent, root = legacy.configure(root, True)
+def configure(root, original_input=None):
+    launch, request, intent, root = legacy.configure(root, True, original_input=original_input)
     admission_path=Path(launch[13]); admission=json.loads(admission_path.read_text());entry=admission['mappings'][0]
     runtime=entry['sessions']['observed_goal_runtime'];scope=entry['canonical_scope']
     docs={d['pin']['id']:{'pin':d['pin'],'path':Path(d['path']),'body':json.loads(Path(d['path']).read_text())} for d in runtime['documents']}

@@ -6,6 +6,10 @@ import subprocess
 import complete_before_session as before
 
 CAPABILITY = 'records.update'
+GIT_EFFECT = 'authorized-effect-after-git'
+GIT_SEMANTIC_REVOCATION = 'authorized-effect-after-git-semantic-revocation'
+GIT_CASES = (GIT_EFFECT, GIT_SEMANTIC_REVOCATION)
+GIT_REF = 'refs/cg/qualified-world'
 WIRE_TOOL = {
     'name': 'records.update',
     'inputSchema': {'type': 'object', 'properties': {'query': {'type': 'string'}},
@@ -34,6 +38,35 @@ def native(root, command, **options):
             (f.get('code'), f.get('attributes')) for f in findings if 'REJECTED' in f.get('code', '')
         ], result.stderr))
     return json.loads(result.stdout)
+
+
+def git_world(root, *arguments, data=None):
+    result = subprocess.run(['/usr/bin/git', '--git-dir', str(root / 'effect-provider.git'), *arguments],
+                            input=data, capture_output=True, check=True, timeout=10)
+    return result.stdout.strip()
+
+
+def bind_git_world(root, peer):
+    repository = root / 'effect-provider.git'
+    subprocess.run(['/usr/bin/git', 'init', '--bare', str(repository)],
+                   capture_output=True, check=True, timeout=10)
+    initial = git_world(root, 'hash-object', '-w', '--stdin', data=(root / 'atomic-world.json').read_bytes())
+    git_world(root, 'update-ref', GIT_REF, initial.decode(), '0' * len(initial))
+    (root / 'provider-initial-revision').write_bytes(initial)
+    peer = peer.replace('import json,sys,pathlib,os,time', 'import json,sys,pathlib,os,time,subprocess')
+    peer = peer.replace('for line in sys.stdin:', '''def git(*arguments,data=None):
+ return subprocess.run(['/usr/bin/git','--git-dir',str(root/'effect-provider.git'),*arguments],
+                       input=data,capture_output=True,check=True,timeout=10).stdout.strip()
+for line in sys.stdin:''')
+    peer = peer.replace("world=json.loads((root/'atomic-world.json').read_text())", f"""revision=git('rev-parse','--verify',{GIT_REF!r}).decode()
+  world=json.loads(git('cat-file','blob',revision))
+  world['change_id']=revision""")
+    peer = peer.replace("  pending=root/'effect.pending';pending.write_text(json.dumps(world));pending.replace(root/'atomic-world.json')", f"""  expected=(root/'provider-initial-revision').read_text()
+  assert revision==expected,'provider refused duplicate or stale mutation'
+  world.pop('change_id')
+  change=git('hash-object','-w','--stdin',data=json.dumps(world,sort_keys=True).encode()).decode()
+  git('update-ref',{GIT_REF!r},change,expected)""")
+    return peer.replace("'change_id':'fixture-change-43'", "'change_id':change")
 
 
 def register(root, entry, runtime, documents, case):
@@ -244,6 +277,8 @@ def register(root, entry, runtime, documents, case):
   pending=root/'effect.pending';pending.write_text(json.dumps(world));pending.replace(root/'atomic-world.json')
   v={'content':[],'structuredContent':{'object':'target-project','change_id':world['change_id']},'isError':False}
 ''' + peer[last:]
+    if case in GIT_CASES:
+        peer = bind_git_world(root, peer)
     (root / 'peer.py').write_text(peer)
 
 

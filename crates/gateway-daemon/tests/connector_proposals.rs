@@ -345,6 +345,52 @@ fn second_proposal_policy_consent_or_deadline_failure_prevents_every_tool_call()
 }
 
 #[test]
+fn session_preview_matches_the_ordered_batch_without_authorizing_dispatch() {
+    let f = Fixture::new(true, "normal");
+    let coordinates = f.coordinates.lock().unwrap().clone();
+    let binding = ConnectorSessionBinding {
+        target: coordinates.target,
+        step: coordinates.step,
+        execution: coordinates.execution,
+    };
+    let inventory = f.discover(&binding.target);
+    let verified = f.verified(2);
+    let preview = bind_connector_proposals(&f.ir, &verified, &binding, &inventory).unwrap();
+    assert_eq!(preview.len(), 2);
+    assert_ne!(
+        preview[0].request.correlation,
+        preview[1].request.correlation
+    );
+
+    let batch = connector_proposal_batch_binding(&f.ir, &preview).unwrap();
+    assert_eq!(batch.invocation_id(), &f.ir.identity().invocation_id);
+    assert_eq!(batch, f.dispatcher().prepare(&f.ir, &verified).unwrap());
+    assert_eq!(
+        connector_proposal_batch_binding(&f.ir, &[])
+            .unwrap()
+            .action_references(),
+        Err(SessionError::InvalidInteraction)
+    );
+
+    let mut stale = inventory.clone();
+    stale.revision = context_content_digest(b"changed inventory revision");
+    assert!(matches!(
+        bind_connector_proposals(&f.ir, &verified, &binding, &stale),
+        Err(ProposalError::StaleInvocation)
+    ));
+    let mut ambiguous = inventory;
+    ambiguous
+        .capabilities
+        .push(ambiguous.capabilities[0].clone());
+    assert!(matches!(
+        bind_connector_proposals(&f.ir, &verified, &binding, &ambiguous),
+        Err(ProposalError::InvalidProposal)
+    ));
+    assert_eq!(f.policy.lock().unwrap().audits, 0);
+    assert_eq!(f.calls(), 0);
+}
+
+#[test]
 fn resumed_dispatch_rebinds_the_exact_ordered_requests_before_authorization() {
     let f = Fixture::new(true, "normal");
     let verified = f.verified(2);

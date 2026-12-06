@@ -252,6 +252,115 @@ class SharedSessions(unittest.TestCase):
     def start_response(self, command):
         return self.cli(self.request_v2('start', {'command_id': command, 'intent': {'kind': 'document', 'contract': 'cg.intent', 'contract_version': '1.0', 'document': self.intent}}))
 
+    def test_registered_semantic_capture_revalidates_exact_target_before_consent(self):
+        self.configure(consent=True)
+        text = 'Inspect the service we discussed'
+        self.intent['original_input'] = {'kind': 'INLINE', 'value': text}
+        scope = self.config['basis']['scope']
+        fixture = existing.ROOT / 'tests/fixtures/interpretation-v1/pronoun.json'
+        capture = json.loads(fixture.read_text().replace('project-p', scope))
+        now = int(time.time())
+        capture.update(captured_at=now - 1, expires_at=now + 600)
+        binding = capture['binding']
+        binding['input']['digest'] = hashlib.sha256(text.encode()).hexdigest()
+        binding['host_basis']['digest'] = self.config['basis']['plan']['digest'].removeprefix('sha256:')
+        binding['task']['id'] = self.intent['id']
+        for pin in capture['basis_refs']:
+            if pin['id'] == 'input':
+                pin.update(binding['input'])
+            if pin['id'] == 'task':
+                pin.update(binding['task'])
+            if pin['id'] == 'host':
+                pin.update(binding['host_basis'])
+        chosen = capture['relevant_facts'][0]
+        chosen['valid_until'] = now + 600
+        other = copy.deepcopy(chosen)
+        other['id'] = 'another-focus'
+        other['provenance']['id'] = other['id']
+        other['value']['value']['reference']['id'] = 'B'
+        capture['relevant_facts'].append(other)
+        self.config['semantic_clarification'] = {
+            'capture': capture, 'field': chosen['field'], 'target': chosen['value']['value'],
+        }
+        profile = self.config['semantic_clarification']
+        for key, value, diagnostic in (
+            ('field', 'unmapped-field', 'CG_INVALID_INPUT'),
+            ('target', {**profile['target'], 'reference': {**profile['target']['reference'],
+                         'scope': 'foreign-project'}}, 'CG_SCOPE_DENIED'),
+        ):
+            with self.subTest(field=key):
+                self.config['semantic_clarification'] = {**profile, key: value}
+                self.save()
+                self.assertEqual(self.start_response('start-' + key)['diagnostics'],
+                                 [{'code': diagnostic}])
+        for pin in ('input', 'host_basis'):
+            with self.subTest(pin=pin):
+                drifted = copy.deepcopy(capture)
+                drifted['binding'][pin]['digest'] = '0' * 64
+                self.config['semantic_clarification'] = {**profile, 'capture': drifted}
+                self.save()
+                self.assertEqual(self.start_response('start-' + pin.replace('_', '-'))['diagnostics'],
+                                 [{'code': 'CG_STALE_REVISION'}])
+        stale = {**capture, 'captured_at': now - 60, 'expires_at': now - 1}
+        self.config['semantic_clarification'] = {**profile, 'capture': stale}
+        self.save()
+        self.assertEqual(self.start_response('start-expired-capture')['diagnostics'],
+                         [{'code': 'CG_STALE_REVISION'}])
+        certain = {**capture, 'relevant_facts': [chosen]}
+        self.config['semantic_clarification'] = {**profile, 'capture': certain}
+        self.save()
+        self.assertEqual(self.start_response('start-without-question')['diagnostics'],
+                         [{'code': 'CG_INVALID_INPUT'}])
+        self.config['semantic_clarification'] = profile
+        original_input = self.intent.pop('original_input')
+        self.save()
+        self.assertEqual(self.start_response('start-without-text')['diagnostics'],
+                         [{'code': 'CG_INVALID_INPUT'}])
+        self.intent['original_input'] = original_input
+        self.save()
+
+        client = self.client()
+        started = self.start(client=client)
+        self.assertEqual(started['result']['session']['state'], 'pending_clarification')
+        question = started['result']['interaction']['payload']['questions'][0]
+        self.assertEqual(question['diagnostic'], 'SEM_AMBIGUOUS_REFERENCE')
+        self.assertEqual(client.close(), 0)
+        client = self.client()
+        pending = started['result']['session']['pending']['id']
+        answer = {'contract': 'cg.clarification-answer', 'contract_version': '2.0',
+                  'question_id': question['id'], 'value': other['value']}
+        request = self.mutate('clarify', started, 'resolve-target', pending_id=pending, answer=answer)
+        self.assertEqual(self.call(client, request)['diagnostics'], [{'code': 'CG_INVALID_INPUT'}])
+        self.assertEqual(self.call(client, self.inspect(started))['result'], started['result'])
+        answer['value'] = chosen['value']
+        previous_revision = capture['revision']
+        capture['revision'] = 'updated-capture'
+        self.save()
+        self.assertEqual(self.call(client, request)['diagnostics'], [{'code': 'CG_STALE_REVISION'}])
+        capture['revision'] = previous_revision
+        self.save()
+        resolved = self.call(client, request)
+        self.assertEqual(resolved['result']['session']['state'], 'runnable')
+
+        profile = self.config.pop('semantic_clarification')
+        self.save()
+        advance = self.mutate('continue', resolved, 'seek-consent')
+        self.assertEqual(self.call(client, advance)['diagnostics'], [{'code': 'CG_UNSUPPORTED_CAPABILITY'}])
+        self.config['semantic_clarification'] = profile
+        self.save()
+        consent = self.call(client, advance)
+        self.assertEqual(consent['result']['session']['state'], 'pending_consent')
+        self.assertEqual(consent['result']['budget']['actions'], 0)
+        issued = self.operator(consent, 'approve')
+        approved = self.call(client, self.mutate(
+            'approve', consent, 'approve', pending_id=consent['result']['session']['pending']['id'],
+            consent={'contract': 'cg.consent-record', 'contract_version': '2.0',
+                     'reference': issued['result']['reference']},
+        ))
+        completed = self.call(client, self.mutate('continue', approved, 'compile'))
+        self.assertEqual(completed['result']['session']['state'], 'completed')
+        self.assertEqual(self.read_evidence(client, completed)['document']['goal_outcome'], 'SATISFIED')
+
     def test_persisted_consent_restart_exact_reference_and_single_use(self):
         self.configure(consent=True)
         started = self.start()

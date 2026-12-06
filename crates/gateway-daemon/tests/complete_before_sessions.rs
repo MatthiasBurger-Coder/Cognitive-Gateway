@@ -153,6 +153,12 @@ fn installed_effect_requires_a_separate_causal_complete_after_for_goal_verificat
 }
 
 #[test]
+fn installed_session_verifies_a_real_mutation_in_an_isolated_git_repository() {
+    run_model("authorized-effect-after-git");
+    run_model("authorized-effect-after-git-semantic-revocation");
+}
+
+#[test]
 fn installed_mutation_with_a_physically_lost_reply_remains_unknown() {
     run_model("authorized-effect-lost-response");
     run_model("authorized-effect-partial-batch");

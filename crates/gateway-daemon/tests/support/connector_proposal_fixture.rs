@@ -943,6 +943,9 @@ impl Fixture {
     ) -> Result<ProposalBatch, ProposalError> {
         self.dispatcher().dispatch(ir, verified)
     }
+    pub fn discover(&self, target: &ConnectorTarget) -> ConnectorInventory {
+        self.connection.discover(target).unwrap()
+    }
     pub fn dispatcher(
         &self,
     ) -> ConnectorProposalDispatcher<

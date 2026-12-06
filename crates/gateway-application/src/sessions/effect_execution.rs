@@ -135,6 +135,17 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             Err(_) => return self.settle_connector_claim(&claimed, None, None),
         };
         resources.restrict(effect.resources.checked_sub(&effect.readback_resources)?)?;
+        if let Err(error) = self.revalidate_semantic_replies(&claimed.checkpoint) {
+            let report = SessionEffectReport {
+                returned: Vec::new(),
+                failure: Some((
+                    0,
+                    crate::connector_proposals::ProposalError::StaleInvocation,
+                )),
+            };
+            self.settle_connector_claim(&claimed, Some(report), None)?;
+            return Err(error);
+        }
         let batch = match runtime.release_effect(&claimed, &before, &output, &mut resources) {
             Ok(batch) => batch,
             Err(_) => return self.settle_connector_claim(&claimed, None, None),

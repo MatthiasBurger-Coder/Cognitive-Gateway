@@ -441,6 +441,21 @@ impl ReadonlyRuntimeAdmission {
     ) -> Result<ContentDigest, SessionError> {
         Ok(self.load_metadata(host)?.fingerprint)
     }
+    pub fn semantic_target(
+        &self,
+        host: &LocalCodexHost,
+        goal: &SupportedConnectorGoal,
+        execution: RequestedExecution,
+    ) -> Result<SemanticTarget, SessionError> {
+        self.validate_registration(goal, execution)?;
+        if host.binding.canonical_scope != self.scope {
+            return Err(SessionError::ScopeDenied);
+        }
+        let metadata = self.load_metadata(host)?;
+        let task = self.pinned_task(&metadata.documents, goal)?;
+        self.validate_task_references(&task, &metadata.documents)?;
+        Ok(task.data().target.clone())
+    }
     pub fn capture(
         &self,
         host: &LocalCodexHost,
@@ -494,23 +509,13 @@ impl ReadonlyRuntimeAdmission {
                 .clone(),
         )
         .map_err(super::super::error)?;
-        let task =
-            SemanticTaskIR::from_json(&self.document(&metadata.documents, &self.task)?.to_string())
-                .map_err(|_| invalid())?;
-        if task.data().id.as_str() != self.task.id.as_str()
-            || task.data().target.reference.scope != self.scope
-            || task.data().desired_state.as_ref() != Some(goal.intent().desired_state())
-            || command.projection.task.id() != &task.data().id
+        let task = self.pinned_task(&metadata.documents, goal)?;
+        if command.projection.task.id() != &task.data().id
             || command.projection.mapping.step.as_str() != self.step
         {
             return Err(SessionError::StaleRevision);
         }
-        let references = References {
-            scope: &self.scope,
-            documents: &metadata.documents,
-        };
-        task.validate_references(&references)
-            .map_err(|_| SessionError::AuthorityDenied)?;
+        self.validate_task_references(&task, &metadata.documents)?;
         let native = PolicyApplication
             .step_input(
                 &command.resolved,
@@ -781,6 +786,33 @@ impl ReadonlyRuntimeAdmission {
         }
         Ok(value)
     }
+    fn pinned_task(
+        &self,
+        documents: &BTreeMap<ReferenceId, (Pin, Value)>,
+        goal: &SupportedConnectorGoal,
+    ) -> Result<SemanticTaskIR, SessionError> {
+        let task = SemanticTaskIR::from_json(&self.document(documents, &self.task)?.to_string())
+            .map_err(|_| invalid())?;
+        if task.data().id.as_str() != self.task.id.as_str()
+            || task.data().target.reference.scope != self.scope
+            || task.data().desired_state.as_ref() != Some(goal.intent().desired_state())
+        {
+            return Err(SessionError::StaleRevision);
+        }
+        Ok(task)
+    }
+    fn validate_task_references(
+        &self,
+        task: &SemanticTaskIR,
+        documents: &BTreeMap<ReferenceId, (Pin, Value)>,
+    ) -> Result<(), SessionError> {
+        let references = References {
+            scope: &self.scope,
+            documents,
+        };
+        task.validate_references(&references)
+            .map_err(|_| SessionError::AuthorityDenied)
+    }
     fn load_metadata(&self, host: &LocalCodexHost) -> Result<Metadata, SessionError> {
         let config = host
             .sessions
@@ -793,7 +825,10 @@ impl ReadonlyRuntimeAdmission {
             return Err(SessionError::StaleRevision);
         }
         let registered_goal = config.connector_goal.as_ref().map(|g| json!({"plan":g.plan,"steps":g.steps,"observations":g.observations.iter().map(|o|json!({"condition":o.condition,"source":o.source,"capability":o.capability,"operation_class":o.operation_class})).collect::<Vec<_>>()}));
-        let session_config = json!({"store_file":config.store_file,"intent":config.intent,"basis":config.basis,"connector_goal":registered_goal,"resource_limits":config.resource_limits,"execution":config.execution,"max_actions":config.max_actions,"max_retries":config.max_retries,"ttl_ms":config.ttl_ms,"consent_required":config.consent_required,"enabled":config.enabled,"issuers":config.issuers});
+        let mut session_config = json!({"store_file":config.store_file,"intent":config.intent,"basis":config.basis,"connector_goal":registered_goal,"resource_limits":config.resource_limits,"execution":config.execution,"max_actions":config.max_actions,"max_retries":config.max_retries,"ttl_ms":config.ttl_ms,"consent_required":config.consent_required,"enabled":config.enabled,"issuers":config.issuers});
+        if let Some(semantic) = &config.semantic_clarification {
+            session_config["semantic_clarification"] = json!(hash(semantic)?);
+        }
         let mut total = 0usize;
         let mut documents = BTreeMap::new();
         for declaration in &self.documents {
