@@ -6,7 +6,9 @@ mod before_inspection_tests;
 #[path = "local_sessions/boundary_tests.rs"]
 mod boundary_tests;
 mod definition_json;
+mod experience;
 mod observed_goal;
+mod semantics;
 mod trace;
 use crate::{
     codex_workspace::{LocalCodexHost, LocalWorkspaceResolver},
@@ -66,6 +68,10 @@ pub(crate) struct SessionAdmission {
     pub connector_goal: Option<ConnectorGoalAdmission>,
     #[serde(default)]
     pub resource_limits: Option<SessionResourceLimits>,
+    #[serde(default)]
+    semantic_clarification: Option<semantics::SemanticAdmission>,
+    #[serde(default)]
+    experience_retention_seconds: Option<u32>,
     #[serde(default)]
     observed_goal_runtime: Option<observed_goal::definitions::ReadonlyRuntimeAdmission>,
     #[serde(default)]
@@ -225,6 +231,7 @@ impl LocalApplication {
         LocalSessionHost {
             goal_runtime: observed_goal::ObservedGoalRuntime::new(Arc::clone(&access)),
             access,
+            semantic_enabled: false,
         }
     }
     fn execute_v2(&self, operation: &str, request: &Value) -> Result<Value, &'static str> {
@@ -235,8 +242,12 @@ impl LocalApplication {
         if !self.enabled {
             return Err("CG_UNSUPPORTED_CAPABILITY");
         }
-        let host = self.host();
+        let mut host = self.host();
         let admitted = host.current().map_err(SessionError::code)?;
+        host.semantic_enabled = admitted
+            .sessions
+            .as_ref()
+            .is_some_and(|session| session.semantic_clarification.is_some());
         let owner = host.owner().map_err(SessionError::code)?;
         let coordinator = SessionCoordinator::new(
             host.access
@@ -287,8 +298,12 @@ impl LocalApplication {
         decision: &str,
         expected: Option<&PendingRef>,
     ) -> Result<Value, SessionError> {
-        let host = self.host();
+        let mut host = self.host();
         let admitted = host.current()?;
+        host.semantic_enabled = admitted
+            .sessions
+            .as_ref()
+            .is_some_and(|session| session.semantic_clarification.is_some());
         let owner = host.owner()?;
         host.issuer(&owner, issuer)?;
         let repository = host.access.selected_repository(&admitted)?;
@@ -347,6 +362,19 @@ impl LocalApplication {
         if decision == "recover" {
             let c = SessionCoordinator::new(repository, host);
             return Ok(json!({"session":c.recover(&owner,session)?}));
+        }
+        if matches!(decision, "record-experience" | "curate-experience") {
+            if expected.is_some() {
+                return Err(SessionError::InvalidInteraction);
+            }
+            return experience::record(
+                &host,
+                &repository,
+                &owner,
+                session,
+                issuer,
+                decision == "curate-experience",
+            );
         }
         let reference =
             repository.issue(&owner, session, issuer, decision, host.now_ms()?, expected)?;
@@ -444,6 +472,7 @@ impl CodexApplicationPort for LocalApplication {
     }
 }
 struct LocalSessionHost {
+    semantic_enabled: bool,
     access: Arc<LocalSessionAccess>,
     goal_runtime: observed_goal::ObservedGoalRuntime,
 }
@@ -587,6 +616,9 @@ impl StructuredSessionHost for LocalSessionHost {
     }
     fn proposal_runtime(&self) -> Option<&dyn SessionProposalRuntimePort> {
         Some(&self.goal_runtime)
+    }
+    fn semantic_runtime(&self) -> Option<&dyn SemanticClarificationPort> {
+        self.semantic_enabled.then_some(self)
     }
     fn register_goal(
         &self,

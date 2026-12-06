@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn semantic_target_rejects_a_foreign_host_scope_before_loading_definitions() {
+    if std::env::var_os("CG_COGNITIVE_TEST_DATABASE").is_none() {
+        return;
+    }
+    let fixture = super::super::source::boundary_tests::Fixture::new();
+    let mut host = fixture.access().current().unwrap();
+    let config = host.sessions.as_ref().unwrap();
+    let runtime = config.observed_goal_runtime.as_ref().unwrap().clone();
+    let goal =
+        crate::local_sessions::registered_connector_goal(config, &host.binding.canonical_scope)
+            .unwrap();
+    host.binding.canonical_scope = ContextScopeId::new("foreign-project").unwrap();
+    assert_eq!(
+        runtime.semantic_target(&host, &goal, runtime.execution),
+        Err(SessionError::ScopeDenied)
+    );
+}
+
+#[test]
 fn local_definition_reader_rejects_non_regular_oversized_and_stale_content() {
     let root = std::env::temp_dir().join(format!(
         "cg403-definition-reader-{}-{}",
@@ -208,6 +227,8 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         .join("../../tests/fixtures/declarative-cli/intent.json");
     let intent = Intent::from_json(&std::fs::read_to_string(intent_path).unwrap()).unwrap();
     let config = crate::local_sessions::SessionAdmission {
+        semantic_clarification: None,
+        experience_retention_seconds: None,
         store_file: root.join("database-not-read"),
         intent,
         basis: None,

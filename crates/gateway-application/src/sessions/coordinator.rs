@@ -724,6 +724,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         if now >= current.checkpoint.budget.deadline_ms {
             return self.fail(&current, SessionState::Failed);
         }
+        if self
+            .revalidate_semantic_replies(&current.checkpoint)
+            .is_err()
+        {
+            return self.fail(&current, SessionState::Failed);
+        }
         let prepared = self.host.prepare(&current.checkpoint)?;
         let now = self.host.now_ms()?;
         if now >= current.checkpoint.budget.deadline_ms {

@@ -476,6 +476,97 @@ def register(root, launch, endpoint, case):
     return scope
 
 
+def registered_target_capture(entry, intent):
+    session = entry['sessions']
+    runtime = session['observed_goal_runtime']
+    document = next(item for item in runtime['documents'] if item['pin'] == runtime['task'])
+    target = json.loads(Path(document['path']).read_bytes())['target']
+    fixture = before.legacy.ROOT / 'tests/fixtures/interpretation-v1/pronoun.json'
+    capture = json.loads(fixture.read_text().replace('project-p', entry['canonical_scope']))
+    now = int(time.time())
+    capture.update(captured_at=now - 1, expires_at=now + 600)
+    binding = capture['binding']
+    binding['input']['digest'] = hashlib.sha256(intent['original_input']['value'].encode()).hexdigest()
+    binding['host_basis']['digest'] = runtime['plan']['digest'].removeprefix('sha256:')
+    binding['task']['id'] = intent['id']
+    for pin in capture['basis_refs']:
+        if pin['id'] in ('input', 'host'):
+            pin.update(binding['input' if pin['id'] == 'input' else 'host_basis'])
+        elif pin['id'] == 'task':
+            pin.update(binding['task'])
+    chosen = capture['relevant_facts'][0]
+    chosen.update(value={'kind': 'TARGET', 'value': target}, valid_until=now + 600)
+    alternative = deepcopy(chosen)
+    alternative['id'] = alternative['provenance']['id'] = 'another-target'
+    alternative['value']['value']['reference']['id'] = 'different-project'
+    capture['relevant_facts'].append(alternative)
+    return {'capture': capture, 'field': chosen['field'], 'target': target}
+
+
+def revoke_semantics_during_claim(scope, admission_file, client, release, root):
+    assert scope.replace('-', '').isalnum()
+    trigger = 'semantic_revoke_' + scope.replace('-', '_')
+    before.legacy.sql(f"""
+        CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.scope='{scope}' AND NEW.kind='task-sessions-v2'
+            AND OLD.payload::jsonb #>> '{{sessions,0,checkpoint,effect_claim,claim_revision}}' IS NULL
+            AND NEW.payload::jsonb #>> '{{sessions,0,checkpoint,effect_claim,claim_revision}}' IS NOT NULL THEN
+            PERFORM pg_sleep(2);
+          END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER {trigger} BEFORE UPDATE ON cg_cognitive_journals
+          FOR EACH ROW EXECUTE FUNCTION {trigger}();
+    """)
+    original = admission_file.read_bytes()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(before.legacy.call, client, release, 'error')
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                waiting = before.legacy.sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'")
+                if int(waiting.strip()):
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError('dispatch claim did not reach the commit barrier')
+            config = json.loads(original)
+            profile = config['mappings'][0]['sessions']['semantic_clarification']
+            profile['target'] = profile['capture']['relevant_facts'][1]['value']['value']
+            temporary = admission_file.with_suffix('.next')
+            temporary.write_bytes(before.encoded(config))
+            temporary.replace(admission_file)
+            rejected = pending.result(timeout=30)
+            assert rejected['diagnostics'] == [{'code': 'CG_STALE_REVISION'}], rejected
+    finally:
+        admission_file.write_bytes(original)
+        before.legacy.sql(f'DROP TRIGGER {trigger} ON cg_cognitive_journals; DROP FUNCTION {trigger}();')
+    checkpoint = before.journal(scope)['sessions'][0]['checkpoint']
+    assert checkpoint['snapshot']['state'] == 'failed', checkpoint
+    assert checkpoint['effect_claim']['report']['failure'] == [0, 'stale_invocation'], checkpoint
+    assert native_effect.git_world(root,'rev-parse','--verify',native_effect.GIT_REF) == (
+        root / 'provider-initial-revision').read_bytes()
+
+
+def fail_experience_write(scope, table, write):
+    assert scope.replace('-', '').isalnum() and table in ('cg_memory_entries', 'cg_verified_executions')
+    trigger = 'failed_experience_' + scope.replace('-', '_')
+    before.legacy.sql(f"""
+        CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.scope='{scope}' THEN RAISE EXCEPTION 'qualification interrupted this write'; END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER {trigger} BEFORE INSERT ON {table}
+          FOR EACH ROW EXECUTE FUNCTION {trigger}();
+    """)
+    try:
+        write()
+    finally:
+        before.legacy.sql(f'DROP TRIGGER {trigger} ON {table}; DROP FUNCTION {trigger}();')
+
+
 def run(case):
     observed_requests = []
     claim_observed = []
@@ -542,7 +633,9 @@ def run(case):
 
     with tempfile.TemporaryDirectory(prefix='cg274-model-') as temp:
         root = Path(temp)
-        launch, base, intent, _ = before.configure(root)
+        git_effect = case in native_effect.GIT_CASES
+        original_input = 'Apply the registered change to that test project' if git_effect else None
+        launch, base, intent, _ = before.configure(root, original_input=original_input)
         if case == 'authorized-effect-wrong-arguments':
             world_path = root / 'atomic-world.json'
             world = json.loads(world_path.read_bytes())
@@ -551,6 +644,16 @@ def run(case):
             world_path.write_bytes(before.encoded(world))
         with ThreadingHTTPServer(('127.0.0.1', 0), Peer) as server:
             scope = register(root, launch, f'http://127.0.0.1:{server.server_port}', case)
+            verified_after = case in ('authorized-effect-after', native_effect.GIT_EFFECT)
+            if verified_after or git_effect:
+                path = Path(launch[13])
+                admission = json.loads(path.read_bytes())
+                entry = admission['mappings'][0]
+                entry['sessions']['experience_retention_seconds'] = 3600
+                if git_effect:
+                    profile = registered_target_capture(entry, intent)
+                    entry['sessions']['semantic_clarification'] = profile
+                path.write_bytes(before.encoded(admission))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             environment = dict(before.legacy.canonical.CHILD_ENV)
@@ -562,13 +665,17 @@ def run(case):
                         'correlation':{'request_id':'installed-model-proposal'},
                         'execution':{'operating_mode':'DEVELOPMENT','execution_profile':'FULL_PATH'}, 'input': inputs}
 
-            def operator(session, decision):
+            def operator(session, decision, error=None):
                 path = root / 'operator.json'
                 issuer = json.loads(Path(launch[13]).read_bytes())['mappings'][0]['principal']
                 path.write_bytes(before.encoded({'session_id':session, 'issuer':issuer, 'decision':decision}))
                 result = subprocess.run([str(before.BIN / 'cg-local'), '--operation', 'session.authority',
                                          '--request', str(path), *launch], capture_output=True,
                                         env=environment, text=True, timeout=45)
+                if error is not None:
+                    assert result.returncode == 1, (result.stdout, result.stderr)
+                    assert json.loads(result.stdout)['diagnostics'] == [{'code': error}], result.stdout
+                    return
                 assert result.returncode == 0, (result.stdout, result.stderr)
                 return json.loads(result.stdout)['result']
 
@@ -585,7 +692,37 @@ def run(case):
                     return
                 if case in ('authorized-effect-after-two', 'authorized-effect-after-two-budget'):
                     assert_invalid_step_registrations(Path(launch[13]), client, start)
-                initial = before.legacy.call(client, start)['result']['session']
+                if case == native_effect.GIT_SEMANTIC_REVOCATION:
+                    config_path = Path(launch[13])
+                    original = config_path.read_bytes()
+                    config = json.loads(original)
+                    registration = config['mappings'][0]['sessions']
+                    registration['connector_goal']['steps'][0] = 'foreign-step'
+                    registration['observed_goal_runtime']['step'] = 'foreign-step'
+                    try:
+                        config_path.write_bytes(before.encoded(config))
+                        rejected = before.legacy.call(client, start, 'error')
+                        assert rejected['diagnostics'] == [{'code': 'CG_STALE_REVISION'}], rejected
+                    finally:
+                        config_path.write_bytes(original)
+                started = before.legacy.call(client, start)['result']
+                initial = started['session']
+                if verified_after:
+                    operator(initial['session'], 'record-experience', 'CG_INVALID_SESSION_STATE')
+                if git_effect:
+                    assert initial['state'] == 'pending_clarification', initial
+                    question = started['interaction']['payload']['questions'][0]
+                    assert question['diagnostic'] == 'SEM_AMBIGUOUS_REFERENCE', question
+                    assert not observed_requests and not (root / 'wire.jsonl').exists()
+                    clarification = request('clarify', {
+                        'session_id': initial['session'], 'expected_revision': initial['revision'],
+                        'command_id': 'resolve-target', 'pending_id': initial['pending']['id'],
+                        'answer': {'contract': 'cg.clarification-answer', 'contract_version': '2.0',
+                                   'question_id': question['id'],
+                                   'value': {'kind': 'TARGET', 'value': profile['target']}},
+                    })
+                    initial = before.legacy.call(client, clarification)['result']['session']
+                    assert initial['state'] == 'runnable', initial
                 prepared = before.legacy.call(client, request('continue', {'session_id':initial['session'],
                                 'expected_revision':initial['revision'], 'command_id':'capture'}))['result']['session']
                 assert prepared['state'] == 'runnable' and not observed_requests
@@ -774,6 +911,10 @@ def run(case):
                         'session_id': approved['session'], 'expected_revision': approved['revision'],
                         'command_id': 'release-connector-effect',
                     })
+                    if case == native_effect.GIT_SEMANTIC_REVOCATION:
+                        revoke_semantics_during_claim(scope, Path(launch[13]), client, release, root)
+                        print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
+                        return
                     if case in (
                         'authorized-effect-crash-before-send', 'authorized-effect-crash-after-send',
                         'authorized-effect-after-recover-ack', 'authorized-effect-after-recover-drift',
@@ -906,10 +1047,42 @@ def run(case):
                         assert len(observed_requests) == 2
                         print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                         return
-                    verified_after = case == 'authorized-effect-after'
                     unmet_goal = case == 'authorized-effect-after-goal-unmet'
                     if verified_after:
                         assert finished['state'] == 'completed' and finished.get('final_evidence'), finished
+                        operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
+                        if git_effect:
+                            fail_experience_write(scope, 'cg_memory_entries', lambda: operator(
+                                finished['session'], 'record-experience', 'CG_STORAGE_UNAVAILABLE'))
+                        handoff = operator(finished['session'], 'record-experience')
+                        assert handoff['evidence'] == finished['final_evidence'] and handoff['inserted'], handoff
+                        assert handoff['pending_curation'], handoff
+                        replay = operator(finished['session'], 'record-experience')
+                        assert replay == {**handoff, 'inserted': False}, replay
+                        if git_effect:
+                            migration = before.legacy.ROOT / 'crates/gateway-daemon/migrations/001_verified_executions.sql'
+                            before.legacy.sql(migration.read_text())
+                            fail_experience_write(scope, 'cg_verified_executions', lambda: operator(
+                                finished['session'], 'curate-experience', 'CG_STORAGE_UNAVAILABLE'))
+                        curated = operator(finished['session'], 'curate-experience')
+                        assert curated == {**replay, 'revision': replay['revision'] + 1,
+                                           'pending_curation': False}, curated
+                        assert operator(finished['session'], 'curate-experience') == curated
+                        if git_effect:
+                            config_path = Path(launch[13])
+                            original = config_path.read_bytes()
+                            registration = json.loads(original)
+                            config = registration['mappings'][0]['sessions']
+                            try:
+                                config['experience_retention_seconds'] -= 1
+                                config_path.write_bytes(before.encoded(registration))
+                                operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
+                                config['experience_retention_seconds'] = 1
+                                config_path.write_bytes(before.encoded(registration))
+                                time.sleep(2)
+                                operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
+                            finally:
+                                config_path.write_bytes(original)
                     elif unmet_goal:
                         assert finished['state'] == 'failed' and finished.get('final_evidence') is None, observed_effect()
                     elif deny_audit:
@@ -953,8 +1126,17 @@ def run(case):
                     assert len(updates) == 1, (retained, lines, ''.join(client.errors))
                     assert updates[0]['params']['arguments'] == {'query': 'project'}
                     calls = retained['report']['returned']
-                    assert len(calls) == 1 and calls[0]['effect'] == 'acknowledged' and calls[0]['source_revision'] == 'fixture-change-43'
-                    assert json.loads((root/'atomic-world.json').read_text())['fields']['second'] is (not unmet_goal)
+                    if case == native_effect.GIT_EFFECT:
+                        revision = native_effect.git_world(root, 'rev-parse', '--verify', native_effect.GIT_REF)
+                        initial_revision = (root / 'provider-initial-revision').read_bytes()
+                        assert revision != initial_revision
+                        world = json.loads(native_effect.git_world(root, 'cat-file', 'blob', revision.decode()))
+                        change = revision.decode()
+                    else:
+                        world = json.loads((root/'atomic-world.json').read_text())
+                        change = 'fixture-change-43'
+                    assert len(calls) == 1 and calls[0]['effect'] == 'acknowledged' and calls[0]['source_revision'] == change
+                    assert world['fields']['second'] is (not unmet_goal)
                     if verified_after or unmet_goal:
                         assert retained['after']['binding']['phase'].lower() == 'after', retained
                         journal = before.journal(scope)
@@ -973,6 +1155,20 @@ def run(case):
                     assert before.journal(scope) == replay_journal
                     assert (root/'wire.jsonl').read_bytes() == replay_wire
                     assert len(observed_requests) == 1
+                    if case == native_effect.GIT_EFFECT and (destination := os.environ.get('CG_SESSION_EVIDENCE_DIR')):
+                        ref = finished['final_evidence']
+                        ids = base['scope']
+                        uri = (f"cg://workspaces/{ids['workspace_id']}/projects/{ids['project_id']}/"
+                               f"bindings/{ids['binding_id']}/references/{ref['id']}/{ref['revision']}/{ref['digest']}")
+                        resource = client.exchange('resources/read', {'uri': uri})
+                        evidence = json.loads(resource['result']['contents'][0]['text'])
+                        assert evidence['reference'] == ref
+                        (Path(destination) / 'git-effect.json').write_bytes(before.encoded({
+                            'provider': 'isolated-bare-git', 'model': 'controlled-fixture',
+                            'provider_before': initial_revision.decode(), 'provider_after': change,
+                            'writes': len(updates), 'receipt': evidence, 'experience': curated,
+                            'clarification': question, 'consent': receipt,
+                        }))
                     print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                     return
                 assert operator(result['session'], 'recover')['session'] == result

@@ -54,7 +54,7 @@ class Client(existing.Client):
         assert reply.get('id')==frame['id'],reply
         return reply
 
-def configure(root, multiple, policy_case=None):
+def configure(root, multiple, policy_case=None, original_input=None):
     repository=root/'project';repository.mkdir()
     setup=root/'setup'
     subprocess.run([str(BIN/'cg-local'),'--setup','--repository',str(repository),'--output',str(setup),'--bin-dir',str(BIN),'--client-name','codex','--client-version','1.0'],check=True,capture_output=True,timeout=20)
@@ -72,6 +72,8 @@ def configure(root, multiple, policy_case=None):
         assert result.returncode==0,(command,result.stdout,result.stderr)
         return json.loads(result.stdout)
     intent=json.loads((FIXTURE/'intent.json').read_text())
+    if original_input is not None:
+        intent['original_input'] = {'kind': 'INLINE', 'value': original_input}
     conditions=[{'id':'first','subject':'state.first','operator':'EQUALS','expected':{'kind':'BOOLEAN','value':True}},{'id':'second','subject':'state.second','operator':'EQUALS','expected':{'kind':'BOOLEAN','value':True}}]
     intent['id']='observed-intent';intent['desired_state'].update(id='observed-full-goal',conditions=conditions,expression={'kind':'ALL','value':[{'kind':'CONDITION','value':c['id']} for c in conditions]})
     context=json.loads((FIXTURE/'context.json').read_text());context['scope']=scope;context['unknown_subjects']=[c['subject'] for c in conditions]

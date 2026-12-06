@@ -107,6 +107,7 @@ impl Fixture {
     }
     pub(in crate::local_sessions) fn host(&self) -> LocalSessionHost {
         LocalSessionHost {
+            semantic_enabled: false,
             access: self.access.clone(),
             goal_runtime: super::super::ObservedGoalRuntime::new(self.access.clone()),
         }

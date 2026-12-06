@@ -171,9 +171,35 @@ typed `InterpretationValue` in the v2 `session.clarify` answer, with
 current session revision and pending ID. Inspect again after each reply to see
 the next pending question or runnable state. The host revalidates the reply
 through EPIC-05, and the next action still checks current Process/Policy and
-any required consent. The stock local host supports source selection for its
-registered structured tasks. Semantic admission requires a host configured
-with a scoped EPIC-05 capture and compiler.
+any required consent. The local host also supports semantic target clarification
+for a registered task. An operator can add a `sessions.semantic_clarification`
+object with `capture` (a versioned EPIC-05 `InterpretationContextData`), `field`
+(the mandatory target field), and `target` (the registered `SemanticTarget`).
+The host requires an exact registered `Intent` with `original_input.kind` set
+to `INLINE`. The capture binds the SHA-256 of that UTF-8 input to
+`binding.input.digest` and the registered plan digest to
+`binding.host_basis.digest`. Both pins use lowercase hex without a prefix.
+Use the registered scope and Intent ID for the task pin. Supply a current
+capture with relevant facts for the field, including the registered target.
+The supported profile requires a question before dispatch. The caller supplies
+the exact registered target to resolve it. Connector sessions additionally bind
+that target to the step's pinned semantic task IR.
+
+The operator supplies the capture through trusted admission. Session commands
+supply replies through the existing question contract. The coordinator repeats
+validation on Continue and before releasing a reserved action. Separate
+Process/Policy checks and consent still govern that action.
+
+For a verified connector effect, the operator can record its evidence reference
+in governed memory with `session.authority` and `decision` set to
+`record-experience`. Enable the handoff with a positive
+`sessions.experience_retention_seconds` in the same admission. The operator
+must be an admitted issuer. The handoff reads the retained conclusion and the
+exact verified After reference from that session. It records a pending memory
+entry in the same PostgreSQL database and returns the same reference on retry.
+The operator can then submit `curate-experience` for the same session. This
+validates and indexes the matching record through the EPIC-03 memory and
+experience services. Procedure approval remains a separate CG-24 decision.
 Existing structured checkpoints load without a schema migration. Upgrade the
 processes sharing a journal before enabling a host that writes semantic
 checkpoints.
