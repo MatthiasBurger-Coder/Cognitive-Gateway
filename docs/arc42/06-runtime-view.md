@@ -73,6 +73,8 @@ The semantic planning envelope delegates
 to CG-07/08 and retains output/verification/evidence alongside Plan. See the
 [executable reference walkthroughs](../cgsl-reference-examples.md). These component
 proofs do not establish the full #279 hosted runtime or #263 invocation path.
+The [EPIC-08.08 qualification matrix](../issue-279-acceptance.md) traces the
+installed session path, effect verification, recovery and release prerequisites.
 
 ## 6.4 Retrieval flow
 

@@ -246,6 +246,9 @@ changed executable production file. The same gate is registered in
 `tests/scripts/quality-gates.json`. Architecture, frozen contracts, format, Clippy and
 workspace tests remain separate checks.
 
+The [EPIC-08.08 qualification matrix](issue-279-acceptance.md) tracks the
+controlled live session, installed operational profile and release evidence.
+
 Storage uses journal kind `task-sessions-v2`, schema version 2, alongside existing
 cognitive journal kinds. Rollback disables the mapping's session capability and
 restores unsupported discovery; it does not delete PostgreSQL data. Terminal
