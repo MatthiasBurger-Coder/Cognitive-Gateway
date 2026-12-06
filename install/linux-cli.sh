@@ -4,19 +4,25 @@ set -euo pipefail
 
 usage() {
   cat <<'HELP'
-Usage: install/linux-cli.sh [--root ABSOLUTE_DIR]
+Usage: install/linux-cli.sh [--root ABSOLUTE_DIR] [--with-sessions]
 
 Build and install cg and cg-registry from this checkout on Linux.
+Use --with-sessions to also install cg-local and cg-mcp.
 Requires: Rust/Cargo. Default root: CARGO_INSTALL_ROOT, CARGO_HOME, or $HOME/.cargo.
-Effects: replaces these two executables in ROOT/bin; Cargo may download dependencies.
+Effects: replaces selected executables in ROOT/bin; Cargo may download dependencies.
 Does not start services or change PATH. Exit 0: installed/help; 1: failed; 2: usage error.
 HELP
 }
 
 install_root="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-}}"
+with_sessions=false
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
+    --with-sessions)
+      with_sessions=true
+      shift
+      ;;
     --root)
       if (($# < 2)) || [[ -z "$2" || "$2" == --* ]]; then
         echo '--root requires an absolute directory; see --help.' >&2
@@ -45,15 +51,23 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+binaries=(cg cg-registry)
+if "$with_sessions"; then
+  binaries+=(cg-local cg-mcp)
+fi
+install_args=()
+for binary in "${binaries[@]}"; do
+  install_args+=(--bin "$binary")
+done
 cargo install --path "$repo_root/crates/gateway-daemon" \
-  --bin cg --bin cg-registry --locked --force --root "$install_root"
-for binary in cg cg-registry; do
+  "${install_args[@]}" --locked --force --root "$install_root"
+for binary in "${binaries[@]}"; do
   if [[ ! -x "$install_root/bin/$binary" ]]; then
     echo "Installation did not create $install_root/bin/$binary" >&2
     exit 1
   fi
 done
-echo "Installed cg and cg-registry in $install_root/bin"
+echo "Installed ${binaries[*]} in $install_root/bin"
 if [[ ":${PATH:-}:" != *":$install_root/bin:"* ]]; then
   echo "Add $install_root/bin to PATH to run them by name."
 fi

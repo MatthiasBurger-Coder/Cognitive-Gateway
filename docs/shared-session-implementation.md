@@ -248,6 +248,8 @@ workspace tests remain separate checks.
 
 The [EPIC-08.08 qualification matrix](issue-279-acceptance.md) tracks the
 controlled live session, installed operational profile and release evidence.
+See the [session operator guide](session-operations.md) for installing,
+monitoring and restoring the local host.
 
 Storage uses journal kind `task-sessions-v2`, schema version 2, alongside existing
 cognitive journal kinds. Rollback disables the mapping's session capability and

@@ -1,0 +1,139 @@
+# Session operations on Linux and WSL 2 (#278)
+
+The local CLI and private stdio MCP server use the shared Rust session coordinator
+and the PostgreSQL journal. A trusted admission binds the repository, workspace,
+project, client owner and principal. Process, Policy and the current consent
+record govern each operation. See the [v2 session contract](shared-session-contract.md)
+and [operator authority and recovery](shared-session-implementation.md#operator-authority-and-recovery).
+
+## Install and configure
+
+On native Linux or in a WSL 2 Linux distribution, use the existing installer.
+Choose an absolute prefix. Use the same build for both session entrypoints.
+
+```bash
+./install/linux-cli.sh --with-sessions --root /absolute/install-prefix
+/absolute/install-prefix/bin/cg-local --help
+./operations/postgres/start.sh
+./operations/postgres/compose.sh exec postgres pg_isready -U cognitive_gateway -d cognitive_gateway
+```
+
+The installer requires Linux and Cargo. Starting the database requires Docker
+with Compose. The qualification commands also require Python 3 and
+`jsonschema`. Keep the admission and database connection file on a Linux
+filesystem under a directory writable only by the operator. Supply the connection
+file via the admission's absolute `store_file` path. Keep Git definitions and
+the database credential separate. Keep the admitted owner and scope stable
+across process restarts. Configure only registered capabilities and pin the
+current plan, policy, projection and task as described in
+[Enable a registered task](shared-session-implementation.md#enable-a-registered-task).
+
+The repository container carries the same `cg-local` and `cg-mcp` executables.
+Use a Linux Docker Engine from WSL 2 for the documented host-network path.
+Bind the repository and admission files at the same absolute paths used by
+the launcher. Bind the credential file read-only and use the operator UID/GID.
+The database stays on its loopback port. In a separate Linux container network
+use its PostgreSQL service address in the private connection file.
+
+```bash
+docker build -t cg-session:local .
+docker run --rm --entrypoint /usr/local/bin/cg-local cg-session:local --help
+```
+
+Use `docker run --rm -i` and `--entrypoint /usr/local/bin/cg-mcp` for MCP
+so stdin and stdout remain the private protocol transport. Forward the same
+admission arguments, path mounts and database network. The Docker default
+entrypoint continues to run `cg`.
+
+## Operate a session
+
+Supply the v2 request file and exact launch binding to
+`cg-local --operation OP --request FILE`. Launch with an empty environment
+using `env -i` and an absolute binary path. The MCP client submits the same
+request to the corresponding v2 tool. Keep the returned task ID and latest
+revision with each command. A new task has its own `start` command ID. A
+retry after an ambiguous response first inspects the original command ID.
+
+| Operator action | Shared operation |
+| --- | --- |
+| Start | `session.start` takes the admitted structured Intent. |
+| Status | `session.inspect` accepts a session ID or committed command ID and reports state, revision, pending interaction and budget. |
+| Explain | Inspect the state and pending interaction through `session.inspect`. An authorized operator can inspect the metadata trace described below. |
+| Continue | `session.continue` takes the exact current revision. Answer registered questions with `session.clarify` and apply an issued grant with `session.approve` when required. |
+| Cancel | `session.cancel` is an explicit revision-bound operation. An uncertain external effect remains visible in the outcome. |
+| Result | `session.inspect` returns the terminal state and verified `final_evidence` reference when available. Resolve the reference through the owner-scoped MCP evidence resource. |
+
+The supported structured walkthrough starts a context-artifact task, continues
+it through the CLI, reconnects MCP, checks CLI and MCP status parity, and
+loads verified evidence with the exact revision and digest. Run it against
+a fresh scope and disposable database using the qualified binaries.
+
+```bash
+CG_QUALIFICATION_BIN_DIR=/absolute/install-prefix/bin \
+  python3 tests/scripts/cognitive-test-host.py python3 -m unittest discover \
+  -s tests/codex-local -p test_sessions.py -v
+
+CG_COGNITIVE_TEST_POSTGRES_IMAGE=postgres:18 python3 tests/scripts/cognitive-test-host.py \
+  python3 tests/scripts/qualify-session-container.py --image cg-session:local \
+  --output target/session-container-evidence
+```
+
+## Health, readiness and trace
+
+`cg-local --check` validates the launcher binding and reports whether the
+session boundary is advertised. The MCP resource `cg://runtime/health`
+reports transport state, limits and request counters. A missing database
+can coexist with a healthy transport. For qualified readiness of the
+registered structured task, require the scoped walkthrough and its
+`SATISFIED` evidence receipt. Requalify after changing the installation,
+admission, definitions or PostgreSQL profile.
+
+MCP transport logs contain the same generated correlation ID as the reply
+metadata. For task-level investigation, use
+`cg-local --operation session.authority --request FILE` with the admitted
+operator binding and this request.
+
+```json
+{"session_id":"<task-session-id>","issuer":"<admitted-operator>","decision":"inspect-trace"}
+```
+
+`cg.session-trace` version `1.0` is a read-only checkpoint projection. It
+joins the registered Intent ID (`task`), task session, run, revision, state,
+dispatch and final evidence to the ordered step IDs. The model entry records
+invocation, revision and proposal digest. The tool entry records dispatch,
+claim revision, request digests and the independent readback digest. A missing
+entry is null. The projection
+uses an allowlist of identifiers and digests. Raw prompts, model output,
+connector arguments, credentials and evidence bodies stay outside the trace.
+The current issuer and storage selection are checked again before returning
+it. A revoked issuer receives `CG_POLICY_DENIED`; an unavailable store
+connection returns `CG_STORAGE_UNAVAILABLE`.
+
+## Shutdown, recovery and upgrades
+
+Close the client input and wait for the stdio process to exit before stopping
+PostgreSQL. EOF detaches observation. Use explicit Cancel when the session
+itself must stop. On restart reconnect with the same admitted owner.
+Inspect the original command and dispatch before making a new attempt.
+For expired dispatch leases follow the [recovery runbook](issue-276-acceptance.md).
+
+Follow the [PostgreSQL backup instructions](postgres-compose.md#backup) using a
+protected directory and owner-only dump permissions. Restore into an empty
+database, with a separate copy of the admitted connection file.
+
+```bash
+./operations/postgres/compose.sh exec -T postgres createdb -U cognitive_gateway cognitive_gateway_restore
+./operations/postgres/compose.sh exec -T postgres pg_restore -U cognitive_gateway \
+  --exit-on-error -d cognitive_gateway_restore < /protected/cognitive-gateway.dump
+```
+
+Verify the restored session's state, revision, consumed budget and evidence
+digest before cutover. Check that a stale revision, a foreign scope, an
+unsupported wire version and revoked operator authority are still denied.
+For a version-to-version rehearsal, set `CG_SESSION_PREVIOUS_BIN_DIR` when
+running the native qualification. It writes the checkpoint with the previous
+`cg-local` before verifying it with the replacement binaries.
+Preserve the previous binaries, admission and backup for rollback. Switch
+the binary pair together and use the previous admission and database only
+after stopping the replacement processes. PostgreSQL major upgrades follow
+the database upgrade procedure in [PostgreSQL with Docker Compose](postgres-compose.md).

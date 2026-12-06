@@ -18,13 +18,14 @@ class CognitiveTestHost:
         self.password = secrets.token_hex(24)
         self.config_directory = tempfile.TemporaryDirectory(prefix='cg-epic03-postgres-')
         env = {**os.environ, 'POSTGRES_PASSWORD': self.password}
+        image = os.environ.get('CG_COGNITIVE_TEST_POSTGRES_IMAGE', 'postgres:16')
         with socket.socket() as port_socket:
             port_socket.bind(('127.0.0.1', 0))
             host_port = port_socket.getsockname()[1]
         try:
             subprocess.run(['docker', 'run', '--detach', '--name', self.name,
                             '-e', 'POSTGRES_USER=cognitive_gateway', '-e', 'POSTGRES_DB=cognitive_gateway', '-e', 'POSTGRES_PASSWORD',
-                            '-p', f'127.0.0.1:{host_port}:5432', 'postgres:16'], env=env, check=True, capture_output=True)
+                            '-p', f'127.0.0.1:{host_port}:5432', '--', image], env=env, check=True, capture_output=True)
             port = subprocess.check_output(['docker', 'port', self.name, '5432/tcp'], text=True).strip().rsplit(':', 1)[1]
             for _ in range(60):
                 ready = subprocess.run(['docker', 'exec', self.name, 'pg_isready', '-U', 'cognitive_gateway', '-d', 'cognitive_gateway'], capture_output=True)

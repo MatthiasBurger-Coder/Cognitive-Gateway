@@ -22,6 +22,7 @@ GATE.EXPECTED += (
     "crates/gateway-application/src/connector_resilience.rs",
     "crates/gateway-daemon/src/session_store.rs",
     "crates/gateway-daemon/src/local_sessions.rs",
+    "crates/gateway-daemon/src/local_sessions/trace.rs",
     "crates/gateway-daemon/src/cognitive_store.rs",
     "crates/gateway-daemon/src/local_sessions/observed_goal/claim.rs",
     "crates/gateway-daemon/src/local_sessions/observed_goal/target.rs",

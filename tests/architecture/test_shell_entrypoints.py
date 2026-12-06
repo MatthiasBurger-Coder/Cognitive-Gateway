@@ -38,7 +38,7 @@ if name == 'openssl':
 if name == 'cargo' and sys.argv[1] == 'install':
     root = pathlib.Path(sys.argv[sys.argv.index('--root') + 1]) / 'bin'
     root.mkdir(parents=True)
-    for binary in ('cg', 'cg-registry'):
+    for binary in (sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == '--bin'):
         path = root / binary
         path.write_text('#!/bin/sh\\nexit 0\\n')
         path.chmod(0o755)
@@ -164,7 +164,16 @@ sys.exit(int(os.environ.get('CG_SHELL_TEST_EXIT', '0')))
             str(ROOT / 'crates/gateway-daemon'), '--bin', 'cg', '--bin', 'cg-registry',
             '--locked', '--force', '--root', str(destination)], 'cwd':str(self.root)}])
         self.assertTrue((destination / 'bin/cg').is_file())
+        self.assertFalse((destination / 'bin/cg-local').exists())
         self.assertEqual(self.run_script(INSTALL, '--with-postgres').returncode, 2)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux-only installer')
+    def test_installer_can_include_both_session_entrypoints(self):
+        destination = self.root / 'session tools'
+        result = self.run_script(INSTALL, '--with-sessions', '--root', str(destination))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({path.name for path in (destination / 'bin').iterdir()},
+                         {'cg', 'cg-registry', 'cg-local', 'cg-mcp'})
 
     def test_invalid_arguments_never_invoke_external_tools(self):
         for script, args in [(INSTALL, ['--root']), (INSTALL, ['--root', 'relative']),
