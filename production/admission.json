@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "mappings": [
+    {
+      "repository": "/mnt/d/Projects/Cognitive-Gateway",
+      "scope": {
+        "workspace_id": "cognitive-gateway-prod",
+        "project_id": "main",
+        "binding_id": "pi-session"
+      },
+      "canonical_scope": "cognitive-gateway-prod.main",
+      "principal": "operator",
+      "session_id": "pi-session-prod",
+      "revision": "pi-437-b4bad6f7a9607740fd7fec67bf6b1f95d9928993",
+      "resources": [
+        {
+          "schema_version": "1.0",
+          "scope": {
+            "workspace_id": "cognitive-gateway-prod",
+            "project_id": "main",
+            "binding_id": "pi-session"
+          },
+          "reference": {
+            "id": "cargo-workspace",
+            "contract": "cg.situation",
+            "contract_version": "1.0",
+            "revision": "b4bad6f7a9607740fd7fec67bf6b1f95d9928993",
+            "digest": "sha256:48d382fae10a736abfea6549bcf6703f23a4031626fc337adc336d6c8e679df9"
+          },
+          "document": {
+            "context": {
+              "id": "cargo-workspace-context",
+              "schema_version": "1.0"
+            },
+            "intent": null,
+            "observed_state": {
+              "diagnostics": [],
+              "entries": [
+                {
+                  "claims": [
+                    {
+                      "challenging_evidence": [],
+                      "fact": "fact-cargo-workspace",
+                      "observations": [
+                        "observation-cargo-workspace"
+                      ],
+                      "polarity": "AFFIRMED",
+                      "provenances": [
+                        "source-cargo-workspace"
+                      ],
+                      "supporting_evidence": [
+                        "evidence-cargo-workspace"
+                      ],
+                      "value": {
+                        "kind": "INTEGER",
+                        "value": 9
+                      }
+                    }
+                  ],
+                  "diagnostics": [],
+                  "lineage": {
+                    "evidence": [
+                      "evidence-cargo-workspace"
+                    ],
+                    "facts": [
+                      "fact-cargo-workspace"
+                    ],
+                    "observations": [
+                      "observation-cargo-workspace"
+                    ],
+                    "provenances": [
+                      "source-cargo-workspace"
+                    ]
+                  },
+                  "metadata": null,
+                  "polarity": "AFFIRMED",
+                  "status": "KNOWN",
+                  "subject": "workspace.cargo_member_count",
+                  "value": {
+                    "kind": "INTEGER",
+                    "value": 9
+                  }
+                }
+              ],
+              "id": "cargo-workspace-state",
+              "schema_version": "1.0"
+            },
+            "records": {
+              "evidence": [
+                {
+                  "content": {
+                    "kind": "INLINE",
+                    "value": "crates/gateway-cgsl, crates/gateway-domain, crates/gateway-application, crates/gateway-process, crates/gateway-registry, crates/gateway-workflow, crates/gateway-policy, crates/gateway-context, crates/gateway-daemon"
+                  },
+                  "id": "evidence-cargo-workspace",
+                  "kind": "REPORT",
+                  "links": [
+                    {
+                      "fact": "fact-cargo-workspace",
+                      "relation": "SUPPORTS"
+                    }
+                  ],
+                  "occurred_at": null,
+                  "provenance": "source-cargo-workspace",
+                  "summary": "Cargo workspace members at the pinned Git revision"
+                }
+              ],
+              "facts": [
+                {
+                  "id": "fact-cargo-workspace",
+                  "observations": [
+                    "observation-cargo-workspace"
+                  ],
+                  "polarity": "AFFIRMED",
+                  "subject": "workspace.cargo_member_count",
+                  "value": {
+                    "kind": "INTEGER",
+                    "value": 9
+                  }
+                }
+              ],
+              "observations": [
+                {
+                  "id": "observation-cargo-workspace",
+                  "occurred_at": null,
+                  "provenance": "source-cargo-workspace",
+                  "subject": "workspace.cargo_member_count",
+                  "value": {
+                    "kind": "INTEGER",
+                    "value": 9
+                  }
+                }
+              ],
+              "provenances": [
+                {
+                  "acquired_at": null,
+                  "id": "source-cargo-workspace",
+                  "parent_provenance": [],
+                  "producer": "git",
+                  "source_id": "git-cargo-workspace",
+                  "source_kind": "GIT",
+                  "source_reference": "https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/b4bad6f7a9607740fd7fec67bf6b1f95d9928993/Cargo.toml",
+                  "source_timestamp": null
+                }
+              ]
+            },
+            "schema_version": "1.0",
+            "situation": {
+              "assessments": [],
+              "diagnostics": [],
+              "id": "cargo-workspace-situation",
+              "observed_state_id": "cargo-workspace-state",
+              "references": [],
+              "risks": [],
+              "schema_version": "1.0"
+            }
+          },
+          "provenance": [
+            {
+              "reference": {
+                "id": "cargo-workspace",
+                "contract": "cg.situation",
+                "contract_version": "1.0",
+                "revision": "b4bad6f7a9607740fd7fec67bf6b1f95d9928993",
+                "digest": "sha256:48d382fae10a736abfea6549bcf6703f23a4031626fc337adc336d6c8e679df9"
+              },
+              "source_id": "git-cargo-workspace",
+              "source_revision": "b4bad6f7a9607740fd7fec67bf6b1f95d9928993",
+              "freshness": "current",
+              "sensitivity": "PUBLIC",
+              "lineage": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

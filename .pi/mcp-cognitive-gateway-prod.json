@@ -1,0 +1,24 @@
+{
+  "cognitive_gateway_prod": {
+    "type": "stdio",
+    "command": "C:\\Windows\\system32\\wsl.exe",
+    "args": [
+      "-d", "Ubuntu", "--exec", "/usr/bin/env", "-i",
+      "/home/micro/.local/lib/cognitive-gateway/0.174-profile/bin/cg-mcp",
+      "--client-name", "pi",
+      "--client-version", "0.68.1",
+      "--principal", "operator",
+      "--workspace", "workspace-example",
+      "--project", "project-example",
+      "--binding", "binding-example",
+      "--admission", "/home/micro/.config/cognitive-gateway/codex-project/admission.json",
+      "--cwd", "/mnt/d/Projects/Cognitive-Gateway",
+      "--repository", "/mnt/d/Projects/Cognitive-Gateway",
+      "--session", "pi-session-prod"
+    ],
+    "tools": {
+      "allow": [],
+      "deny": []
+    }
+  }
+}
