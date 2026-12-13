@@ -559,23 +559,35 @@ class SharedSessions(unittest.TestCase):
     def test_postgres_failure_after_artifact_commit_recovery_fences_without_redispatch(self):
         self.configure()
         started = self.start()
-        session = started['result']['session']['session']
-        self.sql("""CREATE FUNCTION cg_session_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN IF NEW.kind='task-sessions-v2' AND EXISTS(SELECT 1 FROM jsonb_array_elements(NEW.payload::jsonb->'sessions') s
-                WHERE s->'checkpoint'->'snapshot'->>'session'='%s' AND s->'checkpoint'->'snapshot'->>'state'='completed')
+        inflight = [started] + [self.start(f'slot-{i}') for i in range(2, 9)]
+        waiting = self.start('waiting-for-slot')
+        retry = self.mutate('continue', waiting, 'resume-after-overload')
+        scope = self.config['basis']['scope']
+        self.sql(f"""CREATE FUNCTION cg_session_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.scope='{scope}' AND NEW.kind='task-sessions-v2' AND EXISTS(
+                SELECT 1 FROM jsonb_array_elements(NEW.payload::jsonb->'sessions') s
+                WHERE s->'checkpoint'->'snapshot'->>'state'='completed')
             THEN RAISE EXCEPTION 'qualification completion commit failure'; END IF; RETURN NEW; END $$;
-            CREATE TRIGGER cg_session_test_fail BEFORE UPDATE ON cg_cognitive_journals FOR EACH ROW EXECUTE FUNCTION cg_session_test_fail();""" % session)
+            CREATE TRIGGER cg_session_test_fail BEFORE UPDATE ON cg_cognitive_journals FOR EACH ROW EXECUTE FUNCTION cg_session_test_fail();""")
         try:
-            failed = self.cli(self.mutate('continue', started, 'crash-after-artifact'))
-            self.assertEqual(failed['diagnostics'][0]['code'], 'CG_STORAGE_UNAVAILABLE')
+            for index, task in enumerate(inflight):
+                failed = self.cli(self.mutate('continue', task, f'crash-after-artifact-{index}'))
+                self.assertEqual(failed['diagnostics'], [{'code': 'CG_STORAGE_UNAVAILABLE'}])
+                claimed = self.cli(self.inspect(task))['result']
+                self.assertEqual(claimed['session']['state'], 'dispatching')
+                self.assertEqual(claimed['budget']['actions'], 1)
         finally:
             self.sql('DROP TRIGGER cg_session_test_fail ON cg_cognitive_journals; DROP FUNCTION cg_session_test_fail();')
-        pending = self.cli(self.inspect(started))
-        self.assertEqual(pending['result']['session']['state'], 'dispatching')
-        self.assertEqual(pending['result']['budget']['actions'], 1)
+        client = self.client()
+        self.assertEqual(self.call(client, retry)['diagnostics'], [{'code': 'CG_LIMIT_EXCEEDED'}])
+        self.assertEqual(self.cli(self.inspect(waiting))['result'], waiting['result'])
+        outcome = self.request_v2('inspect', {'command_id': retry['input']['command_id']})
+        self.assertEqual(self.cli(outcome)['diagnostics'], [{'code': 'CG_SESSION_UNAVAILABLE'}])
         # Inspect remains pure and a live lease prevents takeover.
-        self.assertEqual(self.operator(pending, 'recover')['diagnostics'][0]['code'], 'CG_INVALID_SESSION_STATE')
-        self.assertEqual(pending, self.cli(self.inspect(started)))
+        last_claim = self.cli(self.inspect(inflight[-1]))
+        self.assertEqual(self.operator(last_claim, 'recover')['diagnostics'][0]['code'], 'CG_INVALID_SESSION_STATE')
+        self.assertEqual(last_claim, self.cli(self.inspect(inflight[-1])))
+        pending = self.cli(self.inspect(started))
         time.sleep(30.1)
         recovered = self.operator(pending, 'recover')
         self.assertEqual(recovered['status'], 'ok', recovered)
@@ -584,6 +596,9 @@ class SharedSessions(unittest.TestCase):
         budget = pending['result']['budget']
         self.assertEqual(final['result']['budget'], dict(budget, retries=budget['retries'] + 1))
         self.assertEqual(self.cli(self.mutate('continue', pending, 'old-host'))['diagnostics'][0]['code'], 'CG_STALE_REVISION')
+        resumed = self.call(client, retry)['result']
+        self.assertEqual(resumed['session']['state'], 'completed')
+        self.assertEqual(resumed['budget']['actions'], 1)
 
     def test_v2_discovery_strict_wire_and_current_host_denials(self):
         self.configure()

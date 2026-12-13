@@ -1,9 +1,10 @@
 # EPIC-08.08 session qualification (#279)
 
 **Decision: REQUIRES_REFINEMENT. Release status: NOT_COMPLETE.** The assessed
-production revision is `ba88d39d40df8be01b4903d598d541219014575e`. The current
-qualification changes are documentation and synthetic test assertions. One
-reviewer performed requirements, architecture, automation and evidence passes.
+production revision is `128f1d5183e4381914406cf71d48629892b3532d`.
+One reviewer performed requirements, architecture, automation and evidence
+passes. The [qualification record](issue-279-qualification.json) retains the
+earlier #279 run separately from the evidence for this revision.
 
 ## Delivered path
 
@@ -17,18 +18,27 @@ dispatch requires the current authorized claim. Verified completion on the
 registered atomic After profile requires a separate complete observation bound
 to the acknowledged provider change.
 
-The shipped local host supports registered structured tasks. Semantic
-clarification has an application integration, and the stock host also supports
-structured source selection. A local `--check` response proves admission and
-reports the enabled session boundary. Release readiness requires running the
-supported workflow through the delivered installation and its actual services.
+The shipped local host supports registered structured tasks, structured source
+selection and EPIC-05 revalidation using an operator-admitted semantic capture.
+Session start requires the registered Intent. The v2 text start is rejected.
+The [GitHub reference adapter](github-reference-connector.md) has its own
+qualified issue-read path. The session host receives a prebuilt capture and
+has no governed issue acquisition step that produces that capture.
+An operator can record and curate a verified connector effect through the
+same host. The procedure promotion registry and existing reflex engine own
+approval and runtime eligibility. The session host has no procedure reuse
+binding. A local `--check` response reports admission and the enabled session
+boundary. Release readiness requires execution with the selected services.
 See [ADR-021](adr/ADR-021-shared-structured-session-ownership.md) and
 [shared session operations](shared-session-implementation.md).
 
 ## Requirement-to-evidence matrix
 
-Synthetic executable tests exercise the real Rust binaries and PostgreSQL with
-controlled model HTTP and MCP peers. The named daemon tests are in
+Executable fixture tests exercise the Rust binaries and PostgreSQL with
+controlled model HTTP and MCP peers. The isolated Git case changes an actual
+ref in a disposable bare repository and verifies it through a separate read.
+The model, connector protocol peer and target are supplied by the fixture.
+The named daemon tests are in
 [`complete_before_sessions.rs`](../crates/gateway-daemon/tests/complete_before_sessions.rs).
 The CLI/MCP tests are in [`test_sessions.py`](../tests/codex-local/test_sessions.py).
 The [#277 report](issue-277-qualification.json) is historical synthetic
@@ -39,36 +49,36 @@ or gate.
 
 | ID | Requirement | Production path and owner | Automated evidence and remaining proof | Status |
 | --- | --- | --- | --- | --- |
-| 279-01 | Complete a scoped structured task without an LLM | Local CLI/MCP facade → Rust coordinator → verified artifact or registered connector observation | Synthetic `test_baseline_cli_mcp_restart_verified_evidence_and_replay` and `installed_native_goal_reads_two_conditions_once_without_model`; fresh operational installation depends on #278 | PARTIAL |
-| 279-02 | Read an external issue and clarify an ambiguous target through semantic revalidation | EPIC-07 scoped GitHub read → EPIC-05 compilation → EPIC-08 clarification | The live #235 connector read and compile path passed on this candidate. `semantic_reply_resumes_normal_compilation_and_requires_separate_action_consent` exercises revalidation with an application fixture. Current installed session wiring for the combined task is missing. | BLOCKED |
+| 279-01 | Complete a scoped structured task without an LLM | Local CLI/MCP facade → Rust coordinator → verified artifact or registered connector observation | Current synthetic CI passes `test_baseline_cli_mcp_restart_verified_evidence_and_replay` and `installed_native_goal_reads_two_conditions_once_without_model`. #278 separately qualified Linux/container packaging for the structured profile. | VERIFIED |
+| 279-02 | Read an external issue and clarify an ambiguous target through semantic revalidation | EPIC-07 scoped GitHub read → EPIC-05 validation → EPIC-08 clarification | The historical live #235 connector read reached compiled context. Current CI passes `test_registered_semantic_capture_revalidates_exact_target_before_consent` using an admitted capture. The launcher has no combined acquisition and natural-language session intake path. | BLOCKED |
 | 279-03 | Propose, authorize and dispatch within Process/Policy/Context; validate exact current consent | Proposal binding, coordinator authority and daemon effect transport | Synthetic `installed_authorized_model_effect_crosses_native_policy_and_mcp_once`, `installed_effect_denials_never_send_the_mutating_call` and `test_changed_action_invalidates_consent_and_expired_reply_cannot_resume` | PARTIAL |
-| 279-04 | Independently prove the complete effect and goal | Scoped Before, journaled acknowledgement and causal complete After | Synthetic `installed_effect_requires_a_separate_causal_complete_after_for_goal_verification` covers a positive readback, unrelated change and unmet goal; `installed_two_step_effect_workflow_reloads_both_complete_pairs_after_restart` covers retained pairs. Real session effect and independent observation remain due. | PARTIAL |
+| 279-04 | Independently prove the complete effect and goal | Scoped Before, journaled acknowledgement and causal complete After | `installed_session_verifies_a_real_mutation_in_an_isolated_git_repository` retains one Git mutation and a separate readback in `git-effect.json`. The separate After and two-step restart tests cover unrelated changes, unmet goals and retained pairs. Authenticated external provider readback through the release profile remains due. | PARTIAL |
 | 279-05 | Deny policy violations and cross-scope data | Current policy, owner-scoped journal, typed connector and proposal bindings | Synthetic `installed_effect_denials_never_send_the_mutating_call`, `installed_atomic_world_denies_partial_foreign_inconsistent_and_oversized_exports` and `test_stale_and_foreign_owner_mutations_leave_the_journal_unchanged` | PARTIAL |
 | 279-06 | Treat injected instructions and malformed output as untrusted input | EPIC-06 output verification, EPIC-08 proposal admission and authority | The synthetic `authorized-effect-wrong-arguments` fixture presents instruction-bearing connector data to the model, proposes the alternate target and observes `CG_SCOPE_DENIED`, an unchanged journal and zero further connector calls. The model denial suite covers wrong arguments, unmapped schema and fabricated success. The issue-content and disclosure checks remain due on the live session path. | PARTIAL |
-| 279-07 | Bound outage, cancellation, exhausted budgets, no-progress and overload | Session resource ledger, leases and adapter deadlines | Synthetic `installed_model_outage_retains_usage_without_dispatch_or_retry` exercises one HTTP 503 with retained usage. The cancellation, cumulative budget and connector lost-reply tests exercise bounded termination through the same instance. Overload and outage coverage against the release profile remains pending. | PARTIAL |
+| 279-07 | Bound outage, cancellation, exhausted budgets, no-progress and overload | Session resource ledger, leases and adapter deadlines | `installed_model_outage_retains_usage_without_dispatch_or_retry` exercises one HTTP 503 with retained usage. The cancellation, cumulative budget and lost-reply tests exercise bounded termination. The extended PostgreSQL recovery test fills eight dispatch slots, checks the ninth command and budget are untouched on refusal, then retries that command after recovery. Release-profile probes remain due. | PARTIAL |
 | 279-08 | Fence competing owners and preserve budgets, revisions and dispatch identity across crashes | Coordinator claims and PostgreSQL transaction/recovery path | Synthetic `installed_effect_recovery_fences_crashes_and_reconciles_only_a_durable_acknowledgement`; five crash/recovery scenarios in #277 retain claim and usage. Live profile recovery remains due. | PARTIAL |
 | 279-09 | Preserve uncertain and partial outcomes and avoid duplicate dispatch | Durable acknowledgement and causal After rules | Synthetic `installed_mutation_with_a_physically_lost_reply_remains_unknown`; inspect terminal state and current claim before any operator response. Recover may claim the one reserved readback after a durable acknowledgement. | PARTIAL |
 | 279-10 | Replay stored evidence deterministically with zero external actions | Retained proposal and effect inspection through `cg-local`; current Rust verification | Synthetic positive and negative After fixture checks repeat inspection, recover the same terminal state, compare the journal, compare the full MCP wire log and check the model request count. | PARTIAL |
-| 279-11 | Record eligible experience and reuse a separately approved procedure | EPIC-03 governed learning and procedure authority; EPIC-08 verified session handoff | No installed handoff and approved-reuse chain identified. Require proof that a verified eligible result can create an experience, that incomplete or unverified results are rejected, and that reuse requires an approved pinned procedure. | BLOCKED |
-| 279-12 | Provide bounded, scoped results and qualified operation across CLI, Codex and service | Session application facade and #278 operator host | Local CLI/MCP and historical installed Codex evidence exist. Fresh installation, capability readiness, correlatable redacted diagnostics, backup/restore and upgrades remain #278 prerequisites. | BLOCKED |
-| 279-13 | Label evidence and pin release versions and digests; pass applicable coverage gates | Release evidence bundles and [quality manifest](../tests/scripts/quality-gates.json) | Existing component reports record their own source and artifact bindings. A release must bind the full candidate and pass all applicable gates, including the ≥95% coverage rules. | OPEN |
+| 279-11 | Record eligible experience and reuse a separately approved procedure | EPIC-03 governed learning and procedure authority; EPIC-08 verified session handoff | The current Git fixture rejects handoff before verification, records and curates after verification, and checks store failure recovery and retry. The session launcher still needs a binding to the separately eligible, pinned CG-24 procedure and proof of reuse on the next task. | PARTIAL |
+| 279-12 | Provide bounded, scoped results and qualified operation across CLI, Codex and service | Session application facade and #278 operator host | #278 qualified Linux/container installation, readiness, scoped trace, restart, backup/restore and version checks for the structured profile. Current CI passes CLI/MCP and restore. Installed Codex 0.162.1 passed the structured shared-session fixture on this production revision. Qualify deployment of the combined live profile with the installed client and services. | PARTIAL |
+| 279-13 | Label evidence and pin release versions and digests; pass applicable coverage gates | Release evidence bundles and [quality manifest](../tests/scripts/quality-gates.json) | The exact production revision passed 73 CI gates. All 31 shared-session files meet 95% line coverage. The complete system profile still needs pinned release artifacts and a source-bound live evidence bundle. | PARTIAL |
+| 279-14 | Report verified, partial, blocked, cancelled and failed outcomes with scoped diagnostics | Session checkpoint projection and operator trace | Current CI exercises completion receipts, a lost or partial mutation, cancellation, stale consent, outage and rejected foreign scope. The operator trace asserts an exact allowlist with scoped identifiers and digests. The complete external profile still needs end-to-end status and disclosure checks. | PARTIAL |
 
 ## Prerequisites and ordering
 
 | Owner | Current evidence and release gate |
 | --- | --- |
-| #274 and EPIC-06 #270 / EPIC-07 #235 | The installed synthetic path authorizes proposals and checks independently observed complete After snapshots. The reference GitHub issue adapter provides reads, and #235 exercises real changes through a separate provider profile. Before a live session run, qualify one controlled write and independent readback under the same registered session capabilities and consent contract. |
-| #275 and EPIC-05 #193 | Durable interaction and semantic tests exist. Qualify the scoped semantic inputs and re-entry through the installed launcher for the selected target. |
-| #276 / #277 | PostgreSQL recovery and aggregate budget components have retained synthetic evidence. Re-run them on the release candidate with the exact selected adapter profiles and the required coverage. |
-| #278 and EPIC-04 #245 | Local facade and historical installed-client proof are available. Qualify the fresh Linux/container installation and CLI, Codex and service paths through the shared application before the system run. |
-| EPIC-03 and EPIC-08 | Verify the session-to-experience handoff and the approved-procedure lookup and use. Exercise each denial case before enabling the live scenario. |
+| EPIC-07 #235, EPIC-05 #193 and EPIC-08 #275 | Compose a policy-governed, budgeted read of an exact issue through the existing connector port. Bind the normalized evidence and allowed semantic projection to the owner, task and source revision before clarification. Cover denied scope, changed evidence and instruction-bearing issue content. |
+| EPIC-06 #270, EPIC-07 #235 and EPIC-08 #274 | Choose one controlled action and qualify it against the release provider through the existing proposal, current authorization and separate observation path. Require exact consent, causal readback and preserved dispatch uncertainty. |
+| EPIC-03 CG-24/25 and EPIC-08 | Bind a subsequent task to a separately approved and currently eligible procedure, with its version, digest and scope. Reuse the promotion registry and current Process/Policy checks. Prove refusal for revoked, stale and foreign bindings and retain the accepted procedure reference in the session evidence. Never bypass session dispatch claims and budgets. |
+| #276–#278 and EPIC-04 #245 | With the above bindings in place, qualify the exact deployed CLI, Codex and service profile, including recovery, resource limits, diagnostics and backup/restore. Run the full quality manifest against that candidate and bind the provider and executable identities. |
 
-The synthetic suite and evidence trace are ready to run now. The operational,
-semantic, effect and learning prerequisites can be verified independently.
-The system run follows their gates. Preliminary effort is 2–4 engineer-days
-for integration qualification and evidence packaging once those paths are
-available. Host packaging, provider capability work and the experience handoff
-depend on the eventual profile and are outside that estimate.
+The read/semantic adapter and procedure binding can be qualified independently
+before the combined run. Preliminary effort is 2–4 engineer-days for the read
+and capture binding, 2–4 for procedure reuse and denial tests, and 2–4 for the
+system run and evidence packaging after both integrations pass. These estimates
+assume existing provider operations and promotion contracts suffice. Provider
+changes or a new storage contract would require separate refinement.
 
 ## Operator qualification
 
@@ -87,13 +97,21 @@ evidence-resource digest. The installed tests require the disposable database
 to exercise the scenarios. A test invocation that skipped that setup is
 `NOT_RUN` for executable qualification.
 
-The [local evidence record](issue-279-qualification.json) binds the focused
-synthetic runs and the authenticated GitHub component read to their source and
-executable digests. The local logs are under `target/issue-279/`. The HTTP 503
-fixture asserts the existing `CG_INVALID_INTERACTION` diagnostic and a `failed`
-checkpoint with one charged attempt and no proposal result. The broad synthetic
-regression was stopped after the 65 application tests passed. The focused
-executable results are recorded independently of that run.
+The [historical evidence record](issue-279-qualification.json) binds the
+original focused fixtures and authenticated GitHub component read to their
+source and executable digests. In that run the broad regression stopped after
+65 application tests. The HTTP 503 fixture independently showed
+`CG_INVALID_INTERACTION` and a `failed` checkpoint with one charged attempt
+and no proposal result.
+
+For `128f1d518`, the [Rust Quality run](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/47690983464)
+retains the combined 73-gate summary and the shared-session log, coverage,
+transition and effect artifacts. The current local runs add the overload
+regression, two isolated Git scenarios and the installed Codex 0.162.1
+structured-session check. The qualification record binds the local fixture,
+binaries and report digests separately from the clean CI run. Local logs and
+receipts are under `target/epic08-271-local/`, `target/epic08-271-git/` and
+`target/epic08-271-installed-codex/`.
 
 For the opt-in live scenario, use a dedicated operator-authorized target and
 a registered bounded operation. Pin the installation, semantic and model
