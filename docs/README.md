@@ -250,6 +250,7 @@ The approved CG-02 v2 handoff extension is documented in
 - [Codex local setup and operator runbook](codex-local-setup.md) — bootstrap, secret-free configuration, CLI fallback and reproducible smoke tests (#244).
 - [Codex inbound component qualification](codex-release-qualification.md) — executable goldens, security/failure evidence and requirement mapping; shared session lifecycle acceptance remains pending (#245).
 - [Local MCP server](local-mcp-server.md) — #238 stdio lifecycle, discovery and transport; #239 facade integration.
+- [Optional local Gateway profile for Pi](pi-local-setup.md)
 - [Connector manifest v1](connector-manifest-v1.md) — EPIC-07.02 identity, canonical serialization and deterministic compatibility contract.
 - [MCP connector/plugin runtime](mcp-connector-runtime.md) — EPIC-07 architecture, compilable ports and manifest contracts; links to the implemented protocol runtime and pending production integrations.
 - [Outbound MCP client runtime](mcp-client-runtime.md) — EPIC-07.03 Rust protocol, bounded stdio, private admitted dispatch, lifecycle and qualification boundary.

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "cognitive_gateway_prod": {
+      "enabled": false,
+      "type": "stdio",
+      "command": "/usr/bin/env",
+      "args": [
+        "-i",
+        "/absolute/wsl/path/to/cg-mcp",
+        "--client-name", "pi",
+        "--client-version", "1.10.0",
+        "--principal", "operator",
+        "--workspace", "cognitive-gateway-prod",
+        "--project", "main",
+        "--binding", "pi-session",
+        "--admission", "/mnt/d/Projects/Cognitive-Gateway/production/admission.json",
+        "--cwd", "/mnt/d/Projects/Cognitive-Gateway",
+        "--repository", "/mnt/d/Projects/Cognitive-Gateway",
+        "--session", "pi-session-prod"
+      ],
+      "description": "Optional local Cognitive Gateway profile for on-demand repository reads.",
+      "exposure": "hidden",
+      "toolExposure": {
+        "cg_capabilities_resolve_v1": "codemode",
+        "cg_context_compile_v1": "codemode",
+        "cg_situation_assess_v1": "codemode",
+        "cg_situation_inspect_v1": "codemode",
+        "cg_state_explain_v1": "codemode"
+      }
+    }
+  }
+}
