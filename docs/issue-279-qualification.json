@@ -192,5 +192,106 @@
     "observation_artifact_sha256": "a03c3ef0c134384b4ba8f179a39ade8501590e1ff2fe2151b555cab6e87dd2d3",
     "cg_github_mcp_sha256": "30abb1c9036fd92337f322ebda0d305bed07545d69f192226c3d4f49539a8cab"
   },
-  "recorded_at": "2026-12-06T11:09:53+00:00"
+  "recorded_at": "2026-12-06T11:09:53+00:00",
+  "production_revision_review": {
+    "revision": "128f1d5183e4381914406cf71d48629892b3532d",
+    "git_tree": "1cebc30d7fd2c4e9c0f4257e754d320561da968f",
+    "decision": "REQUIRES_REFINEMENT",
+    "release_status": "NOT_COMPLETE",
+    "ci": {
+      "status": "PASS",
+      "run": "https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/47690983464",
+      "artifact_id": 16008832203,
+      "artifact_sha256": "53f2e42c52b99d41720bde84a06cb850bbabc82902aefd42f5b4eaadb3b48c3c",
+      "summary_sha256": "c108a977d39efd9973018a934550d87b777befa8288ff2c64d96dc4f29af68d1",
+      "clean_worktree": true,
+      "gates_passed": 73,
+      "postgres_image_id": "sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a",
+      "toolchain": {
+        "rustc": "1.99.1",
+        "cargo_llvm_cov": "0.9.1",
+        "python": "3.11.18"
+      },
+      "shared_sessions": {
+        "evidence_kind": "SYNTHETIC",
+        "rust_tests_passed": 496,
+        "cli_mcp_tests_passed": 12,
+        "coverage_files": 31,
+        "minimum_file_line_coverage_percent": 95.05,
+        "verified_file_sha256": {
+          "10.log": "8b9a32b3e2bf7ef17bd05d255c343277530042d30408adb99c0a98bc76d10ee2",
+          "shared-sessions/coverage.json": "a6cdc05c4193128d2d1f8578d26a28af9584ec2f94c3a726691218e75b4ff457",
+          "shared-sessions/git-effect.json": "6ad308de89d1aa579457eda98a5f00eea845ddb5568c88f1d1c58ba4d0ab1ec0",
+          "shared-sessions/effect-recovery.jsonl": "e49a396cf44ca569444f865a48cca903fc3df6f58dd3b49e3aaf2ee9bbf372c1",
+          "shared-sessions/aggregate-budgets.jsonl": "54a9376bb9bc40a68017c5412e07a65c1e70aff8c15893c3bace262f709d6c29",
+          "shared-sessions/two-step-session-trace.json": "f7e0430e5088594919c11ce86df0e13cc56cf8e8fd679ea6721f768b7103d30c",
+          "shared-sessions/verified-evidence.resource.json": "0f25c2f5afce3d6ec5ff9996f99c9eff1660bdc3de2d048f1ba42bc705a5083e"
+        },
+        "effect_profile": {
+          "model": "controlled HTTP fixture",
+          "connector": "credentialed local stdio fixture",
+          "target": "isolated bare Git repository",
+          "git_mutations": 1,
+          "separate_readback": true,
+          "experience_curated": true
+        }
+      }
+    },
+    "local_execution": {
+      "status": "PASS",
+      "evidence_kind": "SYNTHETIC",
+      "level": "EXECUTABLE",
+      "production_revision": "128f1d5183e4381914406cf71d48629892b3532d",
+      "fixture_source_sha256": {
+        "tests/codex-local/test_sessions.py": "b166d67cc779d731adc01904700eab6317f1f6cdde5dfc852bb785c82dcdad14"
+      },
+      "rustc": "1.99.1",
+      "python": "3.14.4",
+      "postgres_image_id": "sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",
+      "cli_mcp_tests_passed": 12,
+      "overload": {
+        "in_flight_limit": 8,
+        "refusal": "CG_LIMIT_EXCEEDED",
+        "waiting_session_unchanged": true,
+        "refused_command_recorded": false,
+        "same_command_completed_after_recovery": true
+      },
+      "git_effect_scenarios_passed": [
+        "authorized-effect-after-git",
+        "authorized-effect-after-git-semantic-revocation"
+      ],
+      "artifact_sha256": {
+        "target/epic08-271-local/cli-mcp.log": "d827b95db6788f89bdb9b5276bb3dcecb684d99ffb4d97a56bf16e0e4c640745",
+        "target/epic08-271-local/transitions.jsonl": "1213496112ea854838fc7d505d8dd43e582220186b2a1695b9f3a4d7b68ea03a",
+        "target/epic08-271-git/test.log": "60a071568e197ac39217eb3e83ccdda87e2ce84b1408f4c00095fcc1fc0e9c83",
+        "target/epic08-271-git/git-effect.json": "8e5b6f2d525b13bbe9421a107315e61bd6ebdce7c1109a34ca6b293389747f32"
+      }
+    },
+    "installed_codex": {
+      "status": "QUALIFIED_INSTALLED_SHARED_SESSIONS",
+      "evidence_kind": "SYNTHETIC",
+      "level": "INSTALLED_CLIENT",
+      "profile": "registered structured context-artifact task with disposable PostgreSQL",
+      "client_version": "0.162.1",
+      "initialize_client_name": "codex-mcp-client",
+      "negotiated_protocol_version": "2025-06-18",
+      "client_binary_sha256": "628e35487d888a28f0427fc37501da529dd3d81fcbad7a2c3421c1e8670d92e1",
+      "binary_sha256": {
+        "cg": "f00196ad9b77ec608b976d7f3d4d1068e077be34406fc611e5b3c6216c13eb56",
+        "cg-local": "06bc3335b821188f147302b86813b9e6a2a293d67d19fd511c2363766eee97a1",
+        "cg-mcp": "276b9cf1e848c52beb94d12f616d64ff09e5db45581db5e0c7563d0c0b7ef64b"
+      },
+      "local_report": "target/epic08-271-installed-codex/report.json",
+      "local_report_sha256": "ed671f7dfe715059741fb15d37a200d98d02f1351f49e11eff7ebc9922d0db29"
+    },
+    "live_system": {
+      "evidence_kind": "LIVE",
+      "status": "NOT_RUN",
+      "missing": [
+        "Governed issue intake into the installed semantic session",
+        "Separately approved and pinned procedure reuse through the session host",
+        "Operator opt-in and a dedicated target for the combined external-provider qualification"
+      ]
+    }
+  }
 }
