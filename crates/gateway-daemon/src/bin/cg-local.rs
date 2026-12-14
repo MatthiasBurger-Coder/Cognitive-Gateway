@@ -156,6 +156,19 @@ fn main() {
             },
             Err(_) => gateway_application::sessions::boundary::failure("CG_INVALID_INPUT"),
         }
+    } else if options["--operation"] == "session.result" {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ResultRequest {
+            uri: String,
+        }
+        match serde_json::from_value::<ResultRequest>(request) {
+            Ok(input) => match facade.read_session_result(&input.uri, Some(&context)) {
+                Ok(result) => json!({"schema_version":"2.0","status":"ok","result":result}),
+                Err(error) => gateway_application::sessions::boundary::failure(error.code()),
+            },
+            Err(_) => gateway_application::sessions::boundary::failure("CG_INVALID_INPUT"),
+        }
     } else {
         facade.execute_with_context(options["--operation"], &request, &context)
     };

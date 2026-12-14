@@ -1105,6 +1105,10 @@ fn unavailable_host_and_adapter_defaults_never_enable_services_or_authority() {
         Bare.read_with_context(&Value::Null, "id", "1", "digest", &context),
         Err(FacadeError::ScopeDenied)
     );
+    assert_eq!(
+        Bare.read_session_result("cg://unavailable", Some(&context)),
+        Err(FacadeError::ScopeDenied)
+    );
     context.cancel();
     assert_eq!(
         Bare.execute_with_context("session.start", &Value::Null, &context)["status"],

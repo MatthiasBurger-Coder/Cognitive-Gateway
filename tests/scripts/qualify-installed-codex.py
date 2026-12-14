@@ -485,7 +485,17 @@ def main():
                 if not legacy.get('isError') or legacy['structuredContent']['status'] != 'unsupported':
                     raise ValueError('frozen v1 session behavior changed')
                 report['frozen_v1_session'] = 'unsupported'
-                evidence = sessions['completed']['result']['session']['final_evidence']
+                session = sessions['completed']['result']['session']
+                evidence = session['final_evidence']
+                result_uri = fixture.result_uri(session)
+                result_resource = app.call('mcpServer/resource/read', {'threadId': thread,
+                    'server': 'cognitive_gateway', 'uri': result_uri})
+                result_document = json.loads(result_resource['contents'][0]['text'])
+                if (result_document != fixture.cli({'uri': result_uri}, 'session.result')['result']
+                        or result_document['outcome'] != 'verified'
+                        or result_document['final_evidence'] != evidence):
+                    raise ValueError('installed session result does not match the verified CLI result')
+                report['session_result_cli_parity'] = True
                 scope = request['scope']
                 uri = (f"cg://workspaces/{scope['workspace_id']}/projects/{scope['project_id']}/"
                        f"bindings/{scope['binding_id']}/references/{evidence['id']}/{evidence['revision']}/{evidence['digest']}")

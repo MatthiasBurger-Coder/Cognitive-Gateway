@@ -88,6 +88,9 @@ fn untrusted_application_outputs_cannot_bypass_transport_disclosure() {
         secret: bool,
     }
     impl CodexApplicationPort for PoisonedPort {
+        fn session_v2_enabled(&self) -> bool {
+            true
+        }
         fn execute(&self, _: &str, _: &Value) -> Value {
             if self.secret {
                 json!({"status":"ok","result":{"canonical_result":{"kind":"document","document":{"reference_only":true,"content":"OPAQUE_FAKE_CREDENTIAL"}}}})
@@ -106,6 +109,17 @@ fn untrusted_application_outputs_cannot_bypass_transport_disclosure() {
                 json!({"document":{},"provenance":[{"sensitivity":"SECRET"}]})
             } else {
                 json!({"document":{"api_key":"OPAQUE_FAKE_CREDENTIAL"}})
+            })
+        }
+        fn read_session_result(
+            &self,
+            _: &str,
+            _: Option<&gateway_application::codex::RequestContext>,
+        ) -> Result<Value, gateway_application::codex::FacadeError> {
+            Ok(if self.secret {
+                json!({"sensitivity":"SECRET","text":"OPAQUE_TEST_PAYLOAD"})
+            } else {
+                json!({"api_key":"OPAQUE_FAKE_CREDENTIAL"})
             })
         }
     }
@@ -145,6 +159,16 @@ fn untrusted_application_outputs_cannot_bypass_transport_disclosure() {
         );
         assert_eq!(response["error"], unavailable["error"]);
         assert!(!response.to_string().contains("FAKE_CREDENTIAL"));
+        let session = handle(
+            &mut server,
+            request(
+                5,
+                "resources/read",
+                json!({"uri":"cg://workspaces/workspace-example/projects/project-example/bindings/binding-example/sessions/session-1/result/1.0"}),
+            ),
+        );
+        assert_eq!(session["error"], unavailable["error"]);
+        assert!(!session.to_string().contains("OPAQUE_"));
     }
 }
 fn request(id: u64, method: &str, params: Value) -> Value {

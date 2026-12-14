@@ -75,7 +75,7 @@ class SharedSessions(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertIn(result.returncode, (0, 1), result.stderr)
         response = json.loads(result.stdout)
-        if operation != 'session.authority':
+        if operation not in ('session.authority', 'session.result'):
             VALIDATORS['response'].validate(response)
         self.retain(request, response, operation)
         return response
@@ -120,6 +120,58 @@ class SharedSessions(unittest.TestCase):
         VALIDATORS['resource'].validate(value)
         return value
 
+    def result_uri(self, session):
+        scope = self.request['scope']
+        return (f"cg://workspaces/{scope['workspace_id']}/projects/{scope['project_id']}"
+                f"/bindings/{scope['binding_id']}/sessions/{session['session']}/result/1.0")
+
+    def assert_result(self, client, session, outcome):
+        uri = self.result_uri(session)
+        reply = client.exchange('resources/read', {'uri': uri})
+        self.assertIn('result', reply, reply)
+        document = json.loads(reply['result']['contents'][0]['text'])
+        self.assertEqual(self.cli({'uri': uri}, 'session.result')['result'], document)
+        self.assertEqual(document, {
+            'contract': 'cg.session-result', 'contract_version': '1.0', 'session': session['session'],
+            'run': session['run'], 'revision': session['revision'], 'state': session['state'],
+            'outcome': outcome, 'partial': False, 'acknowledged_effects': 0,
+            'verified_effect_steps': 0, 'final_evidence': session['final_evidence'],
+        })
+
+    def test_scoped_result_is_discoverable_and_read_only(self):
+        self.configure(consent=True)
+        client = self.client()
+        templates = client.exchange('resources/templates/list')['result']['resourceTemplates']
+        self.assertIn({'uriTemplate': 'cg://workspaces/{workspace_id}/projects/{project_id}'
+                      '/bindings/{binding_id}/sessions/{session_id}/result/1.0',
+                      'name': 'Session result', 'mimeType': 'application/json'}, templates)
+        started = self.start(client=client)
+        session = started['result']['session']
+        self.assert_result(client, session, 'in_progress')
+        uri = self.result_uri(session)
+        scope = self.request['scope']
+        for invalid in (uri.replace(f"/projects/{scope['project_id']}/", '/projects/foreign/'),
+                        uri.replace(session['session'], 'unknown-session'), uri + '/extra'):
+            with self.subTest(uri=invalid):
+                reply = client.exchange('resources/read', {'uri': invalid})
+                self.assertEqual(reply['error']['data']['code'], 'CG_SCOPE_DENIED')
+                self.assertNotIn(invalid, json.dumps(reply))
+                self.assertEqual(self.cli({'uri': invalid}, 'session.result')['diagnostics'],
+                                 [{'code': 'CG_SCOPE_DENIED'}])
+        self.assertEqual(self.cli({'uri': uri, 'extra': True}, 'session.result')['diagnostics'],
+                         [{'code': 'CG_INVALID_INPUT'}])
+        self.assertEqual(self.call(client, self.inspect(started))['result'], started['result'])
+        pending = self.call(client, self.mutate('continue', started, 'pause'))
+        self.assert_result(client, pending['result']['session'], 'blocked')
+        cancelled = self.call(client, self.mutate('cancel', pending, 'stop'))
+        self.assert_result(client, cancelled['result']['session'], 'cancelled')
+        self.config['enabled'] = False
+        self.save()
+        self.assertEqual(client.exchange('resources/read', {'uri': uri})['error']['data']['code'],
+                         'CG_SCOPE_DENIED')
+        self.assertEqual(self.cli({'uri': uri}, 'session.result')['diagnostics'],
+                         [{'code': 'CG_SCOPE_DENIED'}])
+
     def test_baseline_cli_mcp_restart_verified_evidence_and_replay(self):
         self.configure()
         client = self.client()
@@ -136,6 +188,7 @@ class SharedSessions(unittest.TestCase):
         reconnected = self.client()
         inspected = self.call(reconnected, self.inspect(continued))
         self.assertEqual(inspected, self.cli(self.inspect(continued)))
+        self.assert_result(reconnected, inspected['result']['session'], 'verified')
         resource_value = self.read_evidence(reconnected, inspected)
         if os.environ.get('CG_SESSION_EVIDENCE_DIR'):
             (Path(os.environ['CG_SESSION_EVIDENCE_DIR']) / 'verified-evidence.resource.json').write_text(json.dumps(resource_value, indent=2) + '\n')
@@ -441,6 +494,8 @@ class SharedSessions(unittest.TestCase):
         self.save()
         try:
             self.assertEqual(self.cli(request)['diagnostics'][0]['code'], 'CG_SCOPE_DENIED')
+            foreign_result = self.cli({'uri': self.result_uri(started['result']['session'])}, 'session.result')
+            self.assertEqual(foreign_result['diagnostics'], [{'code': 'CG_SCOPE_DENIED'}])
             self.assertEqual(self.cli(self.request_v2('inspect', {'command_id': 'start'}))['diagnostics'][0]['code'],
                              'CG_SESSION_UNAVAILABLE')
         finally:

@@ -61,7 +61,28 @@ retry after an ambiguous response first inspects the original command ID.
 | Explain | Inspect the state and pending interaction through `session.inspect`. An authorized operator can inspect the metadata trace described below. |
 | Continue | `session.continue` takes the exact current revision. Answer registered questions with `session.clarify` and apply an issued grant with `session.approve` when required. |
 | Cancel | `session.cancel` is an explicit revision-bound operation. An uncertain external effect remains visible in the outcome. |
-| Result | `session.inspect` returns the terminal state and verified `final_evidence` reference when available. Resolve the reference through the owner-scoped MCP evidence resource. |
+| Result | Read the scoped session result to see the outcome and any confirmed partial work. Resolve `final_evidence` through the owner-scoped MCP evidence resource. |
+
+The MCP `resources/templates/list` method publishes the result URI template.
+Use the admitted workspace, project and binding IDs and the task session ID
+returned by `session.start`.
+
+```text
+cg://workspaces/{workspace_id}/projects/{project_id}/bindings/{binding_id}/sessions/{session_id}/result/1.0
+```
+
+Pass the URI to MCP `resources/read` or to `cg-local --operation session.result
+--request FILE` with a JSON document containing only `uri`. MCP returns the
+`cg.session-result` 1.0 document as resource content. The CLI wraps the same
+document under `result`. Both read the current journal revision. The outcome
+is `in_progress`, `blocked`, `verified`, `failed` or `cancelled`. For `blocked`,
+`state` identifies a pending clarification, pending consent or unknown effect.
+The document marks `partial` when the goal remains unverified and at least one
+connector step has an independently validated readback. A provider acknowledgement
+increments `acknowledged_effects`. An independently validated readback increments
+`verified_effect_steps`. `final_evidence` identifies a verified complete goal.
+Reading this resource applies current owner-scoped disclosure checks and leaves
+the journal and providers untouched.
 
 The supported structured walkthrough starts a context-artifact task, continues
 it through the CLI, reconnects MCP, checks CLI and MCP status parity, and
