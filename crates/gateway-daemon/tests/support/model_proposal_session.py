@@ -679,6 +679,24 @@ def run(case):
                 assert result.returncode == 0, (result.stdout, result.stderr)
                 return json.loads(result.stdout)['result']
 
+            def assert_result(session, outcome, partial, acknowledged, verified):
+                binding = base['scope']
+                uri = (f"cg://workspaces/{binding['workspace_id']}/projects/{binding['project_id']}"
+                       f"/bindings/{binding['binding_id']}/sessions/{session['session']}/result/1.0")
+                journal = before.journal(scope)
+                wire = (root / 'wire.jsonl').read_bytes()
+                reply = client.exchange('resources/read', {'uri': uri})
+                assert 'result' in reply, reply
+                document = json.loads(reply['result']['contents'][0]['text'])
+                assert document == {
+                    'contract': 'cg.session-result', 'contract_version': '1.0', 'session': session['session'],
+                    'run': session['run'], 'revision': session['revision'], 'state': session['state'],
+                    'outcome': outcome, 'partial': partial, 'acknowledged_effects': acknowledged,
+                    'verified_effect_steps': verified, 'final_evidence': session['final_evidence'],
+                }, document
+                assert before.journal(scope) == journal
+                assert (root / 'wire.jsonl').read_bytes() == wire
+
             client = before.legacy.Client(launch, environment=environment)
             try:
                 client.initialize()
@@ -977,6 +995,7 @@ def run(case):
                         assert client.close() == 0
                         client = before.legacy.Client(launch, environment=environment)
                         client.initialize()
+                        assert_result(finished, 'in_progress', True, 1, 1)
                         current = finished
                         for stage in ('capture', 'model', 'prepare'):
                             subsequent = request('continue', {
@@ -996,6 +1015,7 @@ def run(case):
                                 return
                             current = before.legacy.call(client, subsequent)['result']['session']
                         assert current['state'] == 'pending_consent', current
+                        assert_result(current, 'blocked', True, 1, 1)
                         receipt = operator(current['session'], 'approve')['reference']
                         current = before.legacy.call(client, request('approve', {
                             'session_id': current['session'], 'expected_revision': current['revision'],
@@ -1008,6 +1028,7 @@ def run(case):
                             'command_id': 'second-release',
                         }))['result']['session']
                         assert finished['state'] == 'completed' and finished.get('final_evidence'), observed_effect()
+                        assert_result(finished, 'verified', False, 2, 2)
                         assert operator(finished['session'], 'recover')['session'] == finished
                         journal = before.journal(scope)
                         assert sum(record['kind']=='complete_before' for record in journal['records']) == 2
@@ -1085,6 +1106,7 @@ def run(case):
                                 config_path.write_bytes(original)
                     elif unmet_goal:
                         assert finished['state'] == 'failed' and finished.get('final_evidence') is None, observed_effect()
+                        assert_result(finished, 'failed', True, 1, 1)
                     elif deny_audit:
                         assert finished['state'] == 'failed' and not finished.get('final_evidence'), observed_effect()
                     else:
@@ -1109,6 +1131,7 @@ def run(case):
                         return
                     if case in ('authorized-effect-lost-response', 'authorized-effect-partial-batch'):
                         earlier = int(case == 'authorized-effect-partial-batch')
+                        assert_result(finished, 'blocked', False, earlier, 0)
                         report = retained['report']
                         assert len(updates) == earlier + 1, observed_effect()
                         assert len(report['returned']) == earlier and report['failure'][0] == earlier, report

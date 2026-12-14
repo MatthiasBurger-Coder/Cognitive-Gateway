@@ -146,6 +146,13 @@ pub trait CodexApplicationPort {
         context.check()?;
         self.read_resource(scope, id, revision, digest)
     }
+    fn read_session_result(
+        &self,
+        _uri: &str,
+        _context: Option<&RequestContext>,
+    ) -> Result<Value, FacadeError> {
+        Err(FacadeError::ScopeDenied)
+    }
     fn read_resource(
         &self,
         _scope: &Value,

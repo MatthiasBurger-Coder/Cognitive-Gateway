@@ -8,6 +8,7 @@ pub mod boundary;
 mod contracts;
 mod coordinator;
 mod journal;
+pub mod result;
 mod semantic_clarification;
 mod verification;
 pub use admission::*;

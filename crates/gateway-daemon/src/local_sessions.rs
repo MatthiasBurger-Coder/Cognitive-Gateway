@@ -410,6 +410,57 @@ impl CodexApplicationPort for LocalApplication {
         // A transport timeout/EOF stops waiting; it never issues SessionCommand::Cancel.
         self.execute(operation, request)
     }
+    fn read_session_result(
+        &self,
+        uri: &str,
+        context: Option<&RequestContext>,
+    ) -> Result<Value, FacadeError> {
+        if let Some(context) = context {
+            context.check()?;
+        }
+        let parts: Vec<_> = uri.splitn(13, '/').collect();
+        let [
+            "cg:",
+            "",
+            "workspaces",
+            workspace,
+            "projects",
+            project,
+            "bindings",
+            binding,
+            "sessions",
+            id,
+            "result",
+            "1.0",
+        ] = parts.as_slice()
+        else {
+            return Err(FacadeError::ScopeDenied);
+        };
+        let scope = &self.binding.scope;
+        if !self.enabled
+            || scope["workspace_id"] != *workspace
+            || scope["project_id"] != *project
+            || scope["binding_id"] != *binding
+        {
+            return Err(FacadeError::ScopeDenied);
+        }
+        let id = SessionId::new(*id).map_err(|_| FacadeError::ScopeDenied)?;
+        let host = self.host();
+        let admitted = host.current().map_err(|_| FacadeError::ScopeDenied)?;
+        let owner = host.owner().map_err(|_| FacadeError::ScopeDenied)?;
+        let repository = host
+            .access
+            .selected_repository(&admitted)
+            .map_err(|_| FacadeError::ScopeDenied)?;
+        let checkpoint = SessionCoordinator::new(repository, host)
+            .details(&owner, &id)
+            .map_err(|_| FacadeError::ScopeDenied)?;
+        let document = serde_json::to_value(result::project(&checkpoint))
+            .map_err(|_| FacadeError::Internal)?;
+        security::credential_free(&document)
+            .then_some(document)
+            .ok_or(FacadeError::SensitivityDenied)
+    }
     fn read_resource(
         &self,
         scope: &Value,

@@ -241,11 +241,18 @@ impl Server {
                 if params_object(&params, &["_meta"], &[])
                     && params.get("_meta").is_none_or(Value::is_object) =>
             {
-                result(
-                    id,
-                    json!({"resourceTemplates":contracts::artifact("catalog").unwrap()["resources"].as_array().unwrap().iter()
-                .filter(|resource| resource["kind"] == "template").map(|resource| json!({"uriTemplate":resource["uri"],"name":resource["uri"],"mimeType":"application/json"})).collect::<Vec<_>>() }),
-                )
+                let catalog = contracts::artifact("catalog").unwrap();
+                let mut templates: Vec<_> = catalog["resources"].as_array().unwrap().iter()
+                    .filter(|resource| resource["kind"] == "template")
+                    .map(|resource| json!({"uriTemplate":resource["uri"],"name":resource["uri"],"mimeType":"application/json"}))
+                    .collect();
+                if self.application.session_v2_enabled() {
+                    templates.push(
+                        json!({"uriTemplate":gateway_application::sessions::result::URI_TEMPLATE,
+                        "name":"Session result","mimeType":"application/json"}),
+                    );
+                }
+                result(id, json!({"resourceTemplates":templates}))
             }
             "tools/call" => self.call(id, &params),
             "resources/read" => self.read(id, &params),
@@ -406,7 +413,21 @@ impl Server {
                 json!({"contents":[{"uri":uri,"mimeType":"application/json","text":artifact.to_string()}]}),
             );
         }
-        let parts: Vec<_> = uri.split('/').collect();
+        let parts: Vec<_> = uri.splitn(13, '/').collect();
+        if parts.get(8) == Some(&"sessions")
+            && self.application.session_v2_enabled()
+            && let Ok(document) = self
+                .application
+                .read_session_result(uri, self.context.as_ref())
+            && runtime::bounded_json(&document, self.limits.output_bytes / 2).is_ok()
+            && security::credential_free(&document)
+            && security::inline_allowed(&document)
+        {
+            return result(
+                id,
+                json!({"contents":[{"uri":uri,"mimeType":"application/json","text":document.to_string()}]}),
+            );
+        }
         if parts.len() == 12
             && parts[..3] == ["cg:", "", "workspaces"]
             && parts[4] == "projects"
