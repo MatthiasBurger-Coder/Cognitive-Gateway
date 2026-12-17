@@ -1,0 +1,96 @@
+# Cognitive Gateway facts in the default local Pi profile
+
+The default `cognitive_gateway` profile can read two Git-backed situations
+from the local Gateway. Each fact describes the repository at commit
+`5af4732ab15483b7655c0011b6fc0c1b025ea64c`.
+
+| Resource ID | Published fact | Source at the pinned commit |
+| --- | --- | --- |
+| `cg-project-cargo-workspace` | `workspace.cargo_member_count = 9` | [Workspace member declarations](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/5af4732ab15483b7655c0011b6fc0c1b025ea64c/Cargo.toml#L1-L14) |
+| `cg-project-cgsl-dev-edge` | `architecture.application_cgsl_dev_only = true` | [Application dependency declarations](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/5af4732ab15483b7655c0011b6fc0c1b025ea64c/crates/gateway-application/Cargo.toml), [dependency guard](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/5af4732ab15483b7655c0011b6fc0c1b025ea64c/tests/scripts/check-dependencies.py), [guard tests](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/5af4732ab15483b7655c0011b6fc0c1b025ea64c/tests/architecture/test_dependencies.py) |
+
+The existing `operator-smoke` resource contains synthetic fixture data,
+including example architecture and coverage entries. The published project
+facts include no coverage measurement. Publication of a coverage claim
+requires the report and its reproduction command, measured scope, metric,
+and commit.
+
+## Prepare and verify admission
+
+Run from the checkout root in WSL with Python 3.11 or later. Run
+`pi mcp list` to find the launch arguments for `cognitive_gateway`.
+The following uses the default binding from the
+[Pi setup guide](pi-local-setup.md). Set the admission path, session, binary,
+and wire version from your launcher if they differ.
+
+```sh
+revision=5af4732ab15483b7655c0011b6fc0c1b025ea64c
+session=pi-local-cognitive-gateway
+admission="$HOME/.config/cognitive-gateway/pi-local/admission.json"
+binary="$HOME/.local/lib/cognitive-gateway/0.174-profile/bin/cg-mcp"
+staging=$(mktemp -d "$(dirname "$admission")/project-facts.XXXXXX")
+
+python3 scripts/publish-local-project-facts.py \
+  --repository "$PWD" --revision "$revision" --session "$session" \
+  --admission "$admission" --output "$staging/admission.json"
+
+python3 tests/scripts/check-local-project-facts.py \
+  --repository "$PWD" --revision "$revision" --session "$session" \
+  --admission "$staging/admission.json" --binary "$binary" --client-version 1.10.0
+```
+
+The publisher reads the manifests directly from Git and emits a private
+candidate with both situations added to the selected mapping. Its existing
+resources, including `operator-smoke`, remain available. The checker opens a
+fresh stdio connection, calls `resources/read` and
+`cg_situation_inspect_v1` for each fact, and compares the returned content,
+scope, session, and provenance with the admission.
+
+After both reads pass, back up and replace the active file. Run the same
+checker again with `--admission "$admission"` to verify the active path.
+
+```sh
+cp -p -- "$admission" "$staging/previous-admission.json" &&
+  mv -- "$staging/admission.json" "$admission"
+```
+
+Restart Pi or use `/reload`. Follow the
+[scoped Pi read procedure](pi-local-setup.md#reproduce-a-scoped-read) with
+`tools.mcp__cognitive_gateway__cg_situation_inspect_v1(request)` and one of
+the complete reference objects printed by the publisher. Use the binding's
+scope in the request envelope.
+
+## Reproduce the architecture checks at the source commit
+
+```sh
+git worktree add --detach ../cg-facts-source "$revision"
+(
+  cd ../cg-facts-source &&
+  bash tests/scripts/check-architecture.sh &&
+  python3 -m unittest discover -s tests/architecture -p test_dependencies.py
+)
+```
+
+The checker uses locked Cargo metadata. The tests include rejecting normal
+and build edges from `gateway-application` to `gateway-cgsl` and accepting
+the development edge.
+
+## Expected provenance
+
+Each response returns the Git commit as `provenance[].source_revision` and
+the admitted document SHA-256 as `provenance[].reference.digest`. The latter
+hashes the compact, sorted-key UTF-8 situation document. Its
+`records.provenances[].source_reference` points to the manifest at that commit.
+
+| Resource ID | Document SHA-256 |
+| --- | --- |
+| `cg-project-cargo-workspace` | `01abe3865592f401373e219657f6acbaee0bc97feaa9887c2438f8938a9b03a5` |
+| `cg-project-cgsl-dev-edge` | `721c18a4a30f31ca6fbdc55349a8db01dc37fce2f7def7661210e7af0b1ff5db` |
+
+Both resources returned these pins through `resources/read` and
+`cg_situation_inspect_v1` on the active default binding, using the WSL
+stdio launch and the Windows `wsl.exe` stdio launch. Both Pi launchers
+reported the profile connected. A Windows Pi session also returned
+`status: "ok"` for the development dependency fact through `codemode`.
+The architecture guard and all seven dependency tests passed in a detached
+checkout of the source commit.
