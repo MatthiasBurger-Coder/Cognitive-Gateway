@@ -145,8 +145,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         dispatch: DispatchId,
         expires: u64,
     ) -> Result<ActionBinding, SessionError> {
+        let artifact_basis = checkpoint.goal.artifact_basis()?;
         let basis = (
-            checkpoint.goal.artifact_basis()?,
+            artifact_basis,
             checkpoint.execution,
             &checkpoint.selected_source,
             crate::resolution_encoding::basis_json(&prepared.input.resolved.report.basis),
@@ -156,6 +157,11 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         } else {
             encoded(&(basis, &checkpoint.semantic_replies))?
         };
+        let step = RecordId::new(artifact_basis.step.as_str())?;
+        let operation = b"CG-10.ContextApplication.compile_step/1.0";
+        let action = content_reference("compile-context", operation)?;
+        let arguments = content_reference("compile-arguments", &arguments)?;
+        let artifact_basis = content_reference("artifact-basis", &encoded(artifact_basis)?)?;
         Ok(ActionBinding {
             owner: checkpoint.owner.clone(),
             session: checkpoint.snapshot.session.clone(),
@@ -163,16 +169,10 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             pending,
             issued_revision: issued,
             dispatch,
-            step: RecordId::new(checkpoint.goal.artifact_basis()?.step.as_str())?,
-            action: content_reference(
-                "compile-context",
-                b"CG-10.ContextApplication.compile_step/1.0",
-            )?,
-            arguments: content_reference("compile-arguments", &arguments)?,
-            artifact_basis: content_reference(
-                "artifact-basis",
-                &encoded(checkpoint.goal.artifact_basis()?)?,
-            )?,
+            step,
+            action,
+            arguments,
+            artifact_basis,
             authority: prepared.authority.clone(),
             expires_at_ms: expires,
         })

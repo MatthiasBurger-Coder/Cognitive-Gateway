@@ -1012,7 +1012,9 @@ def run(case):
                         tool_path.write_bytes(before.encoded(drifted))
                     if case == native_effect.GIT_ISSUE_REVOCATION:
                         (root / 'drift-admission').write_text(str(Path(launch[13]).relative_to(root)))
-                    elif case in ('authorized-effect-peer-scope-drift', 'authorized-effect-peer-issuer-drift'):
+                    elif case == 'authorized-effect-peer-issuer-drift':
+                        (root / 'drift-admission').write_text(str(Path(launch[13]).relative_to(root)))
+                    elif case == 'authorized-effect-peer-scope-drift':
                         (root / 'drift-admission').write_text(Path(launch[13]).name)
                     release = request('continue', {
                         'session_id': approved['session'], 'expected_revision': approved['revision'],
@@ -1215,6 +1217,9 @@ def run(case):
                                 'authorized-effect-peer-issuer-drift', native_effect.GIT_ISSUE_REVOCATION):
                         assert not updates, updates
                         assert retained['report'] is None
+                        if case == 'authorized-effect-peer-issuer-drift':
+                            current_admission = json.loads(Path(launch[13]).read_bytes())
+                            assert current_admission['mappings'][0]['sessions']['issuers'] == []
                         if case == native_effect.GIT_ISSUE_REVOCATION:
                             current_admission = json.loads(Path(launch[13]).read_bytes())
                             current_profile = current_admission['mappings'][0]['sessions']['semantic_clarification']

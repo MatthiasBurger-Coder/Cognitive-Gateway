@@ -420,6 +420,50 @@ class SharedSessions(unittest.TestCase):
         self.assertEqual(completed['result']['session']['state'], 'completed')
         self.assertEqual(self.read_evidence(client, completed)['document']['goal_outcome'], 'SATISFIED')
 
+        # Exercise admission drift after the trusted runtime reserves a dispatch.
+        drifted = self.start('start-to-drift', client=client)
+        question = drifted['result']['interaction']['payload']['questions'][0]
+        drift_answer = self.mutate(
+            'clarify', drifted, 'resolve-before-drift',
+            pending_id=drifted['result']['session']['pending']['id'],
+            answer={'contract': 'cg.clarification-answer', 'contract_version': '2.0',
+                    'question_id': question['id'], 'value': chosen['value']},
+        )
+        drifted = self.call(client, drift_answer)
+        drifted = self.call(client, self.mutate('continue', drifted, 'consent-before-drift'))
+        issued = self.operator(drifted, 'approve')
+        drifted = self.call(client, self.mutate(
+            'approve', drifted, 'approve-before-drift',
+            pending_id=drifted['result']['session']['pending']['id'],
+            consent={'contract': 'cg.consent-record', 'contract_version': '2.0',
+                     'reference': issued['result']['reference']},
+        ))
+        scope = self.config['basis']['scope']
+        assert scope.replace('-', '').isalnum()
+        self.sql(f"""CREATE FUNCTION cg_session_semantic_drift() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.scope='{scope}' AND NEW.kind='task-sessions-v2' AND EXISTS(
+                SELECT 1 FROM jsonb_array_elements(NEW.payload::jsonb->'sessions') s
+                WHERE s->'checkpoint'->'snapshot'->>'state'='dispatching')
+            THEN PERFORM pg_sleep(3); END IF; RETURN NEW; END $$;
+            CREATE TRIGGER cg_session_semantic_drift BEFORE UPDATE ON cg_cognitive_journals FOR EACH ROW EXECUTE FUNCTION cg_session_semantic_drift();""")
+        try:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                dispatch = self.mutate('continue', drifted, 'stop-on-semantic-drift')
+                response = pool.submit(self.call, client, dispatch)
+                deadline = time.monotonic() + 10
+                while self.sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == '0':
+                    self.assertLess(time.monotonic(), deadline, 'dispatch never reached the journal')
+                    time.sleep(0.05)
+                capture['revision'] = 'updated-during-dispatch'
+                self.save()
+                stopped = response.result(timeout=15)
+                self.assertEqual(stopped['result']['session']['state'], 'failed')
+                self.assertIsNone(stopped['result']['session']['final_evidence'])
+        finally:
+            capture['revision'] = previous_revision
+            self.save()
+            self.sql('DROP TRIGGER cg_session_semantic_drift ON cg_cognitive_journals; DROP FUNCTION cg_session_semantic_drift();')
+
     def test_persisted_consent_restart_exact_reference_and_single_use(self):
         self.configure(consent=True)
         started = self.start()

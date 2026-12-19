@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct SemanticHost {
-    pub(super) capture_version: AtomicUsize,
+    pub(super) capture_version: std::sync::Arc<AtomicUsize>,
     ignore_replies: std::sync::atomic::AtomicBool,
     task_drift: AtomicUsize,
     known_target: std::sync::atomic::AtomicBool,
@@ -288,6 +288,37 @@ fn semantic_reply_resumes_normal_compilation_and_requires_separate_action_consen
     assert_eq!(cp.budget, pre_restart.budget);
     assert!(cp.accepted_consent.is_none());
     assert!(cp.artifact.is_none());
+}
+
+#[test]
+fn semantic_drift_after_dispatch_reservation_stops_before_artifact_creation() {
+    let c = semantic_coordinator();
+    c.host.consent.store(0, Ordering::SeqCst);
+    let pending = start(&c);
+    let cp = c.details(&owner(), &pending.session).unwrap();
+    let questions = questions(&c, &pending);
+    let value = capture(cp.goal.scope()).relevant_facts.remove(0).value;
+    let runnable = c
+        .execute(
+            &owner(),
+            reply_command(&pending, &questions, "resolve-before-dispatch", value),
+        )
+        .unwrap();
+    let version = c.host.semantic.as_ref().unwrap().capture_version.clone();
+    *c.repository.dispatch_append_hook.lock().unwrap() = Some(Box::new(move || {
+        version.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let failed = continue_task(&c, &runnable).unwrap();
+    assert_eq!(failed.state, SessionState::Failed);
+    assert!(failed.final_evidence.is_none());
+    assert!(
+        c.details(&owner(), &runnable.session)
+            .unwrap()
+            .artifact
+            .is_none()
+    );
+    assert!(c.repository.rows.lock().unwrap().records.is_empty());
 }
 
 #[test]
