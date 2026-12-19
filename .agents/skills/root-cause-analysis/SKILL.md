@@ -35,3 +35,11 @@ Führe im Kontext `incident_id`, aktuellen Zustand, Scope, Evidenzregister, Hypo
 5. **RCA-Report** → Übergib [report-synthesizer](agents/report-synthesizer.md) die validierten Karten, Hypothesen, Prüfhistorie, Lücken und den Ausgang gemäß G4. Nutze das [Report-Template](references/report-template.md). Ein `confirmed`-Bericht braucht bestätigte Abdeckung des definierten Fehlerumfangs. Bei unvollständiger Abdeckung benenne bestätigte Teilbefunde separat und verwende `inconclusive`. Validiere G5 und liefere den Bericht. Wenn die Berichtrolle nach Formatkorrektur ausfällt, rendert der Hub die vorhandenen gültigen Übergaben selbst nach dem Template.
 
 Nutze die [RCA-Methodik](references/rca-methodologies.md) für Zeitlinie, Fehlerpfad und 5-Whys. Der Circuit Breaker beendet mit Phase 5 jede weitere Untersuchung in diesem Lauf. Für einen ergebnisoffenen Bericht leite die nächsten exakten Abfragen aus den offenen Prüfkriterien ab. Wenn ein ausführbarer Befehl mangels Zugriff oder Tool-Information fehlt, benenne Quelle, Identifikator, Zeitfenster, Filter, benötigte Felder und die fehlende Voraussetzung.
+
+Wenn der Auftrag auch Lösungsfindung und Verifikation umfasst, übergib den
+validierten RCA-Stand an den
+[RCA-Three-Amigos-Workflow](../rca-three-amigos-resolution/SKILL.md).
+Übermittle Bericht, Scope und Ausgangsrevision, bestätigte Hypothesen und
+Kausalglieder mit Evidenz-IDs, das bereinigte Evidenzregister, offene Grenzen
+und Korrekturoptionen. Bei `inconclusive` übermittle die offenen Erhebungen und
+den Stop-Grund. Die RCA endet weiterhin mit Phase 5.
