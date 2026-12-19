@@ -121,27 +121,40 @@ fn execution(name: &str) -> VerifiedExecution {
 #[ignore = "requires the PostgreSQL Compose service; run tests/scripts/test-postgres.sh"]
 fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
     let config = config();
-    let project = "cg22-credential-boundary";
+    let project = format!(
+        "cg22-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let credential_scope = scope(&format!("{project}-credential-boundary"));
     let mut credential_memory =
         MemoryApplication::new(PostgresMemoryStore::connect_config(&config).unwrap());
-    let mut denied_record = record(project, "denied", "SUCCESS");
+    let mut denied_record = record(credential_scope.as_str(), "denied", "SUCCESS");
     denied_record.source_version = NonEmptyText::new("JWT_SECRET=synthetic-fixture").unwrap();
     assert!(matches!(
         credential_memory.admit(denied_record, id("admit"), at()),
         Err(MemoryError::InvalidRecord)
     ));
     assert!(matches!(
-        credential_memory.inspect(&scope(project), &id("denied"), at()),
+        credential_memory.inspect(&credential_scope, &id("denied"), at()),
         Err(MemoryError::Missing)
     ));
     assert!(
         credential_memory
             .store()
-            .decisions(&scope(project), &id("denied"))
+            .decisions(&credential_scope, &id("denied"))
             .unwrap()
             .is_empty()
     );
-    validated(&mut credential_memory, project, "allowed", "SUCCESS");
+    validated(
+        &mut credential_memory,
+        credential_scope.as_str(),
+        "allowed",
+        "SUCCESS",
+    );
     let credential_experience =
         PostgresExperienceStore::connect_config(&config, RetentionPolicy::default()).unwrap();
     let mut denied_execution = execution("allowed");
@@ -149,13 +162,13 @@ fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
     assert!(matches!(
         credential_experience.record_verified(
             &credential_memory,
-            &scope(project),
+            &credential_scope,
             at(),
             denied_execution
         ),
         Err(PostgresExperienceError::Ineligible)
     ));
-    assert_eq!(credential_experience.count(&scope(project)).unwrap(), 0);
+    assert_eq!(credential_experience.count(&credential_scope).unwrap(), 0);
 
     let connection_string = format!(
         "host=127.0.0.1 port={} user=cognitive_gateway dbname=cognitive_gateway password={}",
@@ -165,18 +178,9 @@ fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
     let alternate_memory = PostgresMemoryStore::connect(&connection_string).unwrap();
     let alternate_experience =
         PostgresExperienceStore::connect(&connection_string, RetentionPolicy::default()).unwrap();
-    assert!(
-        alternate_memory
-            .list(&scope("cg22-empty-scope"))
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        alternate_experience
-            .count(&scope("cg22-empty-scope"))
-            .unwrap(),
-        0
-    );
+    let empty_scope = scope(&format!("{project}-empty"));
+    assert!(alternate_memory.list(&empty_scope).unwrap().is_empty());
+    assert_eq!(alternate_experience.count(&empty_scope).unwrap(), 0);
     assert!(matches!(
         PostgresExperienceStore::connect_config(
             &config,
@@ -187,14 +191,6 @@ fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
         ),
         Err(PostgresExperienceError::InvalidRetention)
     ));
-    let project = format!(
-        "cg22-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
     let project = scope(&project);
     let mut memory = MemoryApplication::new(PostgresMemoryStore::connect_config(&config).unwrap());
     for (name, outcome) in [("a", "SUCCESS"), ("b", "SUCCESS"), ("c", "FAILURE")] {
