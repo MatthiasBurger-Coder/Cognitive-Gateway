@@ -1,6 +1,7 @@
 import argparse
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -296,7 +297,73 @@ def laboratory(checkpoint):
         shutil.rmtree(root)
 
 
-def qualify(output, approval, checkpoint=None):
+class InstalledClient:
+    """Deliver session commands through the installed Codex app-server."""
+
+    def __init__(self, binary, root, launch):
+        helper = pilot.FIXTURES / "tests/scripts/qualify-installed-codex.py"
+        spec = importlib.util.spec_from_file_location("installed_qualification", helper)
+        installed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installed)
+        self.installed = installed
+        self.metadata = root / "installed-mcp-initialize.json"
+        version = subprocess.check_output([str(binary), "--version"], text=True, timeout=10).strip()
+        if not version.startswith("codex-cli "):
+            raise RuntimeError("Unknown installed client")
+        launch = launch.copy()
+        launch[launch.index("--client-name") + 1] = "codex-mcp-client"
+        launch[launch.index("--client-version") + 1] = version.removeprefix("codex-cli ")
+        home = root / "live-codex-home"
+        home.mkdir()
+        proxy = ["-i", sys.executable, str(helper), "--proxy-initialize", str(self.metadata),
+                 str(pilot.BIN / "cg-mcp"), *launch]
+        command = shutil.which("env")
+        (home / "config.toml").write_text(
+            "[mcp_servers.cognitive_gateway]\ncommand = " + json.dumps(command)
+            + "\nargs = " + json.dumps(proxy)
+            + "\nstartup_timeout_sec = 10\ntool_timeout_sec = 45\n[analytics]\nenabled = false\n"
+        )
+        self.app = installed.AppServer(binary, home)
+        try:
+            self.app.call("initialize", {"clientInfo": {"name": "cg_epic08_qualification", "version": "1.0"},
+                                         "capabilities": {"experimentalApi": True}})
+            self.app.notify("initialized")
+            self.thread = self.app.call("thread/start", {
+                "cwd": str(home), "ephemeral": True, "sandbox": "read-only", "approvalPolicy": "never",
+                "baseInstructions": "EPIC-08 qualification: call only the explicit admitted session tools.",
+            })["thread"]["id"]
+            deadline = time.monotonic() + 15
+            while True:
+                status = self.app.call("mcpServerStatus/list", {"threadId": self.thread})
+                server = next(item for item in status["data"] if item["name"] == "cognitive_gateway")
+                if server["runtimeStatus"] != "starting" or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+            if server["runtimeStatus"] != "connected":
+                raise RuntimeError("Installed client could not connect to the qualified gateway")
+            installed.verify_catalog(server["tools"], sessions=True)
+            self.identity = {"version": version, "binary_sha256": installed.native_identity(self.app.process)["sha256"],
+                             "mcp_initialize": json.loads(self.metadata.read_bytes())}
+        except BaseException:
+            self.close()
+            raise
+
+    def initialize(self):
+        return {"result": self.identity}
+
+    def exchange(self, method, params):
+        if method != "tools/call":
+            raise ValueError("Unexpected client operation")
+        return {"result": self.app.call("mcpServer/tool/call", {
+            "threadId": self.thread, "server": "cognitive_gateway",
+            "tool": params["name"], "arguments": params["arguments"],
+        })}
+
+    def close(self):
+        self.app.close()
+
+
+def qualify(output, approval, codex, checkpoint=None):
     assert os.environ["CG_COGNITIVE_TEST_DATABASE"]
     os.environ["CG_QUALIFICATION_BIN_DIR"] = str(pilot.BIN)
     sys.path.insert(0, str(pilot.FIXTURES / "crates/gateway-daemon/tests/support"))
@@ -342,7 +409,7 @@ def qualify(output, approval, checkpoint=None):
         credentials_path.write_bytes(before.encoded(credentials))
         environment = dict(before.legacy.canonical.CHILD_ENV)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        client = before.legacy.Client(launch, environment=environment)
+        client = InstalledClient(codex, root, launch)
         assert "result" in client.initialize()
 
         def call(operation, **inputs):
@@ -414,7 +481,7 @@ def qualify(output, approval, checkpoint=None):
                   "release_candidate": False, "model": "controlled loopback proposal provider",
                   "scope": scope, "repository": pilot.TARGET, "ref": pilot.REF, "marker": MARKER,
                   "revision": revision, "source_dirty": False, "binary_sha256": binaries,
-                  "provider_script_sha256": adapter_digest}
+                  "provider_script_sha256": adapter_digest, "installed_client": client.identity}
         try:
             pending = output.with_name("migrationssystem-procedure-awaiting-approval.json")
             if checkpoint is None:
@@ -430,7 +497,7 @@ def qualify(output, approval, checkpoint=None):
             else:
                 record = json.loads(output.read_bytes())
                 version = json.loads(pending.read_bytes())
-                if record["revision"] != revision or record["binary_sha256"] != binaries or record["provider_script_sha256"] != adapter_digest:
+                if record["revision"] != revision or record["binary_sha256"] != binaries or record["provider_script_sha256"] != adapter_digest or record["installed_client"]["binary_sha256"] != client.identity["binary_sha256"]:
                     raise RuntimeError("Candidate changed since the first session")
                 first = {"session": record["first_run"]["session"], "run": record["first_run"]["proof"]["run"]}
                 registration = {"journal": str(root / "promotion.json"), "version": version,
@@ -494,6 +561,7 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser()
         parser.add_argument("--output", type=Path, required=True)
         parser.add_argument("--approval", type=Path, required=True)
+        parser.add_argument("--codex", type=Path, required=True)
         parser.add_argument("--checkpoint", type=Path)
         args = parser.parse_args()
-        qualify(args.output, args.approval, args.checkpoint)
+        qualify(args.output, args.approval, args.codex.resolve(strict=True), args.checkpoint)
