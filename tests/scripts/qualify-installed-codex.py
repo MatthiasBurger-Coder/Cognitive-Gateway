@@ -111,12 +111,12 @@ class AppServer:
         self.process.stdin.write(json.dumps({'method': method}) + '\n')
         self.process.stdin.flush()
 
-    def call(self, method, params):
+    def call(self, method, params, *, timeout=20):
         self.counter += 1
         command = {'id': self.counter, 'method': method, 'params': params}
         self.process.stdin.write(json.dumps(command) + '\n')
         self.process.stdin.flush()
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

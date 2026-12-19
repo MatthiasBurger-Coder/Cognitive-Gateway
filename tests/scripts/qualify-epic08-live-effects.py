@@ -357,7 +357,7 @@ class InstalledClient:
         return {"result": self.app.call("mcpServer/tool/call", {
             "threadId": self.thread, "server": "cognitive_gateway",
             "tool": params["name"], "arguments": params["arguments"],
-        })}
+        }, timeout=50)}
 
     def close(self):
         self.app.close()
