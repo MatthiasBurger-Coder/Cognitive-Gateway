@@ -159,6 +159,11 @@ fn installed_session_verifies_a_real_mutation_in_an_isolated_git_repository() {
 }
 
 #[test]
+fn installed_followup_reuses_approved_procedure_with_fresh_dispatch_evidence() {
+    run_model("authorized-effect-after-git-procedure-reuse");
+}
+
+#[test]
 fn installed_mutation_with_a_physically_lost_reply_remains_unknown() {
     run_model("authorized-effect-lost-response");
     run_model("authorized-effect-partial-batch");

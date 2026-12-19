@@ -152,11 +152,12 @@ def reconcile(paths):
             'acceptance_manifest_sha256': sha256(MANIFEST)}
 
 
-def closure_claims(text):
+def closure_claims(text, issues=(126, 245)):
     # Include comma/and lists and full URLs, regardless of capitalization or verb tense.
     clauses = re.findall(r'\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s+([^\n;]+)', text, re.I)
+    numbers = '|'.join(str(issue) for issue in issues)
     return {int(number) for clause in clauses for number in re.findall(
-        r'(?:#|https://github\.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/)(126|245)\b', clause)}
+        rf'(?:#|https://github\.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/)({numbers})\b', clause, re.I)}
 
 
 def main():

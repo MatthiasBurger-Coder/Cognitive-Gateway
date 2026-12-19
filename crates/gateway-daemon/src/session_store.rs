@@ -58,6 +58,10 @@ struct Checkpoint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     completed_steps: Vec<CompletedConnectorStep>,
     pending: Option<PendingWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    procedure: Option<SessionProcedureBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    semantic_before_profile: Option<RecordRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     semantic_replies: Vec<SemanticReply>,
     accepted_consent: Option<Grant>,
@@ -199,6 +203,8 @@ impl Checkpoint {
                 PendingInteraction::Semantic(q) => PendingWire::Semantic(q.clone()),
                 PendingInteraction::Consent(a) => PendingWire::Consent(a.clone()),
             }),
+            procedure: c.procedure.clone(),
+            semantic_before_profile: c.semantic_before_profile.clone(),
             semantic_replies: c.semantic_replies.clone(),
             accepted_consent: c.accepted_consent.as_ref().map(|g| Grant {
                 reference: g.record().0.clone(),
@@ -276,6 +282,8 @@ impl Checkpoint {
                 PendingWire::Semantic(q) => PendingInteraction::Semantic(q.clone()),
                 PendingWire::Consent(a) => PendingInteraction::Consent(a.clone()),
             }),
+            procedure: self.procedure.clone(),
+            semantic_before_profile: self.semantic_before_profile.clone(),
             semantic_replies: self.semantic_replies.clone(),
             accepted_consent: self.accepted_consent.as_ref().map(|g| {
                 VerifiedConsent::from_trusted_record(

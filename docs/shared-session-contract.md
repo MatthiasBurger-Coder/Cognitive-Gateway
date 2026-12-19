@@ -91,6 +91,11 @@ fields, fails with `CG_INVALID_INPUT`. Current policy denial uses
 unavailable requested path before it can release work. The structured route
 has its own registration and goal semantics.
 
+Before a clarified session releases work, the coordinator rebuilds the
+questions in reply order and checks their identities against the journal.
+A capture change invalidates the reply even when the new capture resolves
+to the same value.
+
 The application owns one session service used by CLI and Codex. The daemon
 composition root injects current authority, input admission, artifact storage,
 verification, interaction authority and journal ports. Adapters translate commands

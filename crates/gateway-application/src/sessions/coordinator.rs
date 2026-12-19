@@ -42,6 +42,14 @@ pub trait StructuredSessionHost: InteractionAuthorityPort {
     fn semantic_runtime(&self) -> Option<&dyn SemanticClarificationPort> {
         None
     }
+    /// Optional trusted procedure selection for a new session. Eligibility is
+    /// checked by the host and never replaces normal Process/Policy checks.
+    fn select_procedure(
+        &self,
+        _: &SessionCheckpoint,
+    ) -> Result<Option<SessionProcedureBinding>, SessionError> {
+        Ok(None)
+    }
     fn prepare(&self, checkpoint: &SessionCheckpoint) -> Result<PreparedTask, SessionError>;
     fn disclose(&self, owner: &OwnerBinding, session: &SessionId) -> Result<(), SessionError>;
     /// Authenticated operator boundary, separate from client SessionCommand DTOs.
@@ -415,6 +423,11 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         command: CommandId,
     ) -> Result<SessionSnapshot, SessionError> {
         if current.checkpoint.prepared_before.is_some() {
+            if current.checkpoint.semantic_before_profile.is_some()
+                && current.checkpoint.semantic_replies.is_empty()
+            {
+                return self.clarify_prepared_before(&current, Some(command));
+            }
             return self.generate_observed_proposal(current, command);
         }
         if current.checkpoint.pre_execution_goal.is_some() {
@@ -558,9 +571,15 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                 }
                 // No storage callback follows the final fence/time checks.
                 before_fresh_at(&reloaded, final_now)?;
+                if persisted.checkpoint.semantic_before_profile.is_some() {
+                    return self.clarify_prepared_before(&persisted, None);
+                }
                 return Ok(persisted.checkpoint.snapshot);
             }
         };
+        if claim.checkpoint.semantic_before_profile.is_some() {
+            return self.fail(&claim, SessionState::Failed);
+        }
         let (marker, record) = candidate.into_record(&claim.checkpoint, now)?;
         let mut next = claim.checkpoint.clone();
         next.snapshot.state = SessionState::Runnable;
@@ -683,6 +702,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
     ) -> Result<SessionSnapshot, SessionError> {
         if now >= current.checkpoint.budget.deadline_ms {
             return self.fail_with_command(&current, SessionState::Failed, Some(command));
+        }
+        if current.checkpoint.semantic_before_profile.is_some() {
+            self.semantic_before_runtime(&current.checkpoint)?;
         }
         self.revalidate_semantic_replies(&current.checkpoint)?;
         if current.checkpoint.goal.as_connector().is_some() {
@@ -873,6 +895,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             }
             if current.checkpoint.prepared_before.is_some() {
                 load_prepared_before_historical(&self.repository, &current.checkpoint)?;
+                if current.checkpoint.snapshot.state == SessionState::Runnable
+                    && current.checkpoint.semantic_before_profile.is_some()
+                    && current.checkpoint.semantic_replies.is_empty()
+                {
+                    return self.clarify_prepared_before(&current, None);
+                }
                 if let Some(model) = &current.checkpoint.model_proposal {
                     if model.result.is_some() {
                         load_session_proposal(&self.repository, &current.checkpoint)?;
@@ -1046,6 +1074,8 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                 },
                 budget,
                 pending: None,
+                procedure: None,
+                semantic_before_profile: None,
                 semantic_replies: vec![],
                 accepted_consent: None,
                 authority_events: vec![],
@@ -1073,8 +1103,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                     outcome: "UNKNOWN".into(),
                 });
             }
+            initial.procedure = self.host.select_procedure(&initial)?;
             if let Some(runtime) = self.host.semantic_runtime() {
-                self.start_semantics(&mut initial, runtime)?;
+                initial.semantic_before_profile = runtime.before_profile(&initial)?;
+                if initial.semantic_before_profile.is_none() {
+                    self.start_semantics(&mut initial, runtime)?;
+                }
             } else if initial.goal.as_artifact().is_some() {
                 let prepared = self.host.prepare(&initial)?;
                 initial.initial_assessment = Some(assess_initial_goal(

@@ -80,7 +80,76 @@ system run and evidence packaging after both integrations pass. These estimates
 assume existing provider operations and promotion contracts suffice. Provider
 changes or a new storage contract would require separate refinement.
 
+## Parent epic closure review (#271)
+
+A single reviewer checked requirements, architecture, automation and evidence
+against `aceefd6e47e48eab4a0eba2134394a602fcd9b1e` and the local semantic
+revalidation changes. All 73 gates passed for the clean main revision. The
+evidence below retains its original source binding.
+[Rust Quality run](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/50157317179)
+
+Parent closure still requires the installed issue-to-semantics path, the
+approved procedure reuse binding and a system run against a dedicated,
+operator-authorized provider target.
+
+The coordinator regression
+`retained_reply_requires_current_host_and_validation_before_continue` checks
+deadline expiry during both the first and final semantic evaluations. The
+checkpoint, consent state and budget remain intact when continuation returns
+`CG_EXPIRED_INTERACTION`. The local run passed 75 Rust session tests and 13
+rebuilt CLI/MCP executable tests against disposable PostgreSQL. The Rust
+session tests covered 187 of 189 lines in `semantic_session.rs` (98.94%).
+
+Capacity recovery also applies to the installed `PostgresSessionStore`. The
+scope journal keeps up to 64 sessions and 4,096 entries each for command
+outcomes, records and grants. Start returns `CG_LIMIT_EXCEEDED` at the session
+or command cap.
+Terminal sessions still count against capacity across restarts. The recovery
+test in 279-07 frees an in-flight dispatch slot. Capacity reclamation remains
+open and requires a retention contract for evidence, command replay and
+unresolved effects before any journal entries can be removed.
+[#364](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/364)
+
 ## Operator qualification
+
+The issue-backed and procedure-bound profiles are opt-in. The issue intake
+requires a registered atomic export for the exact issue. The standalone GitHub
+reference read is component evidence for that connector. The procedure profile
+requires a separately active single-step procedure and matching fresh Before
+and After evidence. See [profile configuration](shared-session-implementation.md#issue-backed-clarification-and-approved-procedures).
+
+Local verification exercised the retained-read clarification lifecycle, the
+procedure registry refusal and PostgreSQL reload cases, the shipped CLI/MCP
+regression suite, and the isolated Git effect with separate readback. The latter
+uses the controlled provider fixture. The `authorized-effect-after-git-procedure-reuse`
+scenario also exercises the combined path through the shipped host. It binds a
+controlled Issue read to clarification, verifies a real isolated Git write,
+curates the retained experience, then applies a separately approved procedure
+in a second session with new observation and evidence identities. It checks
+that revocation refuses a subsequent start without another provider call.
+This scenario retains `issue-procedure-reuse.json` as `SYNTHETIC` executable
+evidence. The combined live profile remains `NOT_RUN`.
+
+Validate an operator-retained live bundle from outside the release source tree.
+
+```bash
+python3 tests/scripts/qualify-epic08-closure.py --revision "$CG_RELEASE_REVISION" --report /path/to/epic08-release.json
+```
+
+The bundle manifest identifies issue `271`, schema version `1`, the clean
+candidate revision, release status `COMPLETE`, and the `LIVE` `SYSTEM` run.
+It lists passing criteria `279-01` through `279-14` with their artifact names,
+the complete quality summary, and SHA-256 digests for every referenced file.
+The content-free live receipt joins the run, operator approval, client and
+provider profile to the authenticated intake, exact consent, separate causal
+readback, and approved procedure used in the subsequent run. The checker
+verifies those bindings and artifact integrity. The operator retains and
+reviews provider and client records as the source of the receipt.
+
+Pull requests cannot supply their own release authorization. The closure
+workflow rejects automatic closure claims for #271 and #279 when evaluating
+the PR event. Reference those issues in implementation PRs. Record acceptance
+and close the issue separately after reviewing the operator-retained bundle.
 
 Run the existing synthetic gate against a disposable PostgreSQL instance.
 
@@ -96,6 +165,13 @@ Retain the per-file coverage report, transition and recovery results, and
 evidence-resource digest. The installed tests require the disposable database
 to exercise the scenarios. A test invocation that skipped that setup is
 `NOT_RUN` for executable qualification.
+
+For a timeout during an ad hoc parallel run, retain the original diagnostic
+and rerun the affected connector test with its own disposable database and
+other local qualification commands idle. The shared-session gate runs Rust
+tests serially. The connector fixtures still exercise competing coordinators,
+cancellation and withdrawal within a test. Record the original and serial
+results so a passing retry leaves the earlier timeout visible.
 
 The [historical evidence record](issue-279-qualification.json) binds the
 original focused fixtures and authenticated GitHub component read to their

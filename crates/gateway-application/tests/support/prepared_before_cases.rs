@@ -29,6 +29,7 @@ mod prompt_fixture;
 #[derive(Clone, Copy)]
 enum Mode {
     Atomic,
+    IssueSemantics,
     Versioned,
     Bracketed,
     WrongOwner,
@@ -388,6 +389,9 @@ impl StructuredSessionHost for Host<'_> {
     fn goal_observation_runtime(&self) -> Option<&dyn ReadonlyGoalObservationRuntimePort> {
         Some(self)
     }
+    fn semantic_runtime(&self) -> Option<&dyn SemanticClarificationPort> {
+        matches!(self.mode, Mode::IssueSemantics).then_some(self)
+    }
     fn proposal_runtime(&self) -> Option<&dyn SessionProposalRuntimePort> {
         if matches!(self.mode, Mode::EffectClaim) {
             Some(self)
@@ -407,6 +411,99 @@ impl StructuredSessionHost for Host<'_> {
     }
     fn issuer(&self, _: &OwnerBinding, _: &PrincipalId) -> Result<(), SessionError> {
         Err(SessionError::UnsupportedCapability)
+    }
+}
+
+impl SemanticClarificationPort for Host<'_> {
+    fn before_profile(&self, _: &SessionCheckpoint) -> Result<Option<RecordRef>, SessionError> {
+        content_reference("fixture-issue-profile", b"single-issue-read").map(Some)
+    }
+
+    fn evaluate(
+        &self,
+        checkpoint: &SessionCheckpoint,
+        replies: &[SemanticReply],
+    ) -> Result<gateway_application::completeness::CompletenessResult, SessionError> {
+        use gateway_application::{completeness::*, interpretation::*};
+        use gateway_domain::interpretation::{InterpretationContextData, InterpretationValue};
+
+        let before = checkpoint
+            .prepared_before
+            .as_ref()
+            .expect("retained read required");
+        assert_eq!(checkpoint.budget.actions, 1);
+        let data: InterpretationContextData = serde_json::from_str(
+            &include_str!("../../../../tests/fixtures/interpretation-v1/pronoun.json")
+                .replace("project-p", checkpoint.goal.scope().as_str()),
+        )
+        .unwrap();
+        let exemplar = &data.relevant_facts[0];
+        let InterpretationValue::Target(target) = &exemplar.value else {
+            unreachable!()
+        };
+        let query = InterpretationQuery {
+            field: exemplar.field.clone(),
+            expected: ExpectedMeaning::Target(target.kind),
+            expression: ReferenceExpression::Focus,
+            provenance: exemplar.provenance.clone(),
+            span: (0, 1),
+            subject: exemplar.subject.clone(),
+        };
+        let reason = SemanticGapReason::MissingRequiredField;
+        let capture_digest = before.snapshot_digest.to_string();
+        let question = ClarificationQuestion {
+            id: format!("q-{capture_digest}"),
+            field: query.field.clone(),
+            expected: query.expected.clone(),
+            reason,
+            diagnostic: reason.diagnostic_code().into(),
+        };
+        let (decisions, gaps, questions) = if let [reply] = replies {
+            assert_eq!(reply.question.as_str(), question.id);
+            let resolved = InterpretationDecision {
+                context: data.id,
+                revision: data.revision,
+                request: data.binding.request.clone(),
+                field: query.field.clone(),
+                span: query.span,
+                query,
+                capture_digest: capture_digest.clone(),
+                evaluated_at: UnixTimestamp::new(101),
+                selected_tier: None,
+                resolution: SemanticResolution::Resolved(
+                    ResolutionCandidate::new(
+                        *reply.value.clone(),
+                        vec![exemplar.provenance.clone()],
+                    )
+                    .unwrap(),
+                ),
+                trace: vec![],
+                lookup_facts: vec![],
+            };
+            (vec![resolved], vec![], vec![])
+        } else {
+            let gap = KnowledgeGap::new(
+                KnowledgeGapSubject::Request(data.binding.request.clone()),
+                query.field,
+                reason,
+                vec![exemplar.provenance.clone()],
+                KnowledgeResolutionClass::HumanClarification,
+                SemanticFieldRequirement::Mandatory,
+            )
+            .unwrap();
+            (vec![], vec![gap], vec![question])
+        };
+        Ok(CompletenessResult {
+            decisions,
+            gaps,
+            clarification: ClarificationPlan {
+                version: SchemaVersion::V1,
+                binding: data.binding,
+                semantic_revision: before.snapshot_digest.clone(),
+                capture_digest,
+                questions,
+            },
+        })
     }
 }
 fn amounts() -> SessionResourceAmounts {
@@ -674,6 +771,51 @@ fn stored<J: SessionRepositoryPort>(
 }
 fn records(repository: &BoundaryJournal) -> Vec<(OwnerBinding, RecordWrite)> {
     repository.inner.0.lock().unwrap().records.clone()
+}
+
+#[test]
+fn semantic_before_keeps_one_durable_read_across_clarification_and_recovery() {
+    let native = native();
+    let compiled = native.compile().unwrap();
+    let c = coordinator(&compiled, &native, Mode::IssueSemantics);
+    let start = begin(&c);
+    assert_eq!(start.state, SessionState::Runnable);
+    assert_eq!(c.host.calls.get(), 0);
+
+    let paused = acquire(&c, &start).unwrap();
+    assert_eq!(paused.state, SessionState::PendingClarification);
+    assert_eq!(c.recover(&c.host.owner, &paused.session).unwrap(), paused);
+    let pending = stored(&c, &paused.session).checkpoint;
+    let Some(PendingInteraction::Semantic(questions)) = &pending.pending else {
+        panic!("expected a question for the retained read");
+    };
+    let context: gateway_domain::interpretation::InterpretationContextData = serde_json::from_str(
+        &include_str!("../../../../tests/fixtures/interpretation-v1/pronoun.json")
+            .replace("project-p", pending.goal.scope().as_str()),
+    )
+    .unwrap();
+    let answer = SessionCommand::Clarify {
+        at: Mutation {
+            session: paused.session.clone(),
+            command: CommandId::new("answer-issue-question").unwrap(),
+            expected_revision: paused.revision,
+        },
+        pending: questions.pending.id.clone(),
+        answer: ClarificationAnswer::Semantic {
+            question: RecordId::new(&questions.plan.questions[0].id).unwrap(),
+            value: Box::new(context.relevant_facts[0].value.clone()),
+        },
+    };
+    let resumed = c.execute(&c.host.owner, answer).unwrap();
+    assert_eq!(resumed.state, SessionState::Runnable);
+    assert_eq!(resumed.dispatch, paused.dispatch);
+    let checkpoint = stored(&c, &resumed.session).checkpoint;
+    assert_eq!(checkpoint.prepared_before, pending.prepared_before);
+    assert_eq!(checkpoint.budget, pending.budget);
+    assert_eq!(checkpoint.resource_ledger, pending.resource_ledger);
+    assert_eq!(records(&c.repository).len(), 1);
+    assert_eq!(c.host.calls.get(), 1);
+    assert!(checkpoint.accepted_consent.is_none());
 }
 fn tamper_record(
     repository: &BoundaryJournal,

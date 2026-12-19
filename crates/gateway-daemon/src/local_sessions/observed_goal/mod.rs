@@ -15,6 +15,7 @@ pub(in crate::local_sessions) use source::boundary_tests::Fixture as NativeBound
 
 use super::{LocalSessionAccess, registered_connector_goal};
 use crate::codex_workspace::LocalCodexHost;
+pub(super) use claim::now_ms as current_time_ms;
 use gateway_application::sessions::*;
 use std::sync::Arc;
 
@@ -91,17 +92,28 @@ impl ReadonlyGoalObservationRuntimePort for ObservedGoalRuntime {
             .before
             .as_ref()
             .ok_or(SessionError::UnsupportedCapability)?;
-        let consent = host
+        let config = host
             .sessions
             .as_ref()
-            .ok_or(SessionError::UnsupportedCapability)?
-            .consent_required;
+            .ok_or(SessionError::UnsupportedCapability)?;
+        let consent = config.consent_required;
         if defs.runtime.reference()? != captured.runtime
             || world.universe.pin != captured.snapshot.universe().pin
             || world.profile.pin != captured.snapshot.profile().pin
             || context_digest(&defs, consent)? != captured.native_context_digest
         {
             return Err(SessionError::StaleRevision);
+        }
+        if let Some(procedure) = super::procedure::selected(config, cp, true)? {
+            let repository = self.access.selected_repository(&host)?;
+            super::procedure::validate_step(&procedure, &defs)?;
+            super::procedure::validate_evidence(
+                config,
+                &repository,
+                cp,
+                &procedure,
+                &captured.snapshot,
+            )?;
         }
         defs.validate_current_metadata(&self.access.current()?)
     }

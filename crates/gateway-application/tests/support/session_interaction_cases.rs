@@ -10,7 +10,7 @@ pub(super) struct SemanticHost {
     task_drift: AtomicUsize,
     known_target: std::sync::atomic::AtomicBool,
     dependent_field: std::sync::atomic::AtomicBool,
-    expire_during_validation: Mutex<Option<std::sync::Arc<AtomicU64>>>,
+    expire_during_validation: Mutex<Option<(usize, std::sync::Arc<AtomicU64>)>>,
 }
 
 impl InterpretationHost for SemanticHost {
@@ -186,8 +186,12 @@ impl SemanticClarificationPort for SemanticHost {
         )
         .map(|(result, _)| result)
         .map_err(|_| SessionError::InvalidInput);
-        if let Some(clock) = self.expire_during_validation.lock().unwrap().take() {
+        let mut expiration = self.expire_during_validation.lock().unwrap();
+        if let Some((reply_count, clock)) = expiration.as_ref()
+            && *reply_count == replies.len()
+        {
             clock.store(checkpoint.budget.deadline_ms, Ordering::SeqCst);
+            *expiration = None;
         }
         result
     }
@@ -601,6 +605,26 @@ fn retained_reply_requires_current_host_and_validation_before_continue() {
         cp.budget
     );
     host.ignore_replies.store(false, Ordering::SeqCst);
+    host.capture_version.store(1, Ordering::SeqCst);
+    assert_eq!(
+        continue_task(&c, &runnable),
+        Err(SessionError::StaleRevision)
+    );
+    assert_eq!(
+        c.details(&owner(), &pending.session).unwrap().snapshot,
+        runnable
+    );
+    host.capture_version.store(0, Ordering::SeqCst);
+    let restored = c.details(&owner(), &pending.session).unwrap();
+    for reply_count in [0, 1] {
+        *host.expire_during_validation.lock().unwrap() = Some((reply_count, c.host.now.clone()));
+        assert_eq!(
+            continue_task(&c, &runnable),
+            Err(SessionError::ExpiredInteraction)
+        );
+        assert_eq!(c.details(&owner(), &pending.session).unwrap(), restored);
+        c.host.now.store(100, Ordering::SeqCst);
+    }
     assert_eq!(
         continue_task(&c, &runnable).unwrap().state,
         SessionState::PendingConsent
@@ -749,7 +773,7 @@ fn semantic_validation_obeys_the_deadline_at_start_recovery_and_reply_commit() {
     let c = semantic_coordinator();
     let semantic = c.host.semantic.as_ref().unwrap();
     let expire = || {
-        *semantic.expire_during_validation.lock().unwrap() = Some(c.host.now.clone());
+        *semantic.expire_during_validation.lock().unwrap() = Some((0, c.host.now.clone()));
     };
     expire();
     let command = CommandId::new("start").unwrap();
@@ -822,6 +846,13 @@ fn dependent_question_keeps_first_reply_across_recovery_and_revalidates_its_basi
         Err(SessionError::StaleRevision)
     );
     host.ignore_replies.store(false, Ordering::SeqCst);
+    host.capture_version.store(1, Ordering::SeqCst);
+    assert_eq!(
+        c.recover(&owner(), &paused.session),
+        Err(SessionError::StaleRevision)
+    );
+    assert_eq!(questions(&c, &paused), dependent);
+    host.capture_version.store(0, Ordering::SeqCst);
     let resumed = c
         .execute(
             &owner(),
@@ -833,6 +864,10 @@ fn dependent_question_keeps_first_reply_across_recovery_and_revalidates_its_basi
     assert_eq!(actual.semantic_replies.len(), 2);
     assert_eq!(actual.budget, cp.budget);
     assert!(actual.accepted_consent.is_none());
+    assert_eq!(
+        continue_task(&c, &resumed).unwrap().state,
+        SessionState::PendingConsent
+    );
 }
 
 #[test]

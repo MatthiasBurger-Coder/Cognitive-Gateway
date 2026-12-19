@@ -81,10 +81,14 @@ def repin_registry(runtime,docs):
     runtime['documents']=[{'pin':done[name],'path':str(row['path'])} for name,row in docs.items()]
     return runtime
 
-def configure(root, original_input=None):
-    launch, request, intent, root = legacy.configure(root, True, original_input=original_input)
+def configure(root, original_input=None, issue_route=False):
+    launch, request, intent, root = legacy.configure(root, True, original_input=original_input,
+                                                     issue_route=issue_route)
     admission_path=Path(launch[13]); admission=json.loads(admission_path.read_text());entry=admission['mappings'][0]
     runtime=entry['sessions']['observed_goal_runtime'];scope=entry['canonical_scope']
+    capability = 'github.issue.read' if issue_route else 'architecture.dependency-analysis'
+    selector = 'number' if issue_route else 'query'
+    selection = {'kind':'INTEGER','value':271} if issue_route else {'kind':'STRING','value':'project'}
     docs={d['pin']['id']:{'pin':d['pin'],'path':Path(d['path']),'body':json.loads(Path(d['path']).read_text())} for d in runtime['documents']}
     def add(name,contract,body):
         pin={'id':name,'scope':scope,'contract':contract,'contract_version':'1.0','revision':'1','digest':digest(body)}
@@ -100,20 +104,22 @@ def configure(root, original_input=None):
     docs['observed-read-task']['body']['inputs'].sort(key=lambda i:i['role'])
     domain=add('atomic-domain','cg.connector-atomic-version-domain',{'schema_version':'1.0','scope':scope,'scope_target':target,'version_contract':'NON_REUSED_ATOMIC_GLOBAL_EPOCH_V1'})
     def header(name,contract):return {'id':name,'scope':scope,'contract':contract,'contract_version':'1.0','revision':'1'}
-    route_body={'definition':header('atomic-route','cg.scoped-snapshot-read-route'),'authority_domain':domain,'target':{'connector':'example.records','scope':scope},'capability':'architecture.dependency-analysis','class':'read','arguments':{'query':{'kind':'STRING','value':'project'}},'object_reference':'target-project','epoch_argument':None}
+    route_body={'definition':header('atomic-route','cg.scoped-snapshot-read-route'),'authority_domain':domain,'target':{'connector':'example.records','scope':scope},'capability':capability,'class':'read','arguments':{selector:selection},'object_reference':'target-project','epoch_argument':None}
     route=add('atomic-route','cg.scoped-snapshot-read-route',route_body)
     members=[{'object':docs[name]['pin'],'source':'observed.state','source_kind':'TOOL','object_reference':name,'subjects':[s.split('.') for s in subjects],'version_subject':next(s.split('.') for s in subjects if s.endswith('.version')),'route':{'pin':route,'body':copy.deepcopy(route_body)}} for name,subjects in zip(objects,subject_sets)]
     universe=add('atomic-universe','cg.scoped-snapshot-universe',{'definition':header('atomic-universe','cg.scoped-snapshot-universe'),'objects':members})
     profile=add('atomic-profile','cg.scoped-snapshot-profile',{'definition':header('atomic-profile','cg.scoped-snapshot-profile'),'authority_domain':domain,'kind':'ATOMIC_COMPLETE_EXPORT','anchor_source':'observed.state','anchor_source_kind':'TOOL','anchor_route':{'pin':route,'body':copy.deepcopy(route_body)},'epoch_subject':['scope','epoch'],'membership_subject':['scope','membership'],'max_age_seconds':120})
     fields={'first':'state.first','second':'state.second','one_bytes':'state.one.bytes','one_version':'state.one.version','two_bytes':'state.two.bytes','two_version':'state.two.version','hidden_bytes':'state.hidden.bytes','hidden_version':'state.hidden.version','epoch':'scope.epoch','membership':'scope.membership'}
     norm=add('atomic-normalization','cg.connector-normalization',{'schema_version':'1.0','acquisition':{'source_kind':'TOOL','sensitivity':'PUBLIC','authenticated_profile':'records.local','semantics':{'kind':'DIRECT_CURRENT_READ_PROFILE','max_age_seconds':120,'time_basis':'REQUEST_START_LOWER_BOUND'}},'source':'observed.state','object_field':'object','revision_field':'revision','digest_field':None,'fields':fields})
-    provider=add('atomic-provider','cg.connector-atomic-export-provider',{'schema_version':'1.0','scope':scope,'task':runtime['task'],'projection':runtime['projection'],'mapping':runtime['mapping'],'universe':universe,'profile':profile,'route':route,'scope_target':target,'objects':[docs[name]['pin'] for name in objects],'selector_arguments':{'query':'id'},'response':{'object_field':'object','identity_fields':{'id':'id'}},'semantics':'ATOMIC_COMPLETE_EXPORT_V1'})
+    provider=add('atomic-provider','cg.connector-atomic-export-provider',{'schema_version':'1.0','scope':scope,'task':runtime['task'],'projection':runtime['projection'],'mapping':runtime['mapping'],'universe':universe,'profile':profile,'route':route,'scope_target':target,'objects':[docs[name]['pin'] for name in objects],'selector_arguments':{selector:'id'},'response':{'object_field':'object','identity_fields':{'id':'id'}},'semantics':'ATOMIC_COMPLETE_EXPORT_V1'})
     # A single closed primitive raw schema serves explicit goal and world routes.
     schema={'type':'object','properties':{key:{'type':('boolean' if key in ('first','second') else 'integer' if key.endswith('_bytes') else 'string')} for key in ['object','id','revision',*fields]},'required':['object','id','revision',*fields],'additionalProperties':False}
+    if issue_route:
+        schema['properties']['id']['type'] = 'integer'
     tool=json.loads((root/'wire-tool.json').read_text());tool['outputSchema']=schema;(root/'wire-tool.json').write_bytes(encoded(tool))
     docs['manifest']['body']['inventory'][0]['schema_digest']=digest({'discovery_schema_version':'1.0','kind':'tool','entry':tool})
     docs['mapping']['body']['records'][0]['result_schema']=schema
-    runtime['complete_before']={'universe':universe,'profile':profile,'provider':provider,'read':{'mapping_reference':'mapping.read','capability':'architecture.dependency-analysis','source':'observed.state','arguments':{'query':{'kind':'STRING','value':'project'}},'normalization':norm}}
+    runtime['complete_before']={'universe':universe,'profile':profile,'provider':provider,'read':{'mapping_reference':'mapping.read','capability':capability,'source':'observed.state','arguments':{selector:selection},'normalization':norm}}
     runtime=repin_registry(runtime,docs)
     for row in docs.values():row['path'].write_bytes(encoded(row['body']))
     entry['sessions']['observed_goal_runtime']=runtime
@@ -126,7 +132,12 @@ def configure(root, original_input=None):
     epoch='world-epoch-42'
     world={'epoch':epoch,'fields':{'first':True,'second':False,'one_bytes':128,'one_version':'object-v3','two_bytes':4096,'two_version':'object-v9','hidden_bytes':777,'hidden_version':'object-v2','epoch':epoch,'membership':membership}}
     write_world(root,world)
-    (root/'peer.py').write_text(PEER)
+    peer = PEER
+    if issue_route:
+        peer = peer.replace("selector=r['params']['arguments']['query']; assert selector in ('one','two','project')",
+                            "number=r['params']['arguments']['number']; selector={270:'one',271:'project',272:'two'}[number]")
+        peer = peer.replace('id=selector,revision=', 'id=number,revision=')
+    (root/'peer.py').write_text(peer)
     secret='fixture-only-atomic-export-credential'
     (root/'peer-auth.fixture').write_text(secret);(root/'peer-auth.fixture').chmod(0o600)
     credentials=json.loads((root/'credentials.json').read_text());credentials['profiles']['records.local']['environment']={'CG_WORLD_AUTH':secret};(root/'credentials.json').write_bytes(encoded(credentials));(root/'credentials.json').chmod(0o600)

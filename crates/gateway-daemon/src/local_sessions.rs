@@ -8,6 +8,7 @@ mod boundary_tests;
 mod definition_json;
 mod experience;
 mod observed_goal;
+mod procedure;
 mod semantics;
 mod trace;
 use crate::{
@@ -73,6 +74,10 @@ pub(crate) struct SessionAdmission {
     #[serde(default)]
     experience_retention_seconds: Option<u32>,
     #[serde(default)]
+    procedure: Option<procedure::ProcedureAdmission>,
+    #[serde(default)]
+    pause_profile_starts: bool,
+    #[serde(default)]
     observed_goal_runtime: Option<observed_goal::definitions::ReadonlyRuntimeAdmission>,
     #[serde(default)]
     connector_step_runtimes:
@@ -87,6 +92,17 @@ pub(crate) struct SessionAdmission {
 }
 
 impl SessionAdmission {
+    fn semantic_before_profile(
+        &self,
+        checkpoint: &SessionCheckpoint,
+    ) -> Result<Option<RecordRef>, SessionError> {
+        self.semantic_clarification
+            .as_ref()
+            .map_or(Ok(None), |admission| {
+                admission.before_profile(self, checkpoint)
+            })
+    }
+
     fn connector_runtime_for_step(
         &self,
         step: &str,
@@ -671,6 +687,21 @@ impl StructuredSessionHost for LocalSessionHost {
     fn semantic_runtime(&self) -> Option<&dyn SemanticClarificationPort> {
         self.semantic_enabled.then_some(self)
     }
+    fn select_procedure(
+        &self,
+        checkpoint: &SessionCheckpoint,
+    ) -> Result<Option<SessionProcedureBinding>, SessionError> {
+        let host = self.current()?;
+        let config = host.sessions.as_ref().ok_or(SessionError::StaleRevision)?;
+        config
+            .procedure
+            .as_ref()
+            .map(|admission| {
+                let repository = self.access.selected_repository(&host)?;
+                admission.select(config, checkpoint, &repository)
+            })
+            .transpose()
+    }
     fn register_goal(
         &self,
         owner: &OwnerBinding,
@@ -683,6 +714,15 @@ impl StructuredSessionHost for LocalSessionHost {
             .sessions
             .as_ref()
             .ok_or(SessionError::UnsupportedCapability)?;
+        if config.pause_profile_starts
+            && (config.procedure.is_some()
+                || config
+                    .semantic_clarification
+                    .as_ref()
+                    .is_some_and(semantics::SemanticAdmission::uses_issue_before))
+        {
+            return Err(SessionError::AuthorityDenied);
+        }
         match (
             &config.basis,
             &config.connector_goal,

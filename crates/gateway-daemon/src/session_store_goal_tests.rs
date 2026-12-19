@@ -16,6 +16,7 @@ struct GoalHost {
     definitions_changed: Cell<bool>,
     acquisitions: Cell<u64>,
     probe: Option<Box<PreparationProbe>>,
+    procedure: Option<SessionProcedureBinding>,
 }
 fn amounts() -> SessionResourceAmounts {
     SessionResourceAmounts {
@@ -51,6 +52,7 @@ impl GoalHost {
             definitions_changed: Cell::new(false),
             acquisitions: Cell::new(0),
             probe: None,
+            procedure: None,
         }
     }
 }
@@ -104,6 +106,12 @@ impl StructuredSessionHost for GoalHost {
     }
     fn goal_observation_runtime(&self) -> Option<&dyn ReadonlyGoalObservationRuntimePort> {
         Some(self)
+    }
+    fn select_procedure(
+        &self,
+        _: &SessionCheckpoint,
+    ) -> Result<Option<SessionProcedureBinding>, SessionError> {
+        Ok(self.procedure.clone())
     }
     fn prepare(&self, _: &SessionCheckpoint) -> Result<PreparedTask, SessionError> {
         panic!("goal-before route must never compile an artifact/model")
@@ -233,6 +241,67 @@ fn reopen(scope: &ContextScopeId) -> PostgresSessionStore {
         )
         .unwrap(),
     )
+}
+
+#[test]
+fn postgres_keeps_the_selected_procedure_immutable_across_reopen() {
+    use gateway_domain::{ContentDigest, procedure_promotion::ProcedureVersion};
+
+    let Some(repo) = repository() else { return };
+    let mut host = GoalHost::new(repo.store.scope().clone());
+    host.goal = SupportedConnectorGoal::from_host_registration(
+        host.goal.intent().clone(),
+        host.goal.scope().clone(),
+        host.goal.plan().clone(),
+        vec![host.goal.steps()[0].clone()],
+        host.goal.observations().to_vec(),
+    )
+    .unwrap();
+    let binding = SessionProcedureBinding {
+        version: ProcedureVersion {
+            id: ReferenceId::new("approved-procedure").unwrap(),
+            version: 1,
+            digest: ContentDigest::new("a".repeat(64)).unwrap(),
+        },
+        registration: content_reference("configured-procedure", b"pinned-start-profile").unwrap(),
+    };
+    host.procedure = Some(binding.clone());
+    let coordinator = SessionCoordinator::new(repo, host);
+    let start = coordinator
+        .execute(
+            &owner(),
+            SessionCommand::Start {
+                command: CommandId::new("start-with-procedure").unwrap(),
+                intent: coordinator.host.goal.intent().clone(),
+                execution: RequestedExecution {
+                    mode: OperatingMode::Development,
+                    profile: ExecutionProfile::FullPath,
+                },
+            },
+        )
+        .unwrap();
+    let reopened = reopen(coordinator.repository.store.scope());
+    let current = reopened.load(&owner(), &start.session).unwrap();
+    assert_eq!(current.checkpoint.procedure.as_ref(), Some(&binding));
+
+    let mut next = current.checkpoint.clone();
+    next.procedure.as_mut().unwrap().version.version += 1;
+    next.snapshot.revision = next.snapshot.revision.next().unwrap();
+    assert_eq!(
+        reopened.append(
+            &owner(),
+            JournalAppend {
+                session: start.session.clone(),
+                expected_revision: start.revision,
+                fence: current.fence,
+                command: None,
+                next,
+                records: vec![],
+            }
+        ),
+        Err(SessionError::InvalidState)
+    );
+    assert_eq!(reopened.load(&owner(), &start.session).unwrap(), current);
 }
 #[test]
 fn postgres_observed_goal_reopens_native_marker_and_completes_without_reacquisition() {

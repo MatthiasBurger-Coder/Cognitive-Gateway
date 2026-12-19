@@ -611,7 +611,8 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
         }
         let guard = std::sync::Arc::new(GoalClaim::capture(self.access.clone(), checkpoint)?);
         guard.validate_fence(fenced.fence)?;
-        let (_, defs) = metadata(&self.access, checkpoint)?;
+        let (host, defs) = metadata(&self.access, checkpoint)?;
+        self.validate_procedure_before(&host, checkpoint, &defs, before)?;
         let model = registration(&defs)?;
         let ledger = checkpoint
             .resource_ledger
@@ -703,6 +704,12 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
             return Err(SessionError::UnsupportedCapability);
         }
         let (guard, definitions) = self.retained_context(fenced, retained, false)?;
+        self.validate_procedure_before(
+            &guard.current()?,
+            &fenced.checkpoint,
+            &definitions,
+            before,
+        )?;
         let (_, ir, verified) = replay(fenced, before, retained, &guard, &definitions)?;
         guard.validate_durable()?;
         effect_transport::prepare(&fenced.checkpoint, &definitions, &ir, &verified)
@@ -715,6 +722,12 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
         resources: &mut SessionPhaseResources,
     ) -> Result<gateway_application::connector_proposals::ProposalBatch, SessionError> {
         let (guard, definitions) = self.retained_context(fenced, retained, true)?;
+        self.validate_procedure_before(
+            &guard.current()?,
+            &fenced.checkpoint,
+            &definitions,
+            before,
+        )?;
         let (run, ir, verified) = replay(fenced, before, retained, &guard, &definitions)?;
         effect_transport::release(
             &fenced.checkpoint,
@@ -776,6 +789,19 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
                 change_id,
             },
         )?;
+        if checkpoint.procedure.is_some() {
+            let host = guard.current()?;
+            let config = host.sessions.as_ref().ok_or(SessionError::StaleRevision)?;
+            if let Some(procedure) = super::super::procedure::selected(config, checkpoint, false)? {
+                super::super::procedure::validate_evidence(
+                    config,
+                    guard.repository(),
+                    checkpoint,
+                    &procedure,
+                    &after,
+                )?;
+            }
+        }
         Ok(Some((request.clone(), after)))
     }
 
@@ -789,6 +815,30 @@ impl SessionProposalRuntimePort for ObservedGoalRuntime {
 }
 
 impl ObservedGoalRuntime {
+    fn validate_procedure_before(
+        &self,
+        host: &super::LocalCodexHost,
+        checkpoint: &SessionCheckpoint,
+        definitions: &ReadonlyDefinitions,
+        before: &CompleteScopedSnapshot,
+    ) -> Result<(), SessionError> {
+        if checkpoint.procedure.is_some() {
+            let config = host.sessions.as_ref().ok_or(SessionError::StaleRevision)?;
+            if let Some(procedure) = super::super::procedure::selected(config, checkpoint, true)? {
+                let repository = self.access.selected_repository(host)?;
+                super::super::procedure::validate_step(&procedure, definitions)?;
+                super::super::procedure::validate_evidence(
+                    config,
+                    &repository,
+                    checkpoint,
+                    &procedure,
+                    before,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn retained_context(
         &self,
         fenced: &FencedSession,

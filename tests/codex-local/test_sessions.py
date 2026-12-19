@@ -395,9 +395,15 @@ class SharedSessions(unittest.TestCase):
         resolved = self.call(client, request)
         self.assertEqual(resolved['result']['session']['state'], 'runnable')
 
+        advance = self.mutate('continue', resolved, 'seek-consent')
+        capture['revision'] = 'updated-after-reply'
+        self.save()
+        self.assertEqual(self.cli(advance)['diagnostics'], [{'code': 'CG_STALE_REVISION'}])
+        self.assertEqual(self.call(client, advance)['diagnostics'], [{'code': 'CG_STALE_REVISION'}])
+        self.assertEqual(self.call(client, self.inspect(resolved))['result'], resolved['result'])
+        capture['revision'] = previous_revision
         profile = self.config.pop('semantic_clarification')
         self.save()
-        advance = self.mutate('continue', resolved, 'seek-consent')
         self.assertEqual(self.call(client, advance)['diagnostics'], [{'code': 'CG_UNSUPPORTED_CAPABILITY'}])
         self.config['semantic_clarification'] = profile
         self.save()

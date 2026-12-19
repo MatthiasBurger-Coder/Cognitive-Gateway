@@ -54,7 +54,7 @@ class Client(existing.Client):
         assert reply.get('id')==frame['id'],reply
         return reply
 
-def configure(root, multiple, policy_case=None, original_input=None):
+def configure(root, multiple, policy_case=None, original_input=None, issue_route=False):
     repository=root/'project';repository.mkdir()
     setup=root/'setup'
     subprocess.run([str(BIN/'cg-local'),'--setup','--repository',str(repository),'--output',str(setup),'--bin-dir',str(BIN),'--client-name','codex','--client-version','1.0'],check=True,capture_output=True,timeout=20)
@@ -62,6 +62,18 @@ def configure(root, multiple, policy_case=None, original_input=None):
     admission_path=Path(launch[13]); admission=json.loads(admission_path.read_text()); entry=admission['mappings'][0]
     scope='observed-'+uuid.uuid4().hex;entry['canonical_scope']=scope
     catalog=repository/'catalog';shutil.copytree(FIXTURE/'catalog',catalog)
+    read_capability = 'github.issue.read' if issue_route else 'architecture.dependency-analysis'
+    selector = 'number' if issue_route else 'query'
+    selector_type = 'integer' if issue_route else 'string'
+    coordinates = {'project': 271, 'one': 270, 'two': 272}
+    def coordinate(name):
+        return {'kind': 'INTEGER', 'value': coordinates[name]} if issue_route else {'kind': 'STRING', 'value': name}
+    def replace_read(text):
+        return text.replace('architecture.dependency-analysis', read_capability)
+    if issue_route:
+        for path in catalog.rglob('*'):
+            if path.is_file() and path.suffix in ('.json', '.feature'):
+                path.write_text(replace_read(path.read_text()))
     def native(command,**options):
         args=[str(BIN/'cg'),command]
         for key,value in options.items():
@@ -77,13 +89,19 @@ def configure(root, multiple, policy_case=None, original_input=None):
     conditions=[{'id':'first','subject':'state.first','operator':'EQUALS','expected':{'kind':'BOOLEAN','value':True}},{'id':'second','subject':'state.second','operator':'EQUALS','expected':{'kind':'BOOLEAN','value':True}}]
     intent['id']='observed-intent';intent['desired_state'].update(id='observed-full-goal',conditions=conditions,expression={'kind':'ALL','value':[{'kind':'CONDITION','value':c['id']} for c in conditions]})
     context=json.loads((FIXTURE/'context.json').read_text());context['scope']=scope;context['unknown_subjects']=[c['subject'] for c in conditions]
-    rules=json.loads((FIXTURE/'rules.json').read_text());process=json.loads((FIXTURE/'process.json').read_text())
+    rules=json.loads(replace_read((FIXTURE/'rules.json').read_text()));process=json.loads((FIXTURE/'process.json').read_text())
+    if issue_route:
+        process_digest = 'a7ed1893742a3d8a326aeea636e7fe3308fa0f87184eaf5ad50deda9ccd4bcb3'
+        process['instance']['definition_digest'] = process_digest
+        rules['resolution']['required_process']['digest'] = process_digest
     assessment=native('assess',context=context)
     plan=native('plan',context=assessment,intent=intent,catalog=catalog,rules=rules)
     resolved=native('resolve',plan=plan,catalog=catalog,rules=rules,process=process)['resolution'];basis=resolved['basis']
     steps=[step['id'] for step in plan['plan']['steps']];assert len(steps)>=2,plan
-    policy=json.loads((FIXTURE/'policy.json').read_text());facts=copy.deepcopy(policy['steps']['step-condition.0']);policy['basis']=basis;policy['steps']={step:copy.deepcopy(facts) for step in steps}
-    projection=json.loads((FIXTURE/'projection.json').read_text());projection.update(basis=basis,step=steps[0],id='observed-read-context');projection['task']['id']='observed-read-task'
+    policy=json.loads(replace_read((FIXTURE/'policy.json').read_text()));facts=copy.deepcopy(policy['steps']['step-condition.0']);policy['basis']=basis;policy['steps']={step:copy.deepcopy(facts) for step in steps}
+    projection=json.loads(replace_read((FIXTURE/'projection.json').read_text()));projection.update(basis=basis,step=steps[0],id='observed-read-context');projection['task']['id']='observed-read-task'
+    if issue_route:
+        projection['process']['digest'] = process_digest
     compiled=native('compile',plan=plan,catalog=catalog,rules=rules,process=process,policy=policy,projection=projection)
     assert compiled['execution_context']['id']=='observed-read-context',compiled
     if policy_case=='policy-denied':policy['steps'][steps[0]]['authorizations']['architecture.dependency-analysis']='DENIED'
@@ -101,8 +119,8 @@ def configure(root, multiple, policy_case=None, original_input=None):
         path=root/(name+'.json');path.write_bytes(encoded(value));documents.append({'pin':pin,'path':str(path)})
         return pin
     goal_pin=doc('goal','cg.connector-goal',intent); policy_pin=doc('policy','cg.connector-canonical-policy',policy);projection_pin=doc('read-projection','cg.context-projection',projection)
-    def object_doc(name,kind,subjects,coordinate,parent=None):
-        return doc(name,'cg.connector-object',{'schema_version':'1.0','id':name,'revision':'1','scope':scope,'kind':kind,'connector':'example.records','parent_target':parent,'subjects':subjects,'coordinates':{'id':{'kind':'STRING','value':coordinate}},'object_reference':name})
+    def object_doc(name,kind,subjects,coordinate_name,parent=None):
+        return doc(name,'cg.connector-object',{'schema_version':'1.0','id':name,'revision':'1','scope':scope,'kind':kind,'connector':'example.records','parent_target':parent,'subjects':subjects,'coordinates':{'id':coordinate(coordinate_name)},'object_reference':name})
     paths=['state.first','state.second']
     if multiple:
         target=object_doc('target-project','PROJECT',paths,'project')
@@ -113,26 +131,26 @@ def configure(root, multiple, policy_case=None, original_input=None):
     task=json.loads((ROOT/'tests/fixtures/semantic-task-v1/minimal.json').read_text());task['id']='observed-read-task';task['target']={'kind':'PROJECT' if multiple else 'ARTIFACT','reference':target};task['desired_state']=intent['desired_state'];task['output_contract']['schema']=output
     task['inputs']=[{'role':name,'value':{'kind':'REFERENCE','value':obj}} for name,obj in zip(('one','two'),objects)] if multiple else []
     task_pin=doc('observed-read-task','cg.semantic-task',task)
-    result_schema={'type':'object','properties':{'object':{'type':'string'},'id':{'type':'string'},'first':{'type':'boolean'},'second':{'type':'boolean'},'revision':{'type':'string'}},'required':['object','id','first','second','revision'],'additionalProperties':False}
-    wire_tool={'name':'records.read','inputSchema':{'type':'object','properties':{'query':{'type':'string'}},'required':['query'],'additionalProperties':False},'outputSchema':result_schema}
+    result_schema={'type':'object','properties':{'object':{'type':'string'},'id':{'type':selector_type},'first':{'type':'boolean'},'second':{'type':'boolean'},'revision':{'type':'string'}},'required':['object','id','first','second','revision'],'additionalProperties':False}
+    wire_tool={'name':'records.read','inputSchema':{'type':'object','properties':{selector:{'type':selector_type}},'required':[selector],'additionalProperties':False},'outputSchema':result_schema}
     (root/'wire-tool.json').write_text(json.dumps(wire_tool));(root/'state.json').write_text(json.dumps({'first':True,'second':True}));(root/'peer.py').write_text(PEER)
     manifest=json.loads((ROOT/'tests/fixtures/connector-mapping-v1/manifest.json').read_text())['manifest']
     manifest['inventory']=[{'kind':'tool','name':'records.read','capability_mapping_ref':'mapping.read','source_mapping_ref':'mapping.read','schema_digest':digest({'discovery_schema_version':'1.0','kind':'tool','entry':wire_tool})}]
     manifest_pin=doc('manifest','cg.connector-manifest',manifest)
-    mapping={'mapping_version':'1.0','records':[{'capability':'architecture.dependency-analysis','class':'READ','consent':'policy','idempotency':'idempotent','idempotency_key':None,'kind':'tool','name':'records.read','reference':'mapping.read','result_schema':result_schema,'retry_safety':'read_only','side_effects':'none','source':'observed.state'}]}
+    mapping={'mapping_version':'1.0','records':[{'capability':read_capability,'class':'READ','consent':'policy','idempotency':'idempotent','idempotency_key':None,'kind':'tool','name':'records.read','reference':'mapping.read','result_schema':result_schema,'retry_safety':'read_only','side_effects':'none','source':'observed.state'}]}
     if policy_case in ('mapping-consent','forged-consent'):mapping['records'][0]['consent']='required'
     if policy_case in ('mutate-as-read','admin-as-read'):
         mapping['records'][0].update({'class':'MUTATE' if policy_case=='mutate-as-read' else 'ADMIN','side_effects':'mutation' if policy_case=='mutate-as-read' else 'administrative','retry_safety':'never'})
     mapping_pin=doc('mapping','cg.connector-mapping',mapping)
     reads=[];operations=[]
     for i,obj in enumerate(objects):
-        coordinate='one' if i==0 else 'two'
+        coordinate_name='one' if i==0 else 'two'
         fields={('first' if i==0 else 'second'):paths[i]} if multiple else {'first':paths[0],'second':paths[1]}
         normalization={'schema_version':'1.0','acquisition':{'source_kind':'TOOL','sensitivity':'PUBLIC','authenticated_profile':'records.local','semantics':{'kind':'DIRECT_CURRENT_READ_PROFILE','max_age_seconds':120,'time_basis':'REQUEST_START_LOWER_BOUND'}},'source':'observed.state','object_field':'object','revision_field':'revision','digest_field':None,'fields':fields}
         normalization_pin=doc('normalization-'+str(i),'cg.connector-normalization',normalization)
-        read={'mapping_reference':'mapping.read','capability':'architecture.dependency-analysis','source':'observed.state','arguments':{'query':{'kind':'STRING','value':coordinate}},'normalization':normalization_pin}
+        read={'mapping_reference':'mapping.read','capability':read_capability,'source':'observed.state','arguments':{selector:coordinate(coordinate_name)},'normalization':normalization_pin}
         reads += [{'condition':condition['id'],'read':copy.deepcopy(read)} for condition in (conditions[i:i+1] if multiple else conditions)]
-        operations.append({'mapping_reference':'mapping.read','purpose':'FIXED_READ','profile':'EXACT_TASK_OPERANDS_V1','subject':{'kind':'INPUT_REFERENCE','role':coordinate} if multiple else {'kind':'TASK_TARGET'},'object':obj,'selector_arguments':{'query':'id'},'literal_arguments':{},'fixed_arguments':{},'response':{'object_field':'object','identity_fields':{'id':'id'}}})
+        operations.append({'mapping_reference':'mapping.read','purpose':'FIXED_READ','profile':'EXACT_TASK_OPERANDS_V1','subject':{'kind':'INPUT_REFERENCE','role':coordinate_name} if multiple else {'kind':'TASK_TARGET'},'object':obj,'selector_arguments':{selector:'id'},'literal_arguments':{},'fixed_arguments':{},'response':{'object_field':'object','identity_fields':{'id':'id'}}})
     association_pin=doc('association','cg.connector-read-association',{'schema_version':'1.0','scope':scope,'task':task_pin,'projection':projection_pin,'mapping':mapping_pin,'step':steps[0],'connector':'example.records','operations':operations})
     quotes={'schema_version':'1.0','tariff':{'kind':'FIXED_LOCAL_NO_EMBEDDING','discovery_cost_microunits':0,'operation_cost_microunits':0},'manifest':manifest_pin,'mapping':mapping_pin,'cost_unit':'credits','discovery':amount(),'operations':[{'mapping_reference':'mapping.read','amounts':amount()}]}
     quotes_pin=doc('quotes','cg.connector-quotes',quotes)
@@ -142,7 +160,7 @@ def configure(root, multiple, policy_case=None, original_input=None):
     total=amount()
     for _ in objects:total=sum_amounts(total,amount())
     store=root/'store';store.write_text(os.environ['CG_COGNITIVE_TEST_DATABASE']);store.chmod(0o600)
-    entry['sessions']={'store_file':str(store),'intent':intent,'connector_goal':{'plan':runtime['plan'],'steps':[steps[0]],'observations':[{'condition':c['id'],'source':'observed.state','capability':'architecture.dependency-analysis','operation_class':'read'} for c in conditions]},'resource_limits':{'cost_unit':'credits','amounts':total},'observed_goal_runtime':runtime,'execution':runtime['execution'],'max_actions':2,'max_retries':0,'ttl_ms':300000,'consent_required':False,'enabled':True,'issuers':[entry['principal']]}
+    entry['sessions']={'store_file':str(store),'intent':intent,'connector_goal':{'plan':runtime['plan'],'steps':[steps[0]],'observations':[{'condition':c['id'],'source':'observed.state','capability':read_capability,'operation_class':'read'} for c in conditions]},'resource_limits':{'cost_unit':'credits','amounts':total},'observed_goal_runtime':runtime,'execution':runtime['execution'],'max_actions':2,'max_retries':0,'ttl_ms':300000,'consent_required':False,'enabled':True,'issuers':[entry['principal']]}
     if policy_case=='global-consent':entry['sessions']['consent_required']=True
     admission_path.write_text(json.dumps(admission))
     print('NATIVE_PLAN_POLICY_CONTEXT_COMPILED',flush=True)

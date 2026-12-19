@@ -14,6 +14,12 @@ use serde::{Deserialize, Serialize};
 /// Replies are fresh current-input facts with the authenticated owner and
 /// question as provenance. Only disclosure-admitted questions may be returned.
 pub trait SemanticClarificationPort {
+    /// Opt in to clarification from the coordinator's durable Before read.
+    /// The reference identifies the current trusted projection configuration.
+    fn before_profile(&self, _: &SessionCheckpoint) -> Result<Option<RecordRef>, SessionError> {
+        Ok(None)
+    }
+
     fn evaluate(
         &self,
         checkpoint: &SessionCheckpoint,

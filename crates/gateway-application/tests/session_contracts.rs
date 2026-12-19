@@ -716,6 +716,8 @@ fn checkpoint() -> SessionCheckpoint {
         pending: None,
         accepted_consent: None,
         authority_events: vec![],
+        procedure: None,
+        semantic_before_profile: None,
         semantic_replies: vec![],
         selected_source: None,
         artifact: None,

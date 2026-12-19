@@ -2,6 +2,47 @@
 use super::*;
 
 impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H> {
+    pub(super) fn semantic_before_runtime(
+        &self,
+        cp: &SessionCheckpoint,
+    ) -> Result<&dyn SemanticClarificationPort, SessionError> {
+        let runtime = self
+            .host
+            .semantic_runtime()
+            .ok_or(SessionError::UnsupportedCapability)?;
+        if runtime.before_profile(cp)? != cp.semantic_before_profile {
+            return Err(SessionError::StaleRevision);
+        }
+        Ok(runtime)
+    }
+
+    pub(super) fn clarify_prepared_before(
+        &self,
+        current: &FencedSession,
+        command: Option<CommandId>,
+    ) -> Result<SessionSnapshot, SessionError> {
+        let mut next = current.checkpoint.clone();
+        if self.host.now_ms()? >= next.budget.deadline_ms {
+            return self.fail_with_command(current, SessionState::Failed, command);
+        }
+        let runtime = self.semantic_before_runtime(&next)?;
+        let result = runtime.evaluate(&next, &[]);
+        let now = self.host.now_ms()?;
+        if now >= next.budget.deadline_ms || result == Err(SessionError::ExpiredInteraction) {
+            return self.fail_with_command(current, SessionState::Failed, command);
+        }
+        let result = result?;
+        if result.is_complete() {
+            return Err(SessionError::InvalidInteraction);
+        }
+        let revision = next.snapshot.revision.next()?;
+        self.project_semantic_result(&mut next, result, revision, now)?;
+        Ok(self
+            .append(current, command, next, vec![])?
+            .checkpoint
+            .snapshot)
+    }
+
     pub(super) fn start_semantics(
         &self,
         initial: &mut SessionCheckpoint,
@@ -34,17 +75,50 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         cp: &SessionCheckpoint,
     ) -> Result<(), SessionError> {
         if !cp.semantic_replies.is_empty() {
-            let runtime = self
-                .host
-                .semantic_runtime()
-                .ok_or(SessionError::UnsupportedCapability)?;
-            let result = runtime.evaluate(cp, &cp.semantic_replies)?;
-            validate_semantic_scope(&result.clarification.binding, cp.goal.scope())?;
-            if !result.is_complete() || !replies_resolved(&result, &cp.semantic_replies) {
+            let runtime = if cp.semantic_before_profile.is_some() {
+                self.semantic_before_runtime(cp)?
+            } else {
+                self.host
+                    .semantic_runtime()
+                    .ok_or(SessionError::UnsupportedCapability)?
+            };
+            if !self.evaluate_semantic_history(cp, runtime)?.is_complete() {
                 return Err(SessionError::StaleRevision);
             }
         }
         Ok(())
+    }
+
+    fn evaluate_semantic_history(
+        &self,
+        cp: &SessionCheckpoint,
+        runtime: &dyn SemanticClarificationPort,
+    ) -> Result<crate::completeness::CompletenessResult, SessionError> {
+        let mut result = runtime.evaluate(cp, &[])?;
+        validate_semantic_scope(&result.clarification.binding, cp.goal.scope())?;
+        for (index, reply) in cp.semantic_replies.iter().enumerate() {
+            // The question ID commits to the scoped capture and semantic revision.
+            if !result.clarification.questions.iter().any(|question| {
+                question.id == reply.question.as_str()
+                    && question.field == reply.field
+                    && question.expected.accepts(&reply.value)
+            }) {
+                return Err(SessionError::StaleRevision);
+            }
+            if self.host.now_ms()? >= cp.budget.deadline_ms {
+                return Err(SessionError::ExpiredInteraction);
+            }
+            let replies = &cp.semantic_replies[..=index];
+            result = runtime.evaluate(cp, replies)?;
+            validate_semantic_scope(&result.clarification.binding, cp.goal.scope())?;
+            if !replies_resolved(&result, replies) {
+                return Err(SessionError::StaleRevision);
+            }
+        }
+        if self.host.now_ms()? >= cp.budget.deadline_ms {
+            return Err(SessionError::ExpiredInteraction);
+        }
+        Ok(result)
     }
 
     pub(super) fn recover_semantics(
@@ -61,11 +135,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .host
             .semantic_runtime()
             .ok_or(SessionError::UnsupportedCapability)?;
-        let result = runtime.evaluate(&next, &next.semantic_replies)?;
+        let result = self.evaluate_semantic_history(&next, runtime);
         let now = self.host.now_ms()?;
         if now >= next.budget.deadline_ms {
             return self.fail(current, SessionState::Failed);
         }
+        let result = result?;
         if now < questions.pending.expires_at_ms
             && !result.is_complete()
             && result.clarification == questions.plan
@@ -81,9 +156,6 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             != questions.plan.binding.task.as_ref().map(|task| &task.id)
         {
             return Err(SessionError::ScopeDenied);
-        }
-        if !replies_resolved(&result, &next.semantic_replies) {
-            return Err(SessionError::StaleRevision);
         }
         if !result.is_complete() && next.budget.reserve_retry(now).is_err() {
             return self.fail(current, SessionState::Failed);
@@ -152,7 +224,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .semantic_runtime()
             .ok_or(SessionError::UnsupportedCapability)?;
         let reply = questions.reply(answer, cp.goal.scope())?;
-        let fresh = runtime.evaluate(cp, &cp.semantic_replies)?;
+        let fresh = self.evaluate_semantic_history(cp, runtime)?;
         if fresh.is_complete() || fresh.clarification != questions.plan {
             return Err(SessionError::StaleRevision);
         }

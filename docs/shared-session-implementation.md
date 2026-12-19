@@ -185,6 +185,51 @@ The supported profile requires a question before dispatch. The caller supplies
 the exact registered target to resolve it. Connector sessions additionally bind
 that target to the step's pinned semantic task IR.
 
+### Issue-backed clarification and approved procedures
+
+For a single-step connector task with a registered atomic Before/After profile,
+`sessions.semantic_clarification.issue_before` can name an exact GitHub issue.
+It takes `source` (the registered connector source), `number` (a positive issue
+number) and `object` (the exact normalized provider object reference). The
+registered Before route must use `github.issue.read` with exactly that numeric
+`number` argument. Start still takes the admitted Intent with inline task text.
+The first Continue uses the existing fenced, budgeted reader. The coordinator
+commits the Before record before asking a question. Its identity and provider
+version bind the question to the read. The semantic projection consumes the
+issue identity and revision. It uses the registered target as the candidate
+to confirm and keeps provider prose out of the clarification input. Finishing
+clarification preserves the reservation and does not issue effect consent.
+Revalidation checks the retained source version, profile and freshness bounds.
+It does not poll the issue on every clarification or retry.
+
+The provider must supply the complete atomic export required by the registered
+Before/After profile. The standalone GitHub reference adapter's ordinary issue
+read does not itself supply that export. Only an independently qualified
+combined provider profile can be used as live release evidence.
+
+`sessions.procedure` optionally takes an absolute, operator-protected CG-24
+promotion `journal` path and a `version` object with the `id`, `version` and
+`digest` of an active procedure. Set `reference_session` to the verified
+session in the same scope and under the same owner whose curated experience
+the procedure references. The journal must be at most 1,048,575 bytes.
+The single procedure step must match the admitted process version and digest,
+policy, and sole permitted mutation capability. The Before observations must
+satisfy the procedure's applicability and evidence requirements. The separate
+After observation must satisfy its verification evidence requirements. The
+coordinator resolves the required historical record IDs against the reference
+session's retained Before and After records. The corresponding typed claims
+must be present as fresh, independently identified evidence in the new run.
+Provider, source, object, route, and snapshot profile must match. The
+coordinator retains the exact selection and an effect receipt identifies the
+approved procedure that passed these checks. Revocation prevents a new
+dispatch. Recovery can read back an already acknowledged effect using the
+historical definition of the exact selected version.
+
+Set `sessions.pause_profile_starts` to `true` to stop new starts with either
+profile. Keep the existing admission and journal paths accessible until in-flight
+sessions finish or are recovered. Changes to the pinned profile or procedure
+registration fail closed.
+
 The operator supplies the capture through trusted admission. Session commands
 supply replies through the existing question contract. The coordinator repeats
 validation on Continue and before releasing a reserved action. Separate

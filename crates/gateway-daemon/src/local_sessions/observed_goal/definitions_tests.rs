@@ -228,6 +228,8 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
     let intent = Intent::from_json(&std::fs::read_to_string(intent_path).unwrap()).unwrap();
     let config = crate::local_sessions::SessionAdmission {
         semantic_clarification: None,
+        procedure: None,
+        pause_profile_starts: false,
         experience_retention_seconds: None,
         store_file: root.join("database-not-read"),
         intent,

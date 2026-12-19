@@ -35,6 +35,14 @@ pub struct InitialAssessment {
     pub outcome: String,
 }
 
+/// A selection pinned for the run, without granting effect authority.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionProcedureBinding {
+    pub version: gateway_domain::procedure_promotion::ProcedureVersion,
+    pub registration: RecordRef,
+}
+
 /// The recovery adapter persists each field in its own bounded/versioned format.
 /// Rebuilding this typed checkpoint requires the supported-goal validator, full
 /// pending payload and consumed budgets, not the redacted CG-14 diagnostic JSON.
@@ -46,6 +54,8 @@ pub struct SessionCheckpoint {
     pub snapshot: SessionSnapshot,
     pub budget: SessionBudget,
     pub pending: Option<PendingInteraction>,
+    pub procedure: Option<SessionProcedureBinding>,
+    pub semantic_before_profile: Option<RecordRef>,
     pub semantic_replies: Vec<SemanticReply>,
     pub accepted_consent: Option<VerifiedConsent>,
     pub authority_events: Vec<AuthorityEvent>,
@@ -74,9 +84,37 @@ pub enum AuthorityEvent {
 }
 
 impl SessionCheckpoint {
+    fn has_semantic_preparation(&self) -> bool {
+        self.semantic_before_profile.is_some()
+            && self.prepared_before.is_some()
+            && self.snapshot.dispatch_knowledge == DispatchKnowledge::Prepared
+    }
+
     pub fn validate(&self) -> Result<(), SessionError> {
         self.snapshot.validate()?;
         self.budget.validate()?;
+        if self.procedure.as_ref().is_some_and(|binding| {
+            binding.version.version == 0
+                || self
+                    .goal
+                    .as_connector()
+                    .is_none_or(|goal| goal.steps().len() != 1)
+        }) {
+            return Err(SessionError::InvalidState);
+        }
+        if self.semantic_before_profile.is_some()
+            && (self
+                .goal
+                .as_connector()
+                .is_none_or(|goal| goal.steps().len() != 1)
+                || self.pre_execution_goal.is_some()
+                || self.prepared_before.is_none()
+                    && (self.pending.is_some() || !self.semantic_replies.is_empty())
+                || self.semantic_replies.is_empty()
+                    && (self.model_proposal.is_some() || self.effect_claim.is_some()))
+        {
+            return Err(SessionError::InvalidState);
+        }
         match (&self.goal, &self.resource_ledger) {
             (SupportedSessionGoal::Artifact(_), None)
                 if self.pre_execution_goal.is_none()
@@ -169,6 +207,8 @@ impl SessionCheckpoint {
                                     | SessionState::Cancelled
                                     | SessionState::Dispatching
                             ))
+                            && !(self.has_semantic_preparation()
+                                && matches!(self.pending, Some(PendingInteraction::Semantic(_))))
                         || (self.snapshot.state != SessionState::Dispatching
                             && self.lease_until_ms.is_some())
                         || (self.snapshot.state == SessionState::Runnable
@@ -244,7 +284,7 @@ impl SessionCheckpoint {
                 SessionState::PendingClarification,
                 Some(reference),
             ) if &questions.pending == reference
-                && self.snapshot.dispatch.is_none()
+                && (self.snapshot.dispatch.is_none() || self.has_semantic_preparation())
                 && self.accepted_consent.is_none() =>
             {
                 questions.validate_for(self)?;
@@ -381,6 +421,8 @@ impl JournalAppend {
         }
         if self.next.goal != old.goal
             || self.next.initial_assessment != old.initial_assessment
+            || self.next.procedure != old.procedure
+            || self.next.semantic_before_profile != old.semantic_before_profile
             || self.next.execution != old.execution
             || self.next.snapshot.session != old.snapshot.session
             || self.next.snapshot.run != old.snapshot.run
@@ -615,6 +657,9 @@ impl JournalAppend {
             || self.next.resource_ledger != old.resource_ledger
             || self.next.accepted_consent.is_some()
             || self.next.snapshot.dispatch.is_some()
+                && !(old.has_semantic_preparation()
+                    && self.next.has_semantic_preparation()
+                    && self.next.snapshot.dispatch == old.snapshot.dispatch)
             || questions.reply(
                 ClarificationAnswer::Semantic {
                     question: reply.question.clone(),

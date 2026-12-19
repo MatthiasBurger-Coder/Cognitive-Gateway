@@ -48,7 +48,7 @@ impl StoreDefinition {
     }
 }
 
-pub(super) fn now_ms() -> Result<u64, SessionError> {
+pub(in crate::local_sessions) fn now_ms() -> Result<u64, SessionError> {
     u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -111,6 +111,14 @@ impl GoalClaim {
     pub(super) fn repository(&self) -> &PostgresSessionStore {
         &self.repository
     }
+    pub(super) fn validate_procedure(&self, host: &LocalCodexHost) -> Result<(), SessionError> {
+        let cp = &self.expected.checkpoint;
+        if cp.procedure.is_some() {
+            let config = host.sessions.as_ref().ok_or(SessionError::StaleRevision)?;
+            super::super::procedure::selected(config, cp, true)?;
+        }
+        Ok(())
+    }
     pub(super) fn validate_fence(&self, fence: FenceToken) -> Result<(), SessionError> {
         if self.expected.fence != fence {
             return Err(SessionError::StaleRevision);
@@ -147,6 +155,11 @@ impl GoalClaim {
                     .resource_ledger
                     .as_ref()
                     .map(SessionResourceLedger::limits)
+        {
+            return Err(SessionError::StaleRevision);
+        }
+        if checkpoint.semantic_before_profile.is_some()
+            && config.semantic_before_profile(checkpoint)? != checkpoint.semantic_before_profile
         {
             return Err(SessionError::StaleRevision);
         }

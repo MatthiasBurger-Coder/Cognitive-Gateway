@@ -8,7 +8,8 @@ import complete_before_session as before
 CAPABILITY = 'records.update'
 GIT_EFFECT = 'authorized-effect-after-git'
 GIT_SEMANTIC_REVOCATION = 'authorized-effect-after-git-semantic-revocation'
-GIT_CASES = (GIT_EFFECT, GIT_SEMANTIC_REVOCATION)
+GIT_PROCEDURE_REUSE = 'authorized-effect-after-git-procedure-reuse'
+GIT_CASES = (GIT_EFFECT, GIT_SEMANTIC_REVOCATION, GIT_PROCEDURE_REUSE)
 GIT_REF = 'refs/cg/qualified-world'
 WIRE_TOOL = {
     'name': 'records.update',
@@ -61,6 +62,9 @@ for line in sys.stdin:''')
     peer = peer.replace("world=json.loads((root/'atomic-world.json').read_text())", f"""revision=git('rev-parse','--verify',{GIT_REF!r}).decode()
   world=json.loads(git('cat-file','blob',revision))
   world['change_id']=revision""")
+    peer = peer.replace("  world['fields']['two_version']='object-v10'\n  world['epoch']=world['fields']['epoch']='world-epoch-43'", """  epoch=int(world['epoch'].rsplit('-',1)[1])+1
+  world['fields']['two_version']=f'object-v{epoch-33}'
+  world['epoch']=world['fields']['epoch']=f'world-epoch-{epoch}'""")
     peer = peer.replace("  pending=root/'effect.pending';pending.write_text(json.dumps(world));pending.replace(root/'atomic-world.json')", f"""  expected=(root/'provider-initial-revision').read_text()
   assert revision==expected,'provider refused duplicate or stale mutation'
   world.pop('change_id')
@@ -77,13 +81,14 @@ def register(root, entry, runtime, documents, case):
     catalog = Path(entry['canonical']['catalog'])
     skill_path = catalog / 'skills' / 'inspect.json'
     skill = json.loads(skill_path.read_bytes())
+    read_capability = skill['provided_capabilities'][0]['id']
     skill['provided_capabilities'][0]['constraints'] = []
     skill_path.write_bytes(before.encoded(skill))
     mutation = copy.deepcopy(skill['provided_capabilities'][0])
     mutation.update(id=CAPABILITY, **{'class': 'MUTATE'})
     writer = copy.deepcopy(skill)
     writer.update(id='write', name='controlled writer', provided_capabilities=[mutation],
-                  required_capability_ids=['architecture.dependency-analysis'])
+                  required_capability_ids=[read_capability])
     (catalog / 'skills' / 'write.json').write_bytes(before.encoded(writer))
     agent_path = catalog / 'agents' / 'inspector.json'
     agent = json.loads(agent_path.read_bytes())
@@ -91,10 +96,12 @@ def register(root, entry, runtime, documents, case):
     agent_path.write_bytes(before.encoded(agent))
     process_path = catalog / 'processes' / 'inspect.feature'
     process_path.write_text(process_path.read_text().replace(
-        'Given activity inspect requires capability architecture.dependency-analysis',
-        'Given activity inspect requires capability architecture.dependency-analysis\n'
+        f'Given activity inspect requires capability {read_capability}',
+        f'Given activity inspect requires capability {read_capability}\n'
         'Given activity inspect requires capability records.update'))
-    process_digest = '00dca8fdcf88f21d9a52911ae0ce95ad3bca4968de56aa7f9df719e1c5f52764'
+    process_digest = ('e76109b1c7c044568f738d8030247c9c2e54c7a0f5199914bd4130553dc9068c'
+                      if read_capability == 'github.issue.read'
+                      else '00dca8fdcf88f21d9a52911ae0ce95ad3bca4968de56aa7f9df719e1c5f52764')
 
     rules = resources['rules']['document']
     rules['planning']['domain_change'] = CAPABILITY
@@ -219,7 +226,7 @@ def register(root, entry, runtime, documents, case):
     credentials['profiles']['records.local']['tools'].append(WIRE_TOOL['name'])
     (root / 'credentials.json').write_bytes(before.encoded(credentials))
     (root / 'wire-effect.json').write_bytes(before.encoded(write_tool))
-    peer = before.PEER.replace("v={'tools':[tool]}", "v={'tools':[tool,json.loads((root/'wire-effect.json').read_text())]}")
+    peer = (root / 'peer.py').read_text().replace("v={'tools':[tool]}", "v={'tools':[tool,json.loads((root/'wire-effect.json').read_text())]}")
     if case in ('authorized-effect-peer-scope-drift', 'authorized-effect-peer-issuer-drift'):
         drift = "['enabled']=False" if case.endswith('scope-drift') else "['issuers']=[]"
         peer = peer.replace(" m=r['method']", """ m=r['method']

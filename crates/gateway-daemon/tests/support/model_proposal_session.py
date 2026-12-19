@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import complete_before_session as before
+import procedure_reuse_fixture
 import effect_connector_fixture as native_effect
 
 
@@ -579,7 +580,10 @@ def run(case):
             assert self.path == '/v1/chat/completions'
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             store = before.journal(scope)
-            checkpoint = store['sessions'][0]['checkpoint']
+            [checkpoint] = [row['checkpoint'] for row in store['sessions']
+                            if row['checkpoint']['snapshot']['state'] == 'dispatching'
+                            and row['checkpoint'].get('model_proposal') is not None
+                            and row['checkpoint']['model_proposal']['result'] is None]
             assert checkpoint['snapshot']['state'] == 'dispatching'
             assert checkpoint['model_proposal']['result'] is None
             assert checkpoint['prepared_before']['record'] == checkpoint['model_proposal']['before']
@@ -634,8 +638,9 @@ def run(case):
     with tempfile.TemporaryDirectory(prefix='cg274-model-') as temp:
         root = Path(temp)
         git_effect = case in native_effect.GIT_CASES
+        issue_route = case == native_effect.GIT_PROCEDURE_REUSE
         original_input = 'Apply the registered change to that test project' if git_effect else None
-        launch, base, intent, _ = before.configure(root, original_input=original_input)
+        launch, base, intent, _ = before.configure(root, original_input=original_input, issue_route=issue_route)
         if case == 'authorized-effect-wrong-arguments':
             world_path = root / 'atomic-world.json'
             world = json.loads(world_path.read_bytes())
@@ -644,7 +649,7 @@ def run(case):
             world_path.write_bytes(before.encoded(world))
         with ThreadingHTTPServer(('127.0.0.1', 0), Peer) as server:
             scope = register(root, launch, f'http://127.0.0.1:{server.server_port}', case)
-            verified_after = case in ('authorized-effect-after', native_effect.GIT_EFFECT)
+            verified_after = case in ('authorized-effect-after', native_effect.GIT_EFFECT, native_effect.GIT_PROCEDURE_REUSE)
             if verified_after or git_effect:
                 path = Path(launch[13])
                 admission = json.loads(path.read_bytes())
@@ -652,6 +657,9 @@ def run(case):
                 entry['sessions']['experience_retention_seconds'] = 3600
                 if git_effect:
                     profile = registered_target_capture(entry, intent)
+                    if issue_route:
+                        profile['issue_before'] = {'source': 'observed.state', 'number': 271,
+                                                   'object': 'target-project'}
                     entry['sessions']['semantic_clarification'] = profile
                 path.write_bytes(before.encoded(admission))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -728,10 +736,24 @@ def run(case):
                 if verified_after:
                     operator(initial['session'], 'record-experience', 'CG_INVALID_SESSION_STATE')
                 if git_effect:
+                    if issue_route:
+                        assert initial['state'] == 'runnable' and not (root / 'wire.jsonl').exists(), initial
+                        started = before.legacy.call(client, request('continue', {
+                            'session_id': initial['session'], 'expected_revision': initial['revision'],
+                            'command_id': 'capture-issue',
+                        }))['result']
+                        initial = started['session']
                     assert initial['state'] == 'pending_clarification', initial
                     question = started['interaction']['payload']['questions'][0]
-                    assert question['diagnostic'] == 'SEM_AMBIGUOUS_REFERENCE', question
-                    assert not observed_requests and not (root / 'wire.jsonl').exists()
+                    expected_gap = 'SEM_MISSING_REQUIRED_FIELD' if issue_route else 'SEM_AMBIGUOUS_REFERENCE'
+                    assert question['diagnostic'] == expected_gap, question
+                    assert not observed_requests
+                    if issue_route:
+                        transcript = [json.loads(line) for line in (root / 'wire.jsonl').read_text().splitlines()]
+                        assert sum(line.get('params', {}).get('arguments') == {'number': 271} for line in transcript) == 1
+                        assert all(line.get('params', {}).get('name') != 'records.update' for line in transcript)
+                    else:
+                        assert not (root / 'wire.jsonl').exists()
                     clarification = request('clarify', {
                         'session_id': initial['session'], 'expected_revision': initial['revision'],
                         'command_id': 'resolve-target', 'pending_id': initial['pending']['id'],
@@ -741,8 +763,9 @@ def run(case):
                     })
                     initial = before.legacy.call(client, clarification)['result']['session']
                     assert initial['state'] == 'runnable', initial
-                prepared = before.legacy.call(client, request('continue', {'session_id':initial['session'],
-                                'expected_revision':initial['revision'], 'command_id':'capture'}))['result']['session']
+                prepared = initial if issue_route else before.legacy.call(client, request('continue', {
+                    'session_id':initial['session'], 'expected_revision':initial['revision'], 'command_id':'capture',
+                }))['result']['session']
                 assert prepared['state'] == 'runnable' and not observed_requests
                 wire_before = (root / 'wire.jsonl').read_bytes()
                 command = request('continue', {'session_id':prepared['session'], 'expected_revision':prepared['revision'],
@@ -1149,7 +1172,7 @@ def run(case):
                     assert len(updates) == 1, (retained, lines, ''.join(client.errors))
                     assert updates[0]['params']['arguments'] == {'query': 'project'}
                     calls = retained['report']['returned']
-                    if case == native_effect.GIT_EFFECT:
+                    if case in (native_effect.GIT_EFFECT, native_effect.GIT_PROCEDURE_REUSE):
                         revision = native_effect.git_world(root, 'rev-parse', '--verify', native_effect.GIT_REF)
                         initial_revision = (root / 'provider-initial-revision').read_bytes()
                         assert revision != initial_revision
@@ -1178,6 +1201,10 @@ def run(case):
                     assert before.journal(scope) == replay_journal
                     assert (root/'wire.jsonl').read_bytes() == replay_wire
                     assert len(observed_requests) == 1
+                    if case == native_effect.GIT_PROCEDURE_REUSE:
+                        procedure_reuse_fixture.verify(root, Path(launch[13]), scope, client,
+                                                       request, operator, intent, finished, curated)
+                        assert len(observed_requests) == 2
                     if case == native_effect.GIT_EFFECT and (destination := os.environ.get('CG_SESSION_EVIDENCE_DIR')):
                         ref = finished['final_evidence']
                         ids = base['scope']

@@ -40,6 +40,7 @@ struct NativeEffect {
 impl NativeEffect {
     fn current(&self) -> Result<(), SessionError> {
         let host = self.claim.current()?;
+        self.claim.validate_procedure(&host)?;
         self.defs.validate_current_metadata(&host)?;
         self.claim.validate_allocation(&self.allocation)?;
         Ok(())

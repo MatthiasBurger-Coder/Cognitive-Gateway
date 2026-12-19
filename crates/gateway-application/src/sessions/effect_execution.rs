@@ -377,7 +377,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             return Ok((next, records));
         }
         if let Some(receipt) = receipt {
-            let bytes = encoded(&serde_json::json!({
+            let mut proof = serde_json::json!({
                 "contract": "cg.connector-post-effect-goal-verification",
                 "contract_version": "1.0",
                 "owner": cp.owner, "scope": cp.goal.scope(), "session": cp.snapshot.session, "run": cp.snapshot.run,
@@ -390,7 +390,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                 "goal_digest": receipt.goal_digest(), "readset_digest": receipt.readset_digest(),
                 "validation": receipt.validation(), "facts": receipt.facts().iter().map(|id|id.as_str()).collect::<Vec<_>>(),
                 "evidence": receipt.evidence().iter().map(|id|id.as_str()).collect::<Vec<_>>()
-            }))?;
+            });
+            if let Some(procedure) = &cp.procedure {
+                proof["approved_procedure"] = serde_json::to_value(&procedure.version)
+                    .map_err(|_| SessionError::InvalidInput)?;
+            }
+            let bytes = encoded(&proof)?;
             let reference = content_reference(
                 &format!("post-goal-{}", receipt.source_digest().as_str()),
                 &bytes,
