@@ -1,4 +1,5 @@
 //! Filesystem/Git and in-memory vector adapters at the outer retrieval boundary.
+use gateway_application::codex::security::{credential_free_payload, credential_text};
 use gateway_application::ports::outbound::{
     EmbeddingPort, KnowledgeRetrievalPort, RetrievalAttemptFailure,
 };
@@ -20,6 +21,7 @@ use std::{
     cell::RefCell,
     collections::BTreeSet,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Command,
     time::Instant,
@@ -74,6 +76,9 @@ impl RepositoryLexicalAdapter {
     pub fn collect_fragments(
         &self,
     ) -> Result<Vec<(RetrievedFragment, ContextualLocation)>, RetrievalError> {
+        if self.sensitivity == SensitivityClass::Secret {
+            return Ok(Vec::new());
+        }
         let repository_revision = self.git_revision();
         let source_kind = if repository_revision.is_some() {
             SourceKind::Git
@@ -84,10 +89,17 @@ impl RepositoryLexicalAdapter {
         self.walk(&self.root, &mut paths)?;
         let mut fragments = Vec::new();
         for path in paths {
-            let bytes = fs::read(&path).map_err(|_| RetrievalError::ServiceUnavailable)?;
-            let Ok(content) = String::from_utf8(bytes.clone()) else {
+            let mut bytes = Vec::new();
+            fs::File::open(&path)
+                .map_err(|_| RetrievalError::ServiceUnavailable)?
+                .take(MAX_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| RetrievalError::ServiceUnavailable)?;
+            if bytes.len() as u64 > MAX_FILE_BYTES || !credential_free_payload(&bytes) {
                 continue;
-            };
+            }
+            let snapshot = digest(&bytes);
+            let content = String::from_utf8(bytes).map_err(|_| RetrievalError::InvalidResult)?;
             if content.trim().is_empty() {
                 continue;
             }
@@ -98,7 +110,9 @@ impl RepositoryLexicalAdapter {
                 .to_str()
                 .ok_or(RetrievalError::InvalidResult)?
                 .replace('\\', "/");
-            let snapshot = digest(&bytes);
+            if credential_text(&relative) {
+                continue;
+            }
             let path_id = format!(
                 "{}-{}",
                 self.source.as_str(),
@@ -414,6 +428,9 @@ impl RetrievalSourceAdapter for VectorIndexAdapter<'_> {
         let mut scores = std::collections::BTreeMap::new();
         for query in &request.input().queries {
             let content = query.0.as_str();
+            if !credential_free_payload(content.as_bytes()) {
+                return Err(RetrievalError::InvalidPlan);
+            }
             let query_fragment = RetrievedFragment {
                 id: ReferenceId::new(format!("query-{}", digest(content.as_bytes()).as_str()))
                     .map_err(|_| RetrievalError::InvalidResult)?,
@@ -564,6 +581,13 @@ impl KnowledgeRetrievalPort for FederatedRetrievalPort<'_> {
             .is_none_or(|total| total > input.budget.tokens.0)
         {
             return Err(RetrievalError::BudgetExceeded);
+        }
+        if input
+            .queries
+            .iter()
+            .any(|query| !credential_free_payload(query.0.as_str().as_bytes()))
+        {
+            return Err(RetrievalError::InvalidPlan);
         }
         let reserved_context = input
             .budget

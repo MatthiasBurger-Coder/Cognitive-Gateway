@@ -161,6 +161,10 @@ impl Server {
         correlation: &str,
         started: Instant,
     ) -> Result<(), TransportError> {
+        if !security::credential_free(&response) {
+            self.metrics.rejected += 1;
+            response = diagnostic(Value::Null, "CG_POLICY_DENIED", correlation);
+        }
         if let Some(result) = response.get_mut("result") {
             result["_meta"] = json!({"cg/correlation_id":correlation});
         } else if response["error"].is_object() {

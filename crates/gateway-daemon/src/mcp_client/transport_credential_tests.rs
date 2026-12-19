@@ -112,6 +112,14 @@ fn redactor_removes_canary_secrets_from_adapter_diagnostics() {
     );
     assert!(!safe.contains("token-abc"));
     assert!(!safe.contains("password xyz"));
+    let overlap = SecretRedactor::new(["short", "short-long"]);
+    assert_eq!(overlap.redact("error short-long"), "error [REDACTED]");
+    assert_eq!(overlap.redact("error AKIAZZZZZZZZZZZZZZZZ"), "[REDACTED]");
+    let contained = SecretRedactor::new(["Synthetic"]);
+    assert_eq!(
+        contained.redact("error ghp_ThisIsOnlyASyntheticFixture123456"),
+        "[REDACTED]"
+    );
 }
 
 #[test]

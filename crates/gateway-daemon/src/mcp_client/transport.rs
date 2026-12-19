@@ -48,21 +48,54 @@ pub struct ReloadableCredentialResolver {
 }
 /// Explicit value redactor for adapters that must retain provider diagnostics.
 /// It owns copies of secret values and exposes only the redacted projection.
-pub struct SecretRedactor(Vec<String>);
+pub struct SecretRedactor(Option<Vec<String>>);
 impl SecretRedactor {
     pub fn new<'a>(secrets: impl IntoIterator<Item = &'a str>) -> Self {
-        Self(
-            secrets
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        )
+        let mut values = Vec::new();
+        let mut remaining = 65_536usize;
+        for secret in secrets.into_iter().filter(|s| !s.is_empty()) {
+            let Some(budget) = remaining.checked_sub(secret.len()) else {
+                return Self(None);
+            };
+            if values.len() == 64 {
+                return Self(None);
+            }
+            values.push(secret.to_owned());
+            remaining = budget;
+        }
+        Self(Some(values))
     }
+
     pub fn redact(&self, input: &str) -> String {
-        self.0.iter().fold(input.to_owned(), |text, secret| {
-            text.replace(secret, "[REDACTED]")
-        })
+        use gateway_application::codex::security::{REDACTED, credential_text, redact_diagnostic};
+
+        let Some(secrets) = &self.0 else {
+            return REDACTED.to_owned();
+        };
+        if credential_text(input) {
+            return REDACTED.to_owned();
+        }
+        let mut spans = Vec::new();
+        for secret in secrets {
+            for (start, _) in input.match_indices(secret) {
+                if spans.len() == 8_192 {
+                    return REDACTED.to_owned();
+                }
+                spans.push((start, start + secret.len()));
+            }
+        }
+        spans.sort_unstable();
+        let mut output = String::new();
+        let mut end = 0;
+        for (start, next_end) in spans {
+            if start >= end {
+                output.push_str(&input[end..start]);
+                output.push_str(REDACTED);
+            }
+            end = end.max(next_end);
+        }
+        output.push_str(&input[end..]);
+        redact_diagnostic(&output).to_owned()
     }
 }
 impl ReloadableCredentialResolver {

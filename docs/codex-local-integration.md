@@ -179,10 +179,21 @@ sensitive data, provider credentials and deterministic execution results.
 | Prompt injection posing as policy | Model/retrieved input stays non-authoritative; CG-owned policy/consent only | #239, #242, #245 |
 | Mutation disguised as Inspect/discovery | Complete capability closure and policy gates; discovery grants nothing | #242, #245 |
 | Credential leaks via environment/config/output/logs | No-key launch/input contract, sensitivity filters, no raw persistence | #241, #245 |
+| Credential echo in a tool result, indexed document or session evidence | Inspect a bounded response before normalization, skip repository matches before embedding and refuse affected journal writes. Operators receive stable error codes and should correct source classification or remove credentials at the source. | #307, #322 |
 | Replay/stale Allow or consent | Current authority revalidation; reports are not execution tokens | #240, #242, #245 |
 | External connector authority laundering | Separate EPIC-07 ports; evidence grants no client permission | #239, #242, #245 |
 | Duplicate mutations or exhaustion after disconnect/retry | Bounded runtime, explicit outcome/retry semantics, no guessed replay | #243, #245 |
 | Provider/protocol coupling in core | Dependency allowlist and module/type review | #236, #245 |
+
+### Credential regression evidence for HARD-16 (#322)
+
+| Requirement | Executable check |
+| --- | --- |
+| Credential formats, malformed payloads, Unicode and scanner limits | Application library tests in codex::security |
+| Tool-result and split-text denial before normalization | Daemon library test protocol_result_secret_scan_covers_nested_tool_and_resource_values and the real stdio credential-echo test in mcp_client |
+| Credential-free responses and runtime logs | Integration test real_stdio_credentials_in_requests_and_auth_failures_never_reach_output in local_mcp |
+| Journal rejects a credential-bearing native read before persisting evidence | PostgreSQL test credential_like_native_data_is_denied_before_the_session_record_is_persisted |
+| Credential-bearing files and paths are excluded before indexing | Integration test repository_omits_credential_content_and_paths_before_indexing in retrieval |
 
 ## Crate and module dependency rules
 
