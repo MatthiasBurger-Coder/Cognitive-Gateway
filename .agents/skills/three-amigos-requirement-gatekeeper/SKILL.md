@@ -11,6 +11,11 @@ the user's existing authorization limits. Begin production implementation after
 the affected slice is ready. Get authorization for external writes such as
 creating or closing issues.
 
+For an incident assignment spanning RCA, causal repair selection, and verified
+closure, use [RCA-driven Three Amigos resolution](../rca-three-amigos-resolution/SKILL.md).
+It supplies incident-specific roles and gates while reusing this review's
+evidence, readiness, and completion rules.
+
 For small, local slices, keep each phase compact and record only relevant
 criteria, claims, examples, and dependencies. Use the full workflow for
 cross-plane integrations and epics. Apply the same three-role participation,
