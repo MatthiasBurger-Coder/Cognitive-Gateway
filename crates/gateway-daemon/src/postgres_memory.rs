@@ -1,5 +1,8 @@
 //! Durable governed-memory projection for reference-only experience payloads.
-use gateway_application::memory::{CurationDecision, MemoryError, MemoryStore};
+use gateway_application::{
+    codex::security::{credential_free_payload, credential_text},
+    memory::{CurationDecision, MemoryError, MemoryStore},
+};
 use gateway_domain::{
     ContextScopeId, ReferenceId,
     memory::{CurationState, ExperienceRecord, MEMORY_SCHEMA_VERSION, MemoryEntry, MemoryPayload},
@@ -178,6 +181,16 @@ impl MemoryStore for PostgresMemoryStore {
             return Err(MemoryError::InvalidRecord);
         }
         let record_json = encode(&entry)?;
+        let decision_json = serde_json::to_string(&decision).map_err(|_| MemoryError::Storage)?;
+        if !credential_free_payload(record_json.as_bytes())
+            || !credential_free_payload(decision_json.as_bytes())
+            || entry
+                .superseded_by
+                .as_ref()
+                .is_some_and(|id| credential_text(id.as_str()))
+        {
+            return Err(MemoryError::InvalidRecord);
+        }
         let mut client = self.client.lock().map_err(|_| MemoryError::Storage)?;
         let mut tx = client.transaction().map_err(|_| MemoryError::Storage)?;
         tx.query_one(
@@ -213,7 +226,6 @@ impl MemoryStore for PostgresMemoryStore {
                 },
             );
         }
-        let decision_json = serde_json::to_string(&decision).map_err(|_| MemoryError::Storage)?;
         tx.execute("INSERT INTO cg_memory_decisions (scope,id,output_revision,decision_json) VALUES ($1,$2,$3,$4)",
             &[&decision.scope.as_str(), &decision.id.as_str(), &revision, &decision_json])
             .map_err(|_| MemoryError::Storage)?;

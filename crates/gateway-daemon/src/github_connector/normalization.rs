@@ -93,6 +93,7 @@ impl ConnectorResultNormalizer for GitHubResultNormalizer {
                     Error::SessionDenied(ConnectorFailureCode::RateLimited)
                 }
                 Some("CONNECTOR_UNAVAILABLE") => Error::Unavailable,
+                Some("CONNECTOR_SECRET_DISCLOSURE") => Error::SecretDisclosure,
                 _ => Error::Schema,
             });
         }

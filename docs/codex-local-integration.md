@@ -191,8 +191,10 @@ sensitive data, provider credentials and deterministic execution results.
 | --- | --- |
 | Credential formats, malformed payloads, Unicode and scanner limits | Application library tests in codex::security |
 | Tool-result and split-text denial before normalization | Daemon library test protocol_result_secret_scan_covers_nested_tool_and_resource_values and the real stdio credential-echo test in mcp_client |
+| Standalone GitHub MCP refuses credential-bearing provider output and sanitizes response IDs | Daemon library test stdio_refuses_provider_credentials_and_sanitizes_credential_bearing_request_ids |
 | Credential-free responses and runtime logs | Integration test real_stdio_credentials_in_requests_and_auth_failures_never_reach_output in local_mcp |
 | Journal rejects a credential-bearing native read before persisting evidence | PostgreSQL test credential_like_native_data_is_denied_before_the_session_record_is_persisted |
+| Reference-only memory and verified experience reject credential-bearing records and curation decisions | PostgreSQL integration test postgres_round_trip_revalidates_and_preserves_negative_evidence in postgres_experience |
 | Credential-bearing files and paths are excluded before indexing | Integration test repository_omits_credential_content_and_paths_before_indexing in retrieval |
 
 ## Crate and module dependency rules
