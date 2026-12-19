@@ -3,6 +3,11 @@
 Use when a client, adapter, service facade or runtime is being integrated, or
 when an epic appears complete because its children are closed.
 
+Use this reference in the [Three Amigos workflow](../SKILL.md). The analyst
+maps acceptance criteria to user outcomes, the architect traces the delivered
+path and prerequisite ownership, and QA checks what the evidence exercises.
+Cross-check those findings before deciding readiness or completion.
+
 ## Inspect runtime wiring, not just interfaces
 
 Record the actual entrypoint and composition root, the concrete host created by
