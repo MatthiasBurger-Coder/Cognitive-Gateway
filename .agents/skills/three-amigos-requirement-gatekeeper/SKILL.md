@@ -33,7 +33,8 @@ in other repositories. For integration or completion reviews, read
 ## Phase 2 — Three Amigos subagent analysis
 
 When delegation is available and permitted, spawn exactly three dedicated
-subagents, one per role, and keep their handles for phases 3 and 6. Start the
+subagents, one per role, and keep their handles for the phase 3 cross-check.
+Follow phase 6 for reviewer assignment at completion. Start the
 initial investigations independently. Give each the common intake, permitted
 tools and scope, and the shared output contract below. Ask them to inspect
 primary sources themselves. Keep coordination and the final decision with the
