@@ -550,6 +550,32 @@ def revoke_semantics_during_claim(scope, admission_file, client, release, root):
         root / 'provider-initial-revision').read_bytes()
 
 
+def interrupt_issue_question_commit(scope, capture):
+    # Fail the question write while allowing the complete Before to persist.
+    assert scope.replace('-', '').isalnum()
+    trigger = 'issue_question_' + scope.replace('-', '_')
+    before.legacy.sql(f"""
+        CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.scope='{scope}' AND NEW.kind='task-sessions-v2'
+            AND NEW.payload::jsonb #>> '{{sessions,0,checkpoint,snapshot,state}}' = 'pending_clarification' THEN
+            RAISE EXCEPTION 'qualification interrupted the issue question commit';
+          END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER {trigger} BEFORE UPDATE ON cg_cognitive_journals
+          FOR EACH ROW EXECUTE FUNCTION {trigger}();
+    """)
+    try:
+        capture()
+    finally:
+        before.legacy.sql(f'DROP TRIGGER {trigger} ON cg_cognitive_journals; DROP FUNCTION {trigger}();')
+    checkpoint = before.journal(scope)['sessions'][0]['checkpoint']
+    assert checkpoint['snapshot']['state'] == 'runnable', checkpoint
+    assert checkpoint['prepared_before'] and not checkpoint.get('semantic_replies'), checkpoint
+    return checkpoint['snapshot']
+
+
 def fail_experience_write(scope, table, write):
     assert scope.replace('-', '').isalnum() and table in ('cg_memory_entries', 'cg_verified_executions')
     trigger = 'failed_experience_' + scope.replace('-', '_')
@@ -638,9 +664,14 @@ def run(case):
     with tempfile.TemporaryDirectory(prefix='cg274-model-') as temp:
         root = Path(temp)
         git_effect = case in native_effect.GIT_CASES
-        issue_route = case == native_effect.GIT_PROCEDURE_REUSE
+        issue_route = case in native_effect.GIT_ISSUE_CASES
         original_input = 'Apply the registered change to that test project' if git_effect else None
         launch, base, intent, _ = before.configure(root, original_input=original_input, issue_route=issue_route)
+        if case == native_effect.GIT_ISSUE_SATISFIED:
+            world_path = root / 'atomic-world.json'
+            world = json.loads(world_path.read_bytes())
+            world['fields']['second'] = True
+            world_path.write_bytes(before.encoded(world))
         if case == 'authorized-effect-wrong-arguments':
             world_path = root / 'atomic-world.json'
             world = json.loads(world_path.read_bytes())
@@ -649,7 +680,8 @@ def run(case):
             world_path.write_bytes(before.encoded(world))
         with ThreadingHTTPServer(('127.0.0.1', 0), Peer) as server:
             scope = register(root, launch, f'http://127.0.0.1:{server.server_port}', case)
-            verified_after = case in ('authorized-effect-after', native_effect.GIT_EFFECT, native_effect.GIT_PROCEDURE_REUSE)
+            verified_after = case in ('authorized-effect-after', native_effect.GIT_EFFECT,
+                                      native_effect.GIT_PROCEDURE_REUSE)
             if verified_after or git_effect:
                 path = Path(launch[13])
                 admission = json.loads(path.read_bytes())
@@ -738,10 +770,38 @@ def run(case):
                 if git_effect:
                     if issue_route:
                         assert initial['state'] == 'runnable' and not (root / 'wire.jsonl').exists(), initial
-                        started = before.legacy.call(client, request('continue', {
+                        capture = request('continue', {
                             'session_id': initial['session'], 'expected_revision': initial['revision'],
                             'command_id': 'capture-issue',
-                        }))['result']
+                        })
+                        if case == native_effect.GIT_ISSUE_SATISFIED:
+                            refused = before.legacy.call(client, capture)['result']['session']
+                            assert refused['state'] == 'failed' and not refused['final_evidence'], refused
+                            calls = [json.loads(line).get('params', {}).get('name')
+                                     for line in (root / 'wire.jsonl').read_text().splitlines()]
+                            assert 'records.update' not in calls and not observed_requests, calls
+                            print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
+                            return
+                        if case == native_effect.GIT_PROCEDURE_REUSE:
+                            started = before.legacy.call(client, capture)['result']
+                        else:
+                            def interrupt_capture():
+                                rejected = before.legacy.call(client, capture, 'error')
+                                assert rejected['diagnostics'] == [{'code': 'CG_STORAGE_UNAVAILABLE'}], rejected
+                            durable = interrupt_issue_question_commit(scope, interrupt_capture)
+                            retained_wire = (root / 'wire.jsonl').read_bytes()
+                            if case == native_effect.GIT_ISSUE_REVOCATION:
+                                resumed = operator(durable['session'], 'recover')['session']
+                                started = before.legacy.call(client, request('inspect', {
+                                    'session_id': resumed['session'],
+                                }))['result']
+                                assert started['session'] == resumed
+                            else:
+                                started = before.legacy.call(client, request('continue', {
+                                    'session_id': durable['session'], 'expected_revision': durable['revision'],
+                                    'command_id': 'resume-issue-clarification',
+                                }))['result']
+                            assert (root / 'wire.jsonl').read_bytes() == retained_wire
                         initial = started['session']
                     assert initial['state'] == 'pending_clarification', initial
                     question = started['interaction']['payload']['questions'][0]
@@ -754,6 +814,10 @@ def run(case):
                         assert all(line.get('params', {}).get('name') != 'records.update' for line in transcript)
                     else:
                         assert not (root / 'wire.jsonl').exists()
+                    if case == native_effect.GIT_ISSUE_CONTINUE:
+                        assert before.journal(scope)['sessions'][0]['checkpoint']['prepared_before']
+                        print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
+                        return
                     clarification = request('clarify', {
                         'session_id': initial['session'], 'expected_revision': initial['revision'],
                         'command_id': 'resolve-target', 'pending_id': initial['pending']['id'],
@@ -946,8 +1010,10 @@ def run(case):
                         drifted = json.loads(tool_path.read_bytes())
                         drifted['inputSchema']['description'] = 'new inventory identity'
                         tool_path.write_bytes(before.encoded(drifted))
-                    if case in ('authorized-effect-peer-scope-drift', 'authorized-effect-peer-issuer-drift'):
-                        (root/'drift-admission').write_text(Path(launch[13]).name)
+                    if case == native_effect.GIT_ISSUE_REVOCATION:
+                        (root / 'drift-admission').write_text(str(Path(launch[13]).relative_to(root)))
+                    elif case in ('authorized-effect-peer-scope-drift', 'authorized-effect-peer-issuer-drift'):
+                        (root / 'drift-admission').write_text(Path(launch[13]).name)
                     release = request('continue', {
                         'session_id': approved['session'], 'expected_revision': approved['revision'],
                         'command_id': 'release-connector-effect',
@@ -1146,10 +1212,17 @@ def run(case):
                         print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                         return
                     if case in ('authorized-effect-inventory-drift', 'authorized-effect-peer-scope-drift',
-                                'authorized-effect-peer-issuer-drift'):
+                                'authorized-effect-peer-issuer-drift', native_effect.GIT_ISSUE_REVOCATION):
                         assert not updates, updates
                         assert retained['report'] is None
-                        assert json.loads((root/'atomic-world.json').read_text())['fields']['second'] is False
+                        if case == native_effect.GIT_ISSUE_REVOCATION:
+                            current_admission = json.loads(Path(launch[13]).read_bytes())
+                            current_profile = current_admission['mappings'][0]['sessions']['semantic_clarification']
+                            assert current_profile['target'] != profile['target'], current_profile['target']
+                            assert native_effect.git_world(root, 'rev-parse', '--verify', native_effect.GIT_REF) == (
+                                root / 'provider-initial-revision').read_bytes()
+                        else:
+                            assert json.loads((root/'atomic-world.json').read_text())['fields']['second'] is False
                         print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                         return
                     if case in ('authorized-effect-lost-response', 'authorized-effect-partial-batch'):

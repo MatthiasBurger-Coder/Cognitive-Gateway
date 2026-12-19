@@ -164,6 +164,21 @@ fn installed_followup_reuses_approved_procedure_with_fresh_dispatch_evidence() {
 }
 
 #[test]
+fn installed_issue_session_retries_the_question_without_rereading_the_provider() {
+    run_model("authorized-effect-after-git-issue-continue");
+}
+
+#[test]
+fn installed_issue_session_recovers_the_question_and_fences_profile_drift() {
+    run_model("authorized-effect-after-git-issue-revocation");
+}
+
+#[test]
+fn installed_issue_session_refuses_completion_without_bound_clarification() {
+    run_model("authorized-effect-after-git-issue-satisfied");
+}
+
+#[test]
 fn installed_mutation_with_a_physically_lost_reply_remains_unknown() {
     run_model("authorized-effect-lost-response");
     run_model("authorized-effect-partial-batch");

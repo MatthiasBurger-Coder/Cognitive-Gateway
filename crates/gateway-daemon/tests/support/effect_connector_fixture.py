@@ -9,7 +9,11 @@ CAPABILITY = 'records.update'
 GIT_EFFECT = 'authorized-effect-after-git'
 GIT_SEMANTIC_REVOCATION = 'authorized-effect-after-git-semantic-revocation'
 GIT_PROCEDURE_REUSE = 'authorized-effect-after-git-procedure-reuse'
-GIT_CASES = (GIT_EFFECT, GIT_SEMANTIC_REVOCATION, GIT_PROCEDURE_REUSE)
+GIT_ISSUE_REVOCATION = 'authorized-effect-after-git-issue-revocation'
+GIT_ISSUE_SATISFIED = 'authorized-effect-after-git-issue-satisfied'
+GIT_ISSUE_CONTINUE = 'authorized-effect-after-git-issue-continue'
+GIT_ISSUE_CASES = (GIT_PROCEDURE_REUSE, GIT_ISSUE_REVOCATION, GIT_ISSUE_SATISFIED, GIT_ISSUE_CONTINUE)
+GIT_CASES = (GIT_EFFECT, GIT_SEMANTIC_REVOCATION, *GIT_ISSUE_CASES)
 GIT_REF = 'refs/cg/qualified-world'
 WIRE_TOOL = {
     'name': 'records.update',
@@ -227,8 +231,13 @@ def register(root, entry, runtime, documents, case):
     (root / 'credentials.json').write_bytes(before.encoded(credentials))
     (root / 'wire-effect.json').write_bytes(before.encoded(write_tool))
     peer = (root / 'peer.py').read_text().replace("v={'tools':[tool]}", "v={'tools':[tool,json.loads((root/'wire-effect.json').read_text())]}")
-    if case in ('authorized-effect-peer-scope-drift', 'authorized-effect-peer-issuer-drift'):
-        drift = "['enabled']=False" if case.endswith('scope-drift') else "['issuers']=[]"
+    if case in ('authorized-effect-peer-scope-drift', 'authorized-effect-peer-issuer-drift', GIT_ISSUE_REVOCATION):
+        if case == GIT_ISSUE_REVOCATION:
+            drift = ("['semantic_clarification']['target']="
+                     "admission['mappings'][0]['sessions']['semantic_clarification']"
+                     "['capture']['relevant_facts'][1]['value']['value']")
+        else:
+            drift = "['enabled']=False" if case.endswith('scope-drift') else "['issuers']=[]"
         peer = peer.replace(" m=r['method']", """ m=r['method']
  if m=='tools/list' and (root/'drift-admission').exists():
   admission_path=root/(root/'drift-admission').read_text()
