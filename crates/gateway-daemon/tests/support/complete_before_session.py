@@ -81,14 +81,14 @@ def repin_registry(runtime,docs):
     runtime['documents']=[{'pin':done[name],'path':str(row['path'])} for name,row in docs.items()]
     return runtime
 
-def configure(root, original_input=None, issue_route=False):
+def configure(root, original_input=None, issue_route=False, issue_number=271):
     launch, request, intent, root = legacy.configure(root, True, original_input=original_input,
-                                                     issue_route=issue_route)
+                                                     issue_route=issue_route, issue_number=issue_number)
     admission_path=Path(launch[13]); admission=json.loads(admission_path.read_text());entry=admission['mappings'][0]
     runtime=entry['sessions']['observed_goal_runtime'];scope=entry['canonical_scope']
     capability = 'github.issue.read' if issue_route else 'architecture.dependency-analysis'
     selector = 'number' if issue_route else 'query'
-    selection = {'kind':'INTEGER','value':271} if issue_route else {'kind':'STRING','value':'project'}
+    selection = {'kind':'INTEGER','value':issue_number} if issue_route else {'kind':'STRING','value':'project'}
     docs={d['pin']['id']:{'pin':d['pin'],'path':Path(d['path']),'body':json.loads(Path(d['path']).read_text())} for d in runtime['documents']}
     def add(name,contract,body):
         pin={'id':name,'scope':scope,'contract':contract,'contract_version':'1.0','revision':'1','digest':digest(body)}
@@ -135,7 +135,7 @@ def configure(root, original_input=None, issue_route=False):
     peer = PEER
     if issue_route:
         peer = peer.replace("selector=r['params']['arguments']['query']; assert selector in ('one','two','project')",
-                            "number=r['params']['arguments']['number']; selector={270:'one',271:'project',272:'two'}[number]")
+                            f"number=r['params']['arguments']['number']; selector={{270:'one',{issue_number}:'project',272:'two'}}[number]")
         peer = peer.replace('id=selector,revision=', 'id=number,revision=')
     (root/'peer.py').write_text(peer)
     secret='fixture-only-atomic-export-credential'

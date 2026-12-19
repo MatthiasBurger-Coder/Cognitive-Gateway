@@ -54,7 +54,7 @@ class Client(existing.Client):
         assert reply.get('id')==frame['id'],reply
         return reply
 
-def configure(root, multiple, policy_case=None, original_input=None, issue_route=False):
+def configure(root, multiple, policy_case=None, original_input=None, issue_route=False, issue_number=271):
     repository=root/'project';repository.mkdir()
     setup=root/'setup'
     subprocess.run([str(BIN/'cg-local'),'--setup','--repository',str(repository),'--output',str(setup),'--bin-dir',str(BIN),'--client-name','codex','--client-version','1.0'],check=True,capture_output=True,timeout=20)
@@ -65,7 +65,7 @@ def configure(root, multiple, policy_case=None, original_input=None, issue_route
     read_capability = 'github.issue.read' if issue_route else 'architecture.dependency-analysis'
     selector = 'number' if issue_route else 'query'
     selector_type = 'integer' if issue_route else 'string'
-    coordinates = {'project': 271, 'one': 270, 'two': 272}
+    coordinates = {'project': issue_number, 'one': 270, 'two': 272}
     def coordinate(name):
         return {'kind': 'INTEGER', 'value': coordinates[name]} if issue_route else {'kind': 'STRING', 'value': name}
     def replace_read(text):
