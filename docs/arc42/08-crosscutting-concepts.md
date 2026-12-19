@@ -164,6 +164,12 @@ of whether runtime logging is enabled. Diagnostic adapters can mask exact known
 values and replace any remaining credential-bearing diagnostic with a fixed
 marker.
 
+The standalone GitHub bridge checks provider responses before serializing them
+for MCP. Governed memory retains a typed reference-only record and curation
+decision, and verified experience retains the typed execution and eligibility
+projection. Their PostgreSQL adapters reject detected credentials in those
+projections before opening a write transaction.
+
 A named DATABASE_URL field or assignment is refused in full, even if it
 currently lacks a password. A standalone recognized database URL may pass
 without password-bearing or encoded userinfo. This preserves password-free

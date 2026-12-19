@@ -121,6 +121,42 @@ fn execution(name: &str) -> VerifiedExecution {
 #[ignore = "requires the PostgreSQL Compose service; run tests/scripts/test-postgres.sh"]
 fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
     let config = config();
+    let project = "cg22-credential-boundary";
+    let mut credential_memory =
+        MemoryApplication::new(PostgresMemoryStore::connect_config(&config).unwrap());
+    let mut denied_record = record(project, "denied", "SUCCESS");
+    denied_record.source_version = NonEmptyText::new("JWT_SECRET=synthetic-fixture").unwrap();
+    assert!(matches!(
+        credential_memory.admit(denied_record, id("admit"), at()),
+        Err(MemoryError::InvalidRecord)
+    ));
+    assert!(matches!(
+        credential_memory.inspect(&scope(project), &id("denied"), at()),
+        Err(MemoryError::Missing)
+    ));
+    assert!(
+        credential_memory
+            .store()
+            .decisions(&scope(project), &id("denied"))
+            .unwrap()
+            .is_empty()
+    );
+    validated(&mut credential_memory, project, "allowed", "SUCCESS");
+    let credential_experience =
+        PostgresExperienceStore::connect_config(&config, RetentionPolicy::default()).unwrap();
+    let mut denied_execution = execution("allowed");
+    denied_execution.evaluation = id("ghp_ThisIsOnlyASyntheticFixture123456");
+    assert!(matches!(
+        credential_experience.record_verified(
+            &credential_memory,
+            &scope(project),
+            at(),
+            denied_execution
+        ),
+        Err(PostgresExperienceError::Ineligible)
+    ));
+    assert_eq!(credential_experience.count(&scope(project)).unwrap(), 0);
+
     let connection_string = format!(
         "host=127.0.0.1 port={} user=cognitive_gateway dbname=cognitive_gateway password={}",
         config.get_ports()[0],

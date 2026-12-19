@@ -1,6 +1,7 @@
 //! Repository-bound, read-only GitHub MCP reference server. Provider payloads
 //! remain opaque content; policy, trust, acquisition time and scope belong to CG.
 use crate::mcp_client::{MCP_VERSION, mapping::discovery_schema_digest};
+use gateway_application::codex::security::credential_free;
 use gateway_application::connector_manifest::{ConnectorManifest, InventoryKind};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -23,6 +24,7 @@ pub enum Failure {
     NotFound,
     RateLimited,
     Payload,
+    SecretDisclosure,
 }
 impl Failure {
     fn code(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Failure {
             Self::NotFound => "CONNECTOR_NOT_FOUND",
             Self::RateLimited => "CONNECTOR_RATE_LIMITED",
             Self::Payload => "CONNECTOR_SCHEMA_MISMATCH",
+            Self::SecretDisclosure => "CONNECTOR_SECRET_DISCLOSURE",
         }
     }
 }
@@ -349,6 +352,9 @@ impl<R: GitHubReader> GitHubConnector<R> {
         Ok((r, url))
     }
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, Failure> {
+        if !credential_free(args) {
+            return Err(Failure::Request);
+        }
         let (r, url) = self.request_url(name, args)?;
         let bytes = self.reader.get(&url)?;
         if bytes.is_empty() || bytes.len() > MAX_BODY {
@@ -357,6 +363,9 @@ impl<R: GitHubReader> GitHubConnector<R> {
         let value: Value = crate::mcp_client::json::decode(&bytes).map_err(|_| Failure::Payload)?;
         if !value.is_object() && !value.is_array() {
             return Err(Failure::Payload);
+        }
+        if !credential_free(&value) {
+            return Err(Failure::SecretDisclosure);
         }
         let mut result = json!({"object":url,"content":serde_json::to_string(&value).map_err(|_| Failure::Payload)?,"partial":r.partial || value["truncated"] == true});
         if let Some(revision) = r
@@ -387,6 +396,15 @@ impl<R: GitHubReader> GitHubConnector<R> {
             let v: Value = crate::mcp_client::json::decode(&line).map_err(|_| Failure::Request)?;
             if v["jsonrpc"] != "2.0" {
                 return Err(Failure::Request);
+            }
+            if !credential_free(&v) {
+                if v.get("id").is_some() {
+                    write_response(
+                        &mut output,
+                        &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":Failure::Request.code()}}),
+                    )?;
+                }
+                continue;
             }
             let id = v.get("id");
             let method = v["method"].as_str().ok_or(Failure::Request)?;
@@ -430,13 +448,17 @@ impl<R: GitHubReader> GitHubConnector<R> {
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":e.code()}})
                 }
             };
-            serde_json::to_writer(&mut output, &response).map_err(|_| Failure::Unavailable)?;
-            output
-                .write_all(b"\n")
-                .and_then(|_| output.flush())
-                .map_err(|_| Failure::Unavailable)?;
+            write_response(&mut output, &response)?;
         }
     }
+}
+
+fn write_response(output: &mut impl Write, response: &Value) -> Result<(), Failure> {
+    serde_json::to_writer(&mut *output, response).map_err(|_| Failure::Unavailable)?;
+    output
+        .write_all(b"\n")
+        .and_then(|_| output.flush())
+        .map_err(|_| Failure::Unavailable)
 }
 
 #[cfg(test)]
