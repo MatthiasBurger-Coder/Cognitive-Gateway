@@ -107,8 +107,7 @@ impl ReadonlyGoalObservationRuntimePort for BeforeHost {
         fixture.profile.max_age_seconds = 45;
         fixture.repin_profile();
         if self.canary {
-            // Valid direct native DATA, not a malformed envelope. The historical
-            // disclosure guard must deny the whole response without rewriting it.
+            // A well-formed native read carries the canary to the journal boundary.
             let old = &fixture.acquisitions[0];
             let native = snapshot::native_read_in_scope(
                 allocation.binding().scope.clone(),
@@ -480,34 +479,49 @@ fn actual_operator_inspects_original_expired_data_without_issuing_or_mutating() 
 }
 
 #[test]
-fn credential_like_native_data_is_retained_but_whole_operator_disclosure_is_denied() {
+fn credential_like_native_data_is_denied_before_the_session_record_is_persisted() {
     if !enabled() {
         return;
     }
     let (f, c, owner, start) = setup(SnapshotProfileKind::AtomicCompleteExport, true);
-    let cp = capture(&c, &owner, &start);
-    let before = cp.prepared_before.as_ref().unwrap();
-    let original = c.repository.load_artifact(&owner, &before.record).unwrap();
-    assert!(String::from_utf8_lossy(&original).contains("SNAPSHOT_CANARY_407_SECRET"));
+    let before: Value = serde_json::from_slice(&journal_bytes(&f)).unwrap();
+    let outcome = c.execute(
+        &owner,
+        SessionCommand::Continue {
+            at: Mutation {
+                session: start.session.clone(),
+                command: CommandId::new("before-capture").unwrap(),
+                expected_revision: start.revision,
+            },
+        },
+    );
+    assert!(matches!(outcome, Err(SessionError::AuthorityDenied)));
+    let journal_after = journal_bytes(&f);
+    assert!(!String::from_utf8_lossy(&journal_after).contains("SNAPSHOT_CANARY_407_SECRET"));
+    let after: Value = serde_json::from_slice(&journal_after).unwrap();
+    // The pre-I/O reservation is durable. The snapshot and its reference are absent.
+    assert!(
+        after["records"] == before["records"],
+        "snapshot records changed"
+    );
     let issuer = f.config()["mappings"][0]["sessions"]["issuers"][0]
         .as_str()
         .unwrap()
         .to_owned();
-    let journal_before = journal_bytes(&f);
     let (ok, response) = inspect(&f, &start.session, &issuer);
-    assert_eq!(journal_bytes(&f), journal_before);
+    assert!(
+        journal_bytes(&f) == journal_after,
+        "inspection changed the journal"
+    );
     assert!(!ok);
     assert_eq!(response["status"], "error");
-    assert_eq!(
+    assert!(
         c.repository
             .load(&owner, &start.session)
             .unwrap()
-            .checkpoint,
-        cp
-    );
-    assert_eq!(
-        c.repository.load_artifact(&owner, &before.record).unwrap(),
-        original
+            .checkpoint
+            .prepared_before
+            .is_none()
     );
 }
 

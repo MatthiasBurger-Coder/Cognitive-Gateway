@@ -146,6 +146,34 @@ are resolved in outer runtime infrastructure and must not be serialized into
 Intent, Plan, Evidence, compiled model context or audit payloads. Mutation
 retry safety is explicit and never guessed from model output.
 
+### Credential handling at output and storage boundaries (#307)
+
+Credential rules version 1 checks structured names, recognizable token formats,
+database credentials and private-key markers. It checks JSON keys and values,
+including escaped content. The MCP client assembles text blocks within a
+bounded response before scanning and checks the active connector's resolved
+credentials by exact value. The scanner bounds each text below 1 MiB and each
+structured scan to 8 MiB of text, 200,000 nodes, 64 structural levels and eight
+nested JSON decoding levels. Exceeding a bound refuses the projection.
+
+To preserve canonical record identity, the session journal refuses the entire
+credential-bearing checkpoint or record before committing it. Retrieval skips
+credential-bearing files and paths and SECRET repository sources before
+embedding or indexing them. Rejections expose fixed error codes, independent
+of whether runtime logging is enabled. Diagnostic adapters can mask exact known
+values and replace any remaining credential-bearing diagnostic with a fixed
+marker.
+
+A named DATABASE_URL field or assignment is refused in full, even if it
+currently lacks a password. A standalone recognized database URL may pass
+without password-bearing or encoded userinfo. This preserves password-free
+service references in ordinary prose. A formatter cannot classify arbitrary
+opaque secrets, encoded material beyond the supported forms, or data separated
+across independent requests. Keep such data in credential storage or
+SECRET sources. Only explicitly mapped fields may become canonical connector
+evidence. Changes to accepted formats or limits update the rule revision and
+the synthetic regression corpus.
+
 ## 8.15 Governed procedural learning
 
 CG-21 separates eligible historical experience, pattern candidates, immutable

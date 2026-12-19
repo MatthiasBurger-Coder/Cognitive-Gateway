@@ -562,7 +562,7 @@ impl Runtime {
         };
         match result {
             Ok(result) => {
-                if self.factory.contains_secret(&protocol_result_text(&result)) {
+                if !protocol_result_safe(&result, self.factory.as_ref()) {
                     state.canonical = None;
                     state.session.failed(Error::SecretDisclosure, &context);
                     self.factory.connection_closed();
@@ -731,32 +731,56 @@ fn tool_schema_lock_error(code: ConnectorFailureCode) -> Error {
     }
 }
 
-fn protocol_result_text(result: &ProtocolResult) -> String {
-    fn collect(value: &Value, output: &mut String) {
+fn protocol_result_safe(result: &ProtocolResult, factory: &dyn TransportFactory) -> bool {
+    use gateway_application::codex::security::{
+        MAX_TEXT_BYTES, credential_free_values, credential_text,
+    };
+
+    fn collect(value: &Value, output: &mut String, factory: &dyn TransportFactory) -> bool {
         match value {
-            Value::String(text) => output.push_str(text),
-            Value::Array(values) => values.iter().for_each(|v| collect(v, output)),
-            Value::Object(values) => values.values().for_each(|v| collect(v, output)),
-            _ => {}
+            Value::String(text) => {
+                if output.len() + text.len() >= MAX_TEXT_BYTES {
+                    return false;
+                }
+                output.push_str(text);
+                true
+            }
+            Value::Array(values) => values.iter().all(|v| collect(v, output, factory)),
+            Value::Object(values) => values.iter().all(|(key, value)| {
+                !factory.contains_secret(key) && collect(value, output, factory)
+            }),
+            _ => true,
         }
     }
-    let mut output = String::new();
-    match result {
+    let (content, structured) = match result {
         ProtocolResult::Tool {
             content,
             structured,
             ..
-        } => {
-            content.iter().for_each(|v| collect(v, &mut output));
-            if let Some(value) = structured {
-                collect(value, &mut output);
-            }
-        }
-        ProtocolResult::Resource { contents } => {
-            contents.iter().for_each(|v| collect(v, &mut output))
-        }
+        } => (content, structured.as_ref()),
+        ProtocolResult::Resource { contents } => (contents, None),
+    };
+    let mut output = String::new();
+    if !credential_free_values(content.iter().chain(structured))
+        || !content
+            .iter()
+            .chain(structured)
+            .all(|value| collect(value, &mut output, factory))
+        || credential_text(&output)
+        || factory.contains_secret(&output)
+    {
+        return false;
     }
-    output
+    // MCP text blocks carry separate metadata fields. Reassemble only their
+    // text, so metadata between chunks cannot hide a split credential.
+    output.clear();
+    for text in content
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+    {
+        output.push_str(text);
+    }
+    !credential_text(&output) && !factory.contains_secret(&output)
 }
 pub(super) fn typed(value: &TypedValue) -> Result<Value, Error> {
     value.validate().map_err(|_| Error::Schema)?;
