@@ -162,6 +162,40 @@ fn repository(root: &PathBuf) -> RepositoryLexicalAdapter {
     .unwrap()
 }
 
+#[test]
+fn repository_omits_credential_content_and_paths_before_indexing() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("docs/danger.md"), "JWT_SECRET=fixture-only").unwrap();
+    fs::write(
+        fixture
+            .0
+            .join("docs/ghp_ThisIsOnlyASyntheticFixture123456.md"),
+        "benign content",
+    )
+    .unwrap();
+    fs::write(fixture.0.join("docs/malformed.txt"), [0xff]).unwrap();
+    let repository = repository(&fixture.0);
+    let eligible = repository.collect_fragments().unwrap();
+    assert_eq!(eligible.len(), 2);
+    assert!(eligible.iter().all(|(fragment, _)| {
+        !fragment.content.as_str().contains("fixture-only")
+            && !fragment.provenance.source_reference().contains("ghp_")
+    }));
+    let embeddings = TwoDimensionalEmbedding(model());
+    let vector = VectorIndexAdapter::new(
+        RetrievalSourceId::new("vector").unwrap(),
+        RetrievalStrategyId::new("semantic").unwrap(),
+        &repository,
+        &embeddings,
+        model(),
+    );
+    vector.build().unwrap();
+    assert!(matches!(
+        vector.retrieve(plan("DATABASE_URL=postgres://x", true).request()),
+        Err(RetrievalError::InvalidPlan)
+    ));
+}
+
 struct TwoDimensionalEmbedding(EmbeddingModel);
 impl EmbeddingPort for TwoDimensionalEmbedding {
     fn embed(&self, request: &EmbeddingRequest) -> Result<EmbeddingResult, RetrievalError> {

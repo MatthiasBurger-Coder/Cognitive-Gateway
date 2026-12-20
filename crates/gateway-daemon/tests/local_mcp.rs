@@ -197,6 +197,8 @@ fn real_stdio_credentials_in_requests_and_auth_failures_never_reach_output() {
         serde_json::json!({"jsonrpc":"2.0","id":"sk-proj-FAKE_CREDENTIAL_0123456789","method":"ping"}),
         serde_json::json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cg_situation_inspect_v1","arguments":{"api_key":"OPAQUE_FAKE_CREDENTIAL"}}}),
         serde_json::json!({"jsonrpc":"2.0","id":21,"method":"resources/read","params":{"uri":"cg://contracts/1.0/catalog","_meta":{"access_token":"OPAQUE_FAKE_CREDENTIAL"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":23,"method":"ping","params":{"nested":[{"ＪＷＴ＿ＳＥＣＲＥＴ":"OPAQUE_FAKE_CREDENTIAL"}]}}),
+        serde_json::json!({"jsonrpc":"2.0","id":"ghp_FAKE_CREDENTIAL_012345678901","method":"ping"}),
         serde_json::json!({"jsonrpc":"2.0","id":22,"method":"ping"}),
     ]);
     let input: String = frames.iter().map(|v| format!("{v}\n")).collect();
@@ -209,12 +211,12 @@ fn real_stdio_credentials_in_requests_and_auth_failures_never_reach_output() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    for response in &messages[6..9] {
+    for response in &messages[6..11] {
         assert!(response["id"].is_null());
         assert_eq!(response["error"]["message"], "Invalid Request");
     }
-    assert_eq!(messages[9]["id"], 22);
-    assert!(messages[9]["result"]["_meta"]["cg/correlation_id"].is_string());
+    assert_eq!(messages[11]["id"], 22);
+    assert!(messages[11]["result"]["_meta"]["cg/correlation_id"].is_string());
     let frame = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"OPAQUE_FAKE_CREDENTIAL","version":"1.0"}}});
     let output = run(&BINDING, format!("{frame}\n").as_bytes());
     assert!(!String::from_utf8_lossy(&output.stderr).contains("FAKE_CREDENTIAL"));

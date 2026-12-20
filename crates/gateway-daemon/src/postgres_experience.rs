@@ -1,6 +1,7 @@
 //! PostgreSQL persistence for references admitted by governed memory.
 use gateway_application::{
     closed_loop::ClosedLoop,
+    codex::security::{credential_free_payload, credential_text},
     experience_patterns::{
         ExperienceIngestionPort, OutcomeClass, PatternError, PatternLimits, VerifiedExecution,
         inspect_patterns,
@@ -202,6 +203,12 @@ impl PostgresExperienceStore {
         let eligibility = normalized.basis.memory();
         let payload = serde_json::to_string(&execution)?;
         let eligibility_json = serde_json::to_string(eligibility)?;
+        if credential_text(scope.as_str())
+            || !credential_free_payload(payload.as_bytes())
+            || !credential_free_payload(eligibility_json.as_bytes())
+        {
+            return Err(PostgresExperienceError::Ineligible);
+        }
         let cutoff = at.seconds().saturating_sub(self.retention.max_age_seconds);
         let mut client = self
             .client

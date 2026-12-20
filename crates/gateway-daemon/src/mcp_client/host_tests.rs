@@ -104,27 +104,32 @@ fn configuration() -> HostConfig {
 
 #[test]
 fn protocol_result_secret_scan_covers_nested_tool_and_resource_values() {
-    let tool = ProtocolResult::Tool {
-        content: vec![serde_json::json!({"text":"token-canary"})],
-        structured: Some(serde_json::json!({"nested":["nested-secret"]})),
+    let tool = |structured| ProtocolResult::Tool {
+        content: vec![serde_json::json!({"type":"text","text":"ordinary result"})],
+        structured: Some(structured),
         is_error: false,
     };
-    let values = super::protocol_result_text(&tool);
-    assert!(values.contains("token-canary"));
-    assert!(values.contains("nested-secret"));
+    assert!(super::protocol_result_safe(
+        &tool(serde_json::json!({"nested":["safe"]})),
+        &Deny
+    ));
+    assert!(!super::protocol_result_safe(
+        &tool(serde_json::json!({"nested":[{"NPM_TOKEN":"unformatted synthetic value"}]})),
+        &Deny
+    ));
     let split = ProtocolResult::Tool {
         content: vec![
-            serde_json::json!({"text":"token-can"}),
-            serde_json::json!({"text":"ary"}),
+            serde_json::json!({"type":"text","text":"gh"}),
+            serde_json::json!({"type":"text","text":"p_ThisIsOnlyASyntheticFixture123456"}),
         ],
         structured: None,
         is_error: false,
     };
-    assert!(super::protocol_result_text(&split).contains("token-canary"));
+    assert!(!super::protocol_result_safe(&split, &Deny));
     let resource = ProtocolResult::Resource {
-        contents: vec![serde_json::json!({"text":"resource-secret"})],
+        contents: vec![serde_json::json!({"text":"-----BEGIN OPENSSH PRIVATE KEY-----\nfixture"})],
     };
-    assert!(super::protocol_result_text(&resource).contains("resource-secret"));
+    assert!(!super::protocol_result_safe(&resource, &Deny));
 }
 fn build(config: HostConfig) -> Result<McpConnectorHost, Error> {
     McpConnectorHost::new(

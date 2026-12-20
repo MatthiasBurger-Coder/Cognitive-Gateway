@@ -1,5 +1,6 @@
 //! #276 PostgreSQL journal: scoped row locks, immutable records and global owner ledger.
 use crate::cognitive_store::{CognitiveStore, StoreError};
+use gateway_application::codex::security::{credential_free, credential_free_payload};
 use gateway_application::sessions::*;
 use gateway_domain::{CapabilityId, ConditionId, ContextScopeId, Intent, PlanStepId, SourceId};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,14 @@ struct Checkpoint {
     artifact: Option<RecordRef>,
     lease_until_ms: Option<u64>,
     initial_assessment: Option<InitialAssessment>,
+}
+fn checked_checkpoint(checkpoint: &SessionCheckpoint) -> Result<Checkpoint, SessionError> {
+    let checkpoint = Checkpoint::from_typed(checkpoint);
+    let projection = serde_json::to_value(&checkpoint).map_err(|_| SessionError::InvalidState)?;
+    if !credential_free(&projection) {
+        return Err(SessionError::AuthorityDenied);
+    }
+    Ok(checkpoint)
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -898,6 +907,7 @@ impl SessionJournalPort for PostgresSessionStore {
         {
             return Err(SessionError::InvalidState);
         }
+        let checkpoint = checked_checkpoint(&initial)?;
         self.run(|j| {
             let key = CommandKey {
                 owner: initial.owner.clone(),
@@ -922,7 +932,7 @@ impl SessionJournalPort for PostgresSessionStore {
                 .ok_or(SessionError::InvalidState)?;
             j.commands.push(Ledger { key, outcome });
             j.sessions.push(StoredSession {
-                checkpoint: Checkpoint::from_typed(&initial),
+                checkpoint,
                 fence: 1,
             });
             Ok(FencedSession {
@@ -947,6 +957,7 @@ impl SessionJournalPort for PostgresSessionStore {
                 return Err(SessionError::Duplicate);
             }
             transition.validate_against(&current)?;
+            let checkpoint = checked_checkpoint(&transition.next)?;
             const MAX_IN_FLIGHT_PER_SCOPE: usize = 8;
             if transition.next.snapshot.state == SessionState::Dispatching
                 && current.checkpoint.snapshot.state != SessionState::Dispatching
@@ -971,6 +982,9 @@ impl SessionJournalPort for PostgresSessionStore {
                     || record.bytes.len() > 1_048_576
                 {
                     return Err(SessionError::InvalidInput);
+                }
+                if !credential_free_payload(&record.bytes) {
+                    return Err(SessionError::AuthorityDenied);
                 }
                 let target = match record.kind {
                     RecordKind::Artifact => transition.next.artifact.as_ref(),
@@ -1040,10 +1054,7 @@ impl SessionJournalPort for PostgresSessionStore {
                 .value()
                 .checked_add(1)
                 .ok_or(SessionError::LimitExceeded)?;
-            j.sessions[i] = StoredSession {
-                checkpoint: Checkpoint::from_typed(&transition.next),
-                fence,
-            };
+            j.sessions[i] = StoredSession { checkpoint, fence };
             Ok(FencedSession {
                 checkpoint: transition.next,
                 fence: FenceToken::new(fence)?,

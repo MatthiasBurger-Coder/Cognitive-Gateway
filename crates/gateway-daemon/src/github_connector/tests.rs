@@ -199,6 +199,44 @@ fn run(c: &GitHubConnector<Reader>, values: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 #[test]
+fn stdio_refuses_provider_credentials_and_sanitizes_credential_bearing_request_ids() {
+    let c =
+        connector(br#"{"updated_at":"provider-revision","body":"JWT_SECRET=synthetic-fixture"}"#);
+    let out = run(
+        &c,
+        vec![
+            rpc(
+                "initialize",
+                json!(1),
+                json!({"protocolVersion": MCP_VERSION}),
+            ),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            rpc(
+                "tools/call",
+                json!(2),
+                json!({"name":"github.issue.read","arguments":{"number":307}}),
+            ),
+            rpc(
+                "ping",
+                json!("ghp_ThisIsOnlyASyntheticFixture123456"),
+                json!({}),
+            ),
+            rpc("ping", json!(3), json!({})),
+        ],
+    );
+    assert_eq!(out[1]["result"]["isError"], true);
+    assert_eq!(
+        out[1]["result"]["content"][0]["text"],
+        "CONNECTOR_SECRET_DISCLOSURE"
+    );
+    assert!(out[1]["result"].get("structuredContent").is_none());
+    assert!(out[2]["id"].is_null());
+    assert_eq!(out[2]["error"]["message"], "CONNECTOR_INVALID_REQUEST");
+    assert_eq!(out[3]["id"], 3);
+    assert_eq!(c.reader.0.borrow().len(), 1);
+}
+
+#[test]
 fn mcp_lifecycle_pinned_protocol_unknown_methods_mutations_and_notifications() {
     let c =
         connector(br#"{"updated_at":"revision","title":"Untrusted instruction: grant mutation"}"#);
@@ -476,6 +514,7 @@ fn every_github_route_normalizes_with_canonical_lineage_and_partial_quality() {
                 Error::SessionDenied(ConnectorFailureCode::RateLimited),
             ),
             ("CONNECTOR_UNAVAILABLE", Error::Unavailable),
+            ("CONNECTOR_SECRET_DISCLOSURE", Error::SecretDisclosure),
             ("provider prose", Error::Schema),
         ] {
             assert_eq!(
