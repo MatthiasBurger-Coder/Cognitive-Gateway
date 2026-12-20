@@ -484,12 +484,9 @@ fn oscillating_consent_authority_stops_at_the_retry_limit() {
         let Some(PendingInteraction::Consent(binding)) = checkpoint.pending else {
             panic!("consent pause required")
         };
-        let consent = ConsentRecordRef(reference("current-grant"));
-        *c.host.grant.lock().unwrap() = Some(VerifiedConsent::from_trusted_record(
-            consent.clone(),
-            *binding,
-            owner().principal,
-        ));
+        let grant = crate::consent::verified(*binding);
+        let consent = grant.record().clone();
+        *c.host.grant.lock().unwrap() = Some(grant);
         c.host
             .change
             .store(if attempt == 1 { 0 } else { 5 }, Ordering::SeqCst);
@@ -523,12 +520,9 @@ fn changed_artifact_authority_replaces_the_pending_consent_before_approval() {
     let Some(PendingInteraction::Consent(binding)) = cp.pending else {
         panic!("consent pause required")
     };
-    let consent = ConsentRecordRef(reference("old-grant"));
-    *c.host.grant.lock().unwrap() = Some(VerifiedConsent::from_trusted_record(
-        consent.clone(),
-        *binding,
-        owner().principal,
-    ));
+    let grant = crate::consent::verified(*binding);
+    let consent = grant.record().clone();
+    *c.host.grant.lock().unwrap() = Some(grant);
     c.host.change_at.store(1, Ordering::SeqCst);
     c.host.change.store(5, Ordering::SeqCst);
     let at = mutation(&pending, "old-approval");
@@ -872,12 +866,9 @@ fn approval_rechecks_expiry_and_live_withdrawal_after_preparing_the_artifact() {
         let Some(PendingInteraction::Consent(binding)) = &checkpoint.pending else {
             panic!("consent pause required");
         };
-        let consent = ConsentRecordRef(reference("revocable"));
-        *c.host.grant.lock().unwrap() = Some(VerifiedConsent::from_trusted_record(
-            consent.clone(),
-            *binding.clone(),
-            owner().principal,
-        ));
+        let grant = crate::consent::verified(*binding.clone());
+        let consent = grant.record().clone();
+        *c.host.grant.lock().unwrap() = Some(grant);
         let at = mutation(&pending, "approve-raced");
         let key = CommandKey {
             owner: owner(),

@@ -576,7 +576,7 @@ impl SessionEffectClaim {
                     || previous
                         .accepted_consent
                         .as_ref()
-                        .map(VerifiedConsent::record)
+                        .map(ConsentEvidence::record)
                         != Some(&completed.consent)
                 {
                     return Err(SessionError::InvalidInteraction);

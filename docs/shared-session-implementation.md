@@ -200,7 +200,8 @@ entry in the same PostgreSQL database and returns the same reference on retry.
 The operator can then submit `curate-experience` for the same session. This
 validates and indexes the matching record through the EPIC-03 memory and
 experience services. Procedure approval remains a separate CG-24 decision.
-Existing structured checkpoints load without a schema migration. Upgrade the
+Existing structured checkpoints without consent records load without a schema migration.
+See the consent upgrade requirements below for journals containing decisions. Upgrade the
 processes sharing a journal before enabling a host that writes semantic
 checkpoints.
 
@@ -284,3 +285,25 @@ sessions and owner-wide command ledgers are retained together. An enabled
 [connector proposal profile](connector-proposal-dispatch-v1.md) uses its separate
 registration, model and effect claims, and read-back evidence. Keep its effect
 recovery rules when disabling that profile.
+
+## Consent upgrade and recovery (#309)
+
+Stop all session hosts before upgrading. Back up the entire database and
+identify scopes with entries in the task-sessions-v2 journal's grants array.
+Unsigned decisions, including denials and withdrawals, make that scope's
+journal unreadable by the new host. Archive those scopes with the old
+reader for audit. Start new sessions in a fresh admitted scope and obtain
+fresh approvals. Do not copy, delete or re-sign grants to resume a run.
+
+The session store uses PostgreSQL's gen_random_uuid() and creates
+`cg_consent_keys` on first use. Restrict its SELECT and INSERT privileges to
+the trusted session service and protect backups as credentials. Keep this
+table and `cg_cognitive_journals` together in a consistent backup. Stop
+hosts before restoring both, then restart all hosts. A missing or replaced
+key cannot verify earlier decisions. If a rollback may have lost withdrawals
+or consumed commands, isolate the restored scope and require fresh approval
+in a new scope. There is no automatic rotation or unsigned fallback.
+
+The public v2 receipt is unchanged. The private decision format and
+[verification policy](adr/ADR-024-consent-verification.md) apply equally
+to CLI and MCP sessions.

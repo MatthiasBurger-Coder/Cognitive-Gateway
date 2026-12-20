@@ -300,11 +300,15 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             old.dispatch.clone(),
             old.expires_at_ms,
         )?;
-        let live = self.host.live_status(grant)?;
-        let granted = matches!(&live, ConsentStatus::Granted(g) if g.as_ref() == grant);
+        let live = self.host.load_consent(&checkpoint.owner, grant.record())?;
+        let Ok(grant) = grant.require_live(live) else {
+            return Ok(false);
+        };
+        let live = self.host.live_status(&grant)?;
+        let revoked = grant.evidence().require_live(live).is_err();
         // Reservations/outcome events advance revision without rebinding consent.
         Ok(grant
-            .check_approval(&current, old.issued_revision, now, !granted)
+            .check_approval(&current, old.issued_revision, now, revoked)
             .is_ok())
     }
     fn compile(
@@ -1179,7 +1183,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionApplicationPort
                     ConsentStatus::Granted(current) if current == grant
                 );
                 grant.check_approval(&fresh, at.expected_revision, self.host.now_ms()?, !live)?;
-                next.accepted_consent = Some(*grant);
+                next.accepted_consent = Some(grant.evidence().clone());
                 next.pending = None;
                 next.snapshot.pending = None;
                 next.snapshot.state = SessionState::Runnable;

@@ -21,71 +21,8 @@ pub struct ActionBinding {
     pub expires_at_ms: u64,
 }
 
-/// Verified only through the trusted CG issuer/store boundary. A request is
-/// deliberately a different type from this record. No client Deserialize impl.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedConsent {
-    record: ConsentRecordRef,
-    binding: ActionBinding,
-    issuer: PrincipalId,
-}
-impl VerifiedConsent {
-    /// Called by the trusted interaction authority after authenticating issuance
-    /// and loading the pinned store record, never directly from a client payload.
-    pub fn from_trusted_record(
-        record: ConsentRecordRef,
-        binding: ActionBinding,
-        issuer: PrincipalId,
-    ) -> Self {
-        Self {
-            record,
-            binding,
-            issuer,
-        }
-    }
-    pub fn record(&self) -> &ConsentRecordRef {
-        &self.record
-    }
-    pub fn issuer(&self) -> &PrincipalId {
-        &self.issuer
-    }
-    pub fn binding(&self) -> &ActionBinding {
-        &self.binding
-    }
-    pub fn check_approval(
-        &self,
-        current: &ActionBinding,
-        revision: Revision,
-        now_ms: u64,
-        revoked: bool,
-    ) -> Result<(), SessionError> {
-        if revoked {
-            return Err(SessionError::AuthorityDenied);
-        }
-        if now_ms >= self.binding.expires_at_ms {
-            return Err(SessionError::ExpiredInteraction);
-        }
-        if &self.binding != current || revision != current.issued_revision {
-            return Err(SessionError::InvalidInteraction);
-        }
-        Ok(())
-    }
-    /// Approval advances the session revision; it never rewrites the issuance
-    /// revision inside the grant. Live revocation and current basis still apply.
-    pub fn check_dispatch(
-        &self,
-        current: &ActionBinding,
-        accepted_revision: Revision,
-        now_ms: u64,
-        revoked: bool,
-    ) -> Result<(), SessionError> {
-        self.check_approval(current, current.issued_revision, now_ms, revoked)?;
-        if accepted_revision != current.issued_revision.next()? {
-            return Err(SessionError::StaleRevision);
-        }
-        Ok(())
-    }
-}
+mod verification;
+pub use verification::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsentStatus {

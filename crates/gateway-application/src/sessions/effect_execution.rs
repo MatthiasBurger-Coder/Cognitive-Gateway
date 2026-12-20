@@ -32,7 +32,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         let now = self.host.now_ms()?;
         before_fresh_at(&before, now)?;
         grant.check_approval(&effect.action, at.expected_revision, now, !live)?;
-        next.accepted_consent = Some(grant);
+        next.accepted_consent = Some(grant.evidence().clone());
         next.pending = None;
         next.snapshot.pending = None;
         next.snapshot.state = SessionState::Runnable;
@@ -84,13 +84,10 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .accepted_consent
             .as_ref()
             .ok_or(SessionError::ConsentRequired)?;
-        let live = matches!(
-            self.host.live_status(grant)?,
-            ConsentStatus::Granted(current) if current.as_ref() == grant
-        );
+        let grant = grant.reload(&self.host)?;
         let now = self.host.now_ms()?;
         let before_until = crate::sessions::before_snapshot::before_fresh_until(&before, now)?;
-        grant.check_dispatch(&effect.action, cp.snapshot.revision, now, !live)?;
+        grant.check_dispatch(&effect.action, cp.snapshot.revision, now, false)?;
         next.budget.reserve(now, false)?;
         let revision = cp.snapshot.revision.next()?;
         let step = before.binding().capture.step.clone();
@@ -236,15 +233,12 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                 .as_ref()
                 .ok_or(SessionError::ConsentRequired)?;
             let now = self.host.now_ms()?;
-            let live = matches!(
-                self.host.live_status(grant)?,
-                ConsentStatus::Granted(current) if current.as_ref() == grant
-            );
+            let grant = grant.reload(&self.host)?;
             grant.check_dispatch(
                 &effect.action,
                 effect.action.issued_revision.next()?,
                 now,
-                !live,
+                false,
             )?;
             let output = load_session_proposal(&self.repository, cp)?;
             let ledger = cp

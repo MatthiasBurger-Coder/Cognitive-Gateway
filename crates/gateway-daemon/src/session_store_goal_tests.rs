@@ -233,6 +233,7 @@ fn reopen(scope: &ContextScopeId) -> PostgresSessionStore {
         )
         .unwrap(),
     )
+    .unwrap()
 }
 #[test]
 fn postgres_observed_goal_reopens_native_marker_and_completes_without_reacquisition() {

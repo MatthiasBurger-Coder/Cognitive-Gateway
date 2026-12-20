@@ -499,15 +499,21 @@ pub(super) fn release(
     effect.check_prepared(prepare(checkpoint, &definitions, ir, verified)?)?;
     let binding = binding(checkpoint, &definitions)?;
     let effect_amounts = effect.resources.checked_sub(&effect.readback_resources)?;
+    let evidence = checkpoint
+        .accepted_consent
+        .as_ref()
+        .ok_or(SessionError::ConsentRequired)?;
+    let consent = evidence.require_live(
+        guard
+            .repository()
+            .consent(&checkpoint.owner, evidence.record())?,
+    )?;
     let authority = Arc::new(NativeEffect {
         claim: guard,
         defs: definitions,
         allocation: resources.allocate(effect_amounts)?,
         effect: effect.clone(),
-        consent: checkpoint
-            .accepted_consent
-            .clone()
-            .ok_or(SessionError::ConsentRequired)?,
+        consent,
         lease_until_ms: checkpoint
             .lease_until_ms
             .ok_or(SessionError::InvalidState)?,

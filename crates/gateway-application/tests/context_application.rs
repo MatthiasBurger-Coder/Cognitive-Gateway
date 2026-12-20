@@ -2536,3 +2536,6 @@ pub mod goal_observation_harness;
 mod prepared_before_cases;
 #[path = "support/prepared_before_fixture.rs"]
 mod prepared_before_fixture;
+
+#[path = "support/consent.rs"]
+mod consent;

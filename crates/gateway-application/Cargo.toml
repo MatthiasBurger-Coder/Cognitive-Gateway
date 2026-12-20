@@ -12,6 +12,8 @@ gateway-process = { path = "../gateway-process" }
 gateway-policy = { path = "../gateway-policy" }
 gateway-registry = { path = "../gateway-registry" }
 sha2.workspace = true
+hmac = "0.13"
+sha2_mac = { package = "sha2", version = "0.11" }
 serde.workspace = true
 serde_json.workspace = true
 
