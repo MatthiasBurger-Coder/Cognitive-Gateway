@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import tomllib
 
+from local_admission import read_admission, write_candidate
+
 
 SOURCE_URL = "https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob"
 
@@ -106,7 +108,7 @@ def main():
             raise ValueError("repository must be a Git checkout root")
         revision = git(repository, "rev-parse", "--verify", "--end-of-options",
                        f"{args.revision}^{{commit}}").decode().strip()
-        admission = json.loads(args.admission.read_text(encoding="utf-8"))
+        admission = json.loads(read_admission(args.admission))
         if admission["schema_version"] != 1:
             raise ValueError("expected admission schema version 1")
         matching = [mapping for mapping in admission["mappings"]
@@ -126,9 +128,7 @@ def main():
             identity = {key: value for key, value in mapping.items() if key != "revision"}
             mapping["revision"] = "project-facts-" + hashlib.sha256(canonical(identity)).hexdigest()[:32]
         payload = json.dumps(admission, ensure_ascii=False, indent=2) + "\n"
-        with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
-                       "w", encoding="utf-8", newline="\n") as output:
-            output.write(payload)
+        write_candidate(args.output, payload)
         print(json.dumps([resource["reference"] for resource in resources], indent=2))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"Project facts could not be prepared: {error}\n")

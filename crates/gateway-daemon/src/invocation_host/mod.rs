@@ -44,9 +44,13 @@ fn now() -> u64 {
         .try_into()
         .unwrap_or(u64::MAX)
 }
+use crate::trusted_file::Policy;
 fn read(path: &Path) -> Result<Vec<u8>> {
+    read_with_policy(path, Policy::PinnedInput)
+}
+fn read_with_policy(path: &Path, policy: Policy) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    input(std::fs::File::open(path).map(|f| f.take(1_048_577)))?
+    input(crate::trusted_file::open(path, policy).map(|f| f.take(1_048_577)))?
         .read_to_end(&mut bytes)
         .map_err(|_| "CG_UNAVAILABLE")?;
     if bytes.len() > 1_048_576 {
@@ -109,7 +113,7 @@ pub struct InvocationHost {
 }
 impl InvocationHost {
     pub fn load(path: &Path, principal: &str, invocation: &str) -> Result<Self> {
-        let bytes = read(path)?;
+        let bytes = read_with_policy(path, Policy::Private)?;
         let a: HostAdmission = input(serde_json::from_slice(&bytes))?;
         if a.schema_version != SchemaVersion::V1
             || a.principal.as_str() != principal
@@ -228,7 +232,8 @@ impl InvocationHost {
     fn current(&self) -> Result<()> {
         if !self.admission.enabled
             || now() >= self.admission.expires_at_ms
-            || context_content_digest(&read(&self.path)?) != self.digest
+            || context_content_digest(&read_with_policy(&self.path, Policy::Private)?)
+                != self.digest
         {
             return Err("CG_AUTHORITY_DENIED");
         }

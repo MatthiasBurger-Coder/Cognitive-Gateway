@@ -61,6 +61,12 @@ The target is a local cross-platform developer tool. Packaging should favor a se
 
 ## 7.5 MCP deployment boundary
 
+[ADR-023](../adr/ADR-023-local-file-trust.md) places ownership and permission
+checks in the daemon filesystem adapter. Initial admission, current session
+checks and connector reconnects validate opened handles before reading.
+The Linux project-facts tools enforce the same private file policy when
+preparing and checking candidate admissions.
+
 EPIC-07 MCP servers are external dependencies. Their credentials, process
 lifecycle and transport configuration remain outside the deterministic core.
 A connector may run locally, in another container or remotely as allowed by the

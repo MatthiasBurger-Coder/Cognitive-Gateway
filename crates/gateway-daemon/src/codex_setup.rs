@@ -25,6 +25,9 @@ fn executable(path: &Path) -> bool {
 
 /// Return the existing --check launch arguments after writing a new setup.
 pub fn create(args: &[String]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    if !cfg!(unix) {
+        return Err("setup requires file ACL validation".into());
+    }
     let mut options = BTreeMap::new();
     let required = [
         "--repository",
@@ -91,15 +94,7 @@ pub fn create(args: &[String]) -> Result<Vec<String>, Box<dyn std::error::Error>
     LocalWorkspaceResolver::from_json(&config.to_string())
         .map_err(|_| "invalid bundled admission")?;
     let output = std::path::absolute(options["--output"])?;
-    fs::create_dir_all(output.parent().ok_or("output parent required")?)?;
-    let mut directory = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    directory.create(&output)?;
-    let output = fs::canonicalize(output)?;
+    crate::trusted_file::create_directory(&output)?;
     let admission = output.join("admission.json");
     let launch = vec![
         "--client-name".into(),
@@ -139,11 +134,11 @@ pub fn create(args: &[String]) -> Result<Vec<String>, Box<dyn std::error::Error>
         ("request.json", request),
         ("launch.json", json!(launch)),
     ] {
-        fs::write(
-            output.join(name),
-            serde_json::to_string_pretty(&value)? + "\n",
+        crate::trusted_file::create_private(
+            &output.join(name),
+            (serde_json::to_string_pretty(&value)? + "\n").as_bytes(),
         )?;
     }
-    fs::write(output.join("config.toml"), toml)?;
+    crate::trusted_file::create_private(&output.join("config.toml"), toml.as_bytes())?;
     Ok([vec!["--check".into()], launch].concat())
 }

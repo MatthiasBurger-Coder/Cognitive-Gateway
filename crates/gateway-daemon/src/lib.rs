@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod codex_canonical;
+mod trusted_file;
 
 pub mod declarative_cli;
 pub mod experience_patterns;

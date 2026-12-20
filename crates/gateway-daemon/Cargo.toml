@@ -33,3 +33,6 @@ path = "src/bin/cg-mcp.rs"
 
 [lints]
 workspace = true
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1", features = ["fs", "process"] }

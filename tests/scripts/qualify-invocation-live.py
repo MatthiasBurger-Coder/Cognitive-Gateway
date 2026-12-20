@@ -22,7 +22,12 @@ def sha(data):
 
 
 def save(path, value):
-    path.write_text(json.dumps(value, indent=2) + '\n')
+    payload = json.dumps(value, indent=2) + '\n'
+    if path.name == 'admission.json':
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            stream.write(payload)
+    else:
+        path.write_text(payload)
 
 
 def pin(name, digest=None, revision='1', contract=None):

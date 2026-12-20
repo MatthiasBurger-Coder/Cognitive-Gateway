@@ -7,9 +7,13 @@ from pathlib import Path
 import queue
 import subprocess
 import threading
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from local_admission import read_admission
+
 FACT_IDS = {"cg-project-cargo-workspace", "cg-project-cgsl-dev-edge"}
 
 
@@ -85,7 +89,7 @@ def main():
     args = parser.parse_args()
     try:
         repository = args.repository.resolve(strict=True)
-        config = json.loads(args.admission.read_text(encoding="utf-8"))
+        config = json.loads(read_admission(args.admission))
         matching = [mapping for mapping in config["mappings"]
                     if Path(mapping["repository"]).resolve() == repository
                     and mapping["session_id"] == args.session]
@@ -104,7 +108,7 @@ def main():
         command = [str(args.binary.resolve()), "--client-name", "pi", "--client-version", args.client_version,
                    "--principal", mapping["principal"], "--session", args.session,
                    "--workspace", scope["workspace_id"], "--project", scope["project_id"],
-                   "--binding", scope["binding_id"], "--admission", str(args.admission.resolve()),
+                   "--binding", scope["binding_id"], "--admission", str(args.admission.absolute()),
                    "--cwd", str(repository), "--repository", str(repository)]
         with subprocess.Popen(command, env={}, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, encoding="utf-8") as process:

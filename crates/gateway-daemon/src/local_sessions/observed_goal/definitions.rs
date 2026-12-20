@@ -931,21 +931,15 @@ fn validate_pin(pin: &Pin, scope: &ContextScopeId) -> Result<(), SessionError> {
     Ok(())
 }
 fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>, SessionError> {
-    if !path.is_absolute()
-        || !std::fs::metadata(path)
-            .map_err(|_| SessionError::Unavailable)?
-            .is_file()
-    {
+    if !path.is_absolute() {
         return Err(invalid());
     }
-    let file = std::fs::File::open(path).map_err(|_| SessionError::Unavailable)?;
-    if !file
-        .metadata()
-        .map_err(|_| SessionError::Unavailable)?
-        .is_file()
-    {
-        return Err(invalid());
-    }
+    let file = crate::trusted_file::open(path, crate::trusted_file::Policy::PinnedInput).map_err(
+        |error| match error.kind() {
+            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied => invalid(),
+            _ => SessionError::Unavailable,
+        },
+    )?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
