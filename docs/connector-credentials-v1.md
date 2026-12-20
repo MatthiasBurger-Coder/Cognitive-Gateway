@@ -4,6 +4,12 @@ Historical evidence and removed review documents are linked to their archived Gi
 revision. They are not current acceptance evidence. Generate fresh reports in an
 output directory or retain them as CI artifacts.
 
+## File-backed profiles
+
+Follow the [private file installation rules](codex-local-setup.md#file-ownership-and-permissions).
+Every reconnect validates the current file and ancestors before decoding a
+profile. Rotation must preserve ownership and mode.
+
 ## Boundary
 
 `CredentialProfileRef` is an opaque operator identifier in the application port.

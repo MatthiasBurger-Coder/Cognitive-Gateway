@@ -30,6 +30,9 @@ impl SecretFile {
         }
     }
     fn install(&self, document: &Value) {
+        if !self.path.exists() {
+            crate::trusted_file::create_private(&self.path, b"").unwrap();
+        }
         std::fs::write(&self.path, document.to_string()).unwrap();
     }
     fn resolver(&self) -> CredentialFileResolver {
@@ -61,6 +64,15 @@ fn loading_rotation_and_profile_removal_use_only_current_exact_profile() {
     let resolver = file.resolver();
     denied(&resolver);
     file.install(&document("canary-secret-old"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o644, 0o620] {
+            std::fs::set_permissions(&file.path, std::fs::Permissions::from_mode(mode)).unwrap();
+            denied(&resolver);
+        }
+        std::fs::set_permissions(&file.path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let old = resolver.resolve(&profile()).unwrap();
     assert_eq!(old.environment["API_TOKEN"], "canary-secret-old");
     assert!(old.scope.permits("records", "records-peer", "records.read"));
@@ -108,6 +120,7 @@ fn strict_document_rejects_ambiguity_malformed_data_and_unbounded_material() {
             .resolve(&profile())
             .is_err()
     );
+    file.install(&document("canary-secret"));
     for raw in [br#"{"schema_version":1,"schema_version":1,"profiles":{}}"#.as_slice(),
         br#"{"schema_version":1,"profiles":{"same":{},"same":{}}}"#,
         br#"{"schema_version":1,"profiles":{"p":{"environment":{"API_TOKEN":"canary-secret","API_TOKEN":"other"}}}}"#,

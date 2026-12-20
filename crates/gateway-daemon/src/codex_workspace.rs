@@ -505,7 +505,8 @@ pub fn admit_local(
     principal: &str,
     scope: &Value,
 ) -> Result<(ScopeBinding, crate::local_sessions::LocalApplication), FacadeError> {
-    let file = std::fs::File::open(admission).map_err(|_| FacadeError::InvalidInput)?;
+    let file = crate::trusted_file::open(admission.as_ref(), crate::trusted_file::Policy::Private)
+        .map_err(|_| FacadeError::InvalidInput)?;
     let mut text = String::new();
     file.take(crate::local_mcp::MAX_FRAME_BYTES as u64)
         .read_to_string(&mut text)

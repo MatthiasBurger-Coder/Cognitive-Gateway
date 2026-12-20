@@ -16,20 +16,40 @@ PostgreSQL instance or network listener for this path. Codex manages its own
 authentication and inference. Direct OpenAI API integrations use separate provider
 credentials and outbound adapters; they are not an admission fallback.
 
+## File ownership and permissions
+
+Use the service account to install admission JSON, connector profiles and
+PostgreSQL connection files. Use a new directory with mode `0700` and files
+with mode `0600` (`0400` for read-only deployments). Setup creates these
+private defaults even with a permissive umask. Keep every ancestor owned by
+root or the service account and remove group and other write access. A
+root-owned sticky directory such as `/tmp` can contain a private directory.
+Never place the file directly in the shared directory.
+
+For an existing deployment, inspect the path with `namei -l` on Linux. If
+ownership or provenance is uncertain, reinstall from verified sources under
+the service account. Rotate exposed credentials. Avoid symlinks, parent
+traversal and Linux 9P mounts, including WSL Windows drives. In rootless
+containers check `id -u` and `stat -c '%u %a'` inside the container. Provision
+files for the mapped UID and bind them read-only. Recheck with `cg-local --check`
+and the original launch arguments. A rejected connector profile reports
+`CredentialUnavailable` without disclosing its contents.
+
 ## Build and bootstrap
 
 Prerequisites: current stable Rust/Cargo supporting the workspace's Rust 2024
 edition and a POSIX environment providing `env -i` (Linux, macOS or WSL).
 Python 3.11+ is only required for the separate smoke-test checker.
-Native Windows launch needs a separately controlled environment-clearing launcher;
-the example does not qualify that transport. Run these commands at the checkout root:
+Native Windows setup and admission fail closed pending handle-based ACL support.
+In WSL use native Linux storage for setup, even for a checkout on a Windows drive.
+Run these commands at the checkout root:
 
 ```sh
 cargo build -p gateway-daemon --bin cg-mcp --bin cg-local --locked
 ./target/debug/cg-local --setup \
-  --repository "$PWD" --output target/codex-local-example \
+  --repository "$PWD" --output "$HOME/.config/cognitive-gateway/codex-local-example" \
   --client-name codex --client-version 1.0
-python3 tests/scripts/check-codex-local.py --setup target/codex-local-example
+python3 tests/scripts/check-codex-local.py --setup "$HOME/.config/cognitive-gateway/codex-local-example"
 ```
 
 The `codex / 1.0` pair is a reproducible synthetic fixture identity, **not a
@@ -110,7 +130,7 @@ Use the generated launch array to avoid manually changing scope or identity:
 python3 - <<'PY'
 import json, subprocess
 from pathlib import Path
-setup = Path('target/codex-local-example')
+setup = Path.home() / '.config/cognitive-gateway/codex-local-example'
 launch = json.loads((setup / 'launch.json').read_text())
 binary = str(Path('target/debug/cg-local').resolve())
 subprocess.run([binary, '--check'] + launch, env={}, check=True)

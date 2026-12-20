@@ -33,7 +33,7 @@ fn main() {
     let setup = args.first().is_some_and(|arg| arg == "--setup");
     if setup {
         args = codex_setup::create(&args[1..]).unwrap_or_else(|_| {
-            fail("CG_BOOTSTRAP_FAILED", "use cg-local --help; supply an existing repository, executable cg-mcp/cg-local, valid client identity and a new writable output directory")
+            fail("CG_BOOTSTRAP_FAILED", "use cg-local --help; supply an existing repository, executable cg-mcp/cg-local, valid client identity and a new private Unix output directory under trusted parents")
         });
     }
     if !setup && !local_mcp::environment_allowed(std::env::vars_os().map(|(name, _)| name)) {
@@ -108,7 +108,7 @@ fn main() {
     .unwrap_or_else(|error| {
         fail(
             error.code(),
-            "check admission schema, absolute roots, unique mapping and matching identity/session",
+            "check admission owner, mode 0600, trusted parents without symlinks, Unix filesystem, schema, absolute roots, unique mapping and matching identity/session",
         )
     });
     if check {

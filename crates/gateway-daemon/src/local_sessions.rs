@@ -175,7 +175,8 @@ fn registered_connector_goal(
     )
 }
 fn read(path: &str, limit: u64) -> Result<String, SessionError> {
-    let file = std::fs::File::open(path).map_err(|_| SessionError::Unavailable)?;
+    let file = crate::trusted_file::open(path.as_ref(), crate::trusted_file::Policy::Private)
+        .map_err(|_| SessionError::Unavailable)?;
     let mut text = String::new();
     file.take(limit + 1)
         .read_to_string(&mut text)

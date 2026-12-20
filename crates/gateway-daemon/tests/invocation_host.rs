@@ -169,6 +169,11 @@ impl Fixture {
     }
     fn save(&self) {
         fs::write(&self.path, serde_json::to_vec(&self.a).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
     fn host(&self, invocation: &str) -> InvocationHost {
         InvocationHost::load(&self.path, "operator", invocation).unwrap()

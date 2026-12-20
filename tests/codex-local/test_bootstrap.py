@@ -3,11 +3,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+sys.path.insert(0, str(ROOT / 'scripts'))
+from local_admission import read_admission, write_candidate
 
 
 class BootstrapTests(unittest.TestCase):
@@ -34,16 +39,46 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(admission['mappings'][0]['repository'], str(Path(tmp).resolve()))
             self.assertEqual(len(admission['mappings'][0]['resources']), 1)
             self.assertEqual(admission['mappings'][0]['resources'][0]['provenance'][0]['sensitivity'], 'PUBLIC')
+            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
             for path in output.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn('DO_NOT_ECHO', path.read_text())
             smoke = subprocess.run(['python3', str(ROOT / 'tests/scripts/check-codex-local.py'),
                                     '--setup', str(output)], cwd=ROOT, capture_output=True,
                                    text=True, timeout=45)
             self.assertEqual(smoke.returncode, 0, smoke.stderr)
+            launch = json.loads((output / 'launch.json').read_text())
+            admission_path = output / 'admission.json'
+            for mode in (0o644, 0o620):
+                admission_path.chmod(mode)
+                refused = subprocess.run([str(ROOT / 'target/debug/cg-local'), '--check', *launch],
+                                         env={}, capture_output=True, timeout=5)
+                self.assertEqual(refused.returncode, 2)
+                self.assertNotIn(b'DO_NOT_ECHO', refused.stderr)
+            admission_path.chmod(0o600)
             before = {p.name: p.read_bytes() for p in output.iterdir()}
             again = self.run_bootstrap(tmp, output)
             self.assertEqual(again.returncode, 2)
             self.assertEqual(before, {p.name: p.read_bytes() for p in output.iterdir()})
+
+    def test_project_facts_candidates_use_private_validated_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / 'candidate'
+            write_candidate(candidate, '{}')
+            self.assertEqual(read_admission(candidate), '{}')
+            with self.assertRaises(FileExistsError):
+                write_candidate(candidate, 'changed')
+            link = Path(tmp) / 'link'
+            link.symlink_to(candidate)
+            with self.assertRaises(OSError):
+                read_admission(link)
+            candidate.chmod(0o644)
+            with self.assertRaises(PermissionError):
+                read_admission(candidate)
+            candidate.chmod(0o600)
+            Path(tmp).chmod(0o770)
+            with self.assertRaises(PermissionError):
+                read_admission(candidate)
 
     def test_missing_binary_root_and_bad_identity_have_safe_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:

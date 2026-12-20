@@ -14,6 +14,17 @@ paths in the launch arguments and the admitted repository path together. Use
 absolute WSL paths for the binary, admission, cwd and repository, including
 when Pi itself runs on Windows.
 
+Review the admission template before installing it from a trusted checkout.
+In WSL, create a new private location and substitute the printed absolute path
+for the example's `--admission` value. Linux 9P mounts are refused.
+
+```sh
+dir="$HOME/.config/cognitive-gateway/pi-prod"
+mkdir -p -m 700 "$dir"
+install -m 600 production/admission.json "$dir/admission.json"
+printf '%s\n' "$dir/admission.json"
+```
+
 The template pins the verified Pi MCP wire identity `pi / 1.10.0`. Use the
 verified wire identity of your installed version. Before enabling the profile,
 run `cg-local --check` in WSL with the arguments from `--client-name` through

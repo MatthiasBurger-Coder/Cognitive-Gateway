@@ -14,7 +14,7 @@
         "--workspace", "cognitive-gateway-prod",
         "--project", "main",
         "--binding", "pi-session",
-        "--admission", "/mnt/d/Projects/Cognitive-Gateway/production/admission.json",
+        "--admission", "/home/USER/.config/cognitive-gateway/pi-prod/admission.json",
         "--cwd", "/mnt/d/Projects/Cognitive-Gateway",
         "--repository", "/mnt/d/Projects/Cognitive-Gateway",
         "--session", "pi-session-prod"

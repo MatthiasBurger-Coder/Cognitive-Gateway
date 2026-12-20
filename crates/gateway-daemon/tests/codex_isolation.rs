@@ -367,6 +367,11 @@ fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
     let f = Fixture::new();
     let config_file = f.root.join("admission.json");
     std::fs::write(&config_file, f.config.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let resource = &f.config["mappings"][0]["resources"][0];
     let uri = format!(
         "cg://workspaces/workspace-example/projects/project-example/bindings/binding-example/references/situation-a/7/{}",
@@ -508,6 +513,11 @@ fn launch_admission_denials_do_not_emit_protocol_or_configuration_content() {
     let f = Fixture::new();
     let config_file = f.root.join("admission.json");
     std::fs::write(&config_file, f.config.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let args: Vec<String> = [
         "--client-name",
         "codex",

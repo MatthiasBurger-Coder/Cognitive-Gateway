@@ -8,7 +8,6 @@ use gateway_domain::NonEmptyText;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
     io::Read,
     path::PathBuf,
 };
@@ -98,13 +97,8 @@ impl ConnectorSecretResolver for CredentialFileResolver {
         if profile.as_str().len() > NAME_BYTES {
             return Err(denied);
         }
-        if !std::fs::metadata(&self.path).map_err(|_| denied)?.is_file() {
-            return Err(denied);
-        }
-        let file = File::open(&self.path).map_err(|_| denied)?;
-        if !file.metadata().map_err(|_| denied)?.is_file() {
-            return Err(denied);
-        }
+        let file = crate::trusted_file::open(&self.path, crate::trusted_file::Policy::Private)
+            .map_err(|_| denied)?;
         let mut bytes = Vec::new();
         file.take((FILE_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
