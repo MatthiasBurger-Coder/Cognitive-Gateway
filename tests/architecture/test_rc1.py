@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from contextlib import chdir
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +28,33 @@ class ReleaseGate(unittest.TestCase):
         with (patch.object(gate, "implementation", return_value="a"*40),
               patch.object(gate, "approved", side_effect=lambda key, r: r["approval"] == self.record["approval"])):
             return gate.decide(self.results, quality, {}, self.policy, self.today)[1]
+
+    def test_toolchain_contract(self):
+        self.assertTrue(gate.toolchain_contract(ROOT))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["member"]\n[workspace.package]\nrust-version = "1.89"\n',
+                encoding="utf-8")
+            (root / "member").mkdir()
+            member = root / "member/Cargo.toml"
+            member.write_text("[package]\nrust-version.workspace = true\n", encoding="utf-8")
+            readme = root / "README.md"
+            readme.write_text("With Rust 1.85 or newer", encoding="utf-8")
+            self.assertFalse(gate.toolchain_contract(root))
+            readme.write_text("With Rust 1.89 or newer", encoding="utf-8")
+            self.assertTrue(gate.toolchain_contract(root))
+            member.write_text('[package]\nrust-version = "1.85"\n', encoding="utf-8")
+            self.assertFalse(gate.toolchain_contract(root))
+
+    def test_missing_ci_job_cannot_validate_toolchain(self):
+        with (patch.object(gate, "msrv", return_value="1.89"),
+              patch.dict(gate.os.environ, {"GITHUB_ACTIONS": "true"}, clear=True)):
+            self.assertEqual(gate.toolchain_builds(), {"1.89": False, "stable": False})
+            gate.os.environ.update(MSRV_BUILD="success", STABLE_BUILD="skipped")
+            self.assertEqual(gate.toolchain_builds(), {"1.89": True, "stable": False})
+            gate.os.environ["STABLE_BUILD"] = "success"
+            self.assertEqual(gate.toolchain_builds(), {"1.89": True, "stable": True})
 
     def test_false_green(self):
         for text in ("running 0 tests", "test x::foo ... ignored", "test x::foo ... FAILED",
@@ -56,19 +84,33 @@ class ReleaseGate(unittest.TestCase):
 
     def test_release_exit_and_log(self):
         with (tempfile.TemporaryDirectory() as directory,
+              chdir(directory),
               patch.object(gate, "implementation", return_value="a"*40),
-              patch.object(gate, "regressions", return_value=self.results),
+              patch.object(gate, "regressions", side_effect=self.results.copy),
               patch.object(gate, "git", return_value="a"*40),
-              patch.object(gate, "toolchain_builds", return_value={"stable": True}),
+              patch.object(gate, "toolchain_builds") as builds,
+              patch.object(gate, "toolchain_contract", return_value=True),
               patch.object(gate, "probes", return_value={}),
               patch.object(gate.os, "environ", {})):
+            policy = Path("docs/rc1-policy.json")
+            policy.parent.mkdir()
+            policy.write_text(json.dumps(self.policy), encoding="utf-8")
+            Path("Cargo.toml").write_bytes((ROOT / "Cargo.toml").read_bytes())
+            builds.return_value = {gate.msrv(): True, "stable": True}
             report = Path(directory) / "rc1.json"
             args = ["rc1", "--quality", "success", "--run", "fixture", "--output", str(report)]
             with patch.object(gate.sys, "argv", args):
+                for failed in (gate.msrv(), "stable"):
+                    with self.subTest(failed=failed):
+                        builds.return_value[failed] = False
+                        self.assertEqual(gate.main(), 1)
+                        data = json.loads(report.read_text(encoding="utf-8"))
+                        self.assertEqual(data["regressions"], ["HARD-18"])
+                        builds.return_value[failed] = True
                 self.assertEqual(gate.main(), 0)
                 args.append("--release")
                 self.assertEqual(gate.main(), 1)
-            data = json.loads(report.read_text())
+            data = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(data["decision"], "BLOCK")
             self.assertEqual(data["mode"], "release")
             self.assertIn("HARD-08", data["blockers"])

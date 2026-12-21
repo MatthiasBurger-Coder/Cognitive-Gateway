@@ -121,8 +121,8 @@ pub fn verify_grounding(
             {
                 return Err(E::UnsupportedClaim);
             }
-            if let Some(action) = &claim.external_effect {
-                if action.scope != invocation.task.scope
+            if let Some(action) = &claim.external_effect
+                && (action.scope != invocation.task.scope
                     || gateway_domain::model_invocation::validate_model_binding(action).is_err()
                     || snapshot.observed_effect.as_ref() != Some(action)
                     || snapshot.quality.trust() != TrustClass::ObservedEvidence
@@ -142,10 +142,9 @@ pub fn verify_grounding(
                             && observation.provenance() == evidence.provenance()
                             && observation.subject() == &claim.subject
                             && observation.value() == &claim.value
-                    })
-                {
-                    return Err(E::ExternalEffectUnproven);
-                }
+                    }))
+            {
+                return Err(E::ExternalEffectUnproven);
             }
         }
     }

@@ -443,10 +443,11 @@ fn required_outcome(
     };
     let mut outcome =
         RequiredOutcome::new(outcome_kind, description)?.with_subject(condition.subject().clone());
-    if !negated && matches!(kind, DeltaKind::UnsatisfiedCondition | DeltaKind::Violation) {
-        if let Some(expected) = condition.expected() {
-            outcome = outcome.with_expected(expected.clone())?;
-        }
+    if !negated
+        && matches!(kind, DeltaKind::UnsatisfiedCondition | DeltaKind::Violation)
+        && let Some(expected) = condition.expected()
+    {
+        outcome = outcome.with_expected(expected.clone())?;
     }
     Ok(outcome)
 }

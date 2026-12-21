@@ -258,14 +258,13 @@ pub fn federate(
                     .strategies
                     .iter()
                     .any(|strategy| adapter.strategy() == &strategy.id)
-        }) {
-            if let Some(strategy) = request.input().strategies.first() {
-                output.failures.insert((
-                    source.id.clone(),
-                    strategy.id.clone(),
-                    RetrievalError::ServiceUnavailable,
-                ));
-            }
+        }) && let Some(strategy) = request.input().strategies.first()
+        {
+            output.failures.insert((
+                source.id.clone(),
+                strategy.id.clone(),
+                RetrievalError::ServiceUnavailable,
+            ));
         }
     }
     for strategy in &request.input().strategies {
@@ -276,14 +275,13 @@ pub fn federate(
                     .sources
                     .iter()
                     .any(|source| adapter.source() == &source.id)
-        }) {
-            if let Some(source) = request.input().sources.first() {
-                output.failures.insert((
-                    source.id.clone(),
-                    strategy.id.clone(),
-                    RetrievalError::ServiceUnavailable,
-                ));
-            }
+        }) && let Some(source) = request.input().sources.first()
+        {
+            output.failures.insert((
+                source.id.clone(),
+                strategy.id.clone(),
+                RetrievalError::ServiceUnavailable,
+            ));
         }
     }
     let mut seen = BTreeSet::new();

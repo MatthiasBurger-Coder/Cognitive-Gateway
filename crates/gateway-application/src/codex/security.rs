@@ -302,12 +302,11 @@ impl ScanBudget {
                     }
                     // Encoded objects/arrays are refused wholesale when they carry
                     // credential fields. They never bypass the boundary as opaque text.
-                    if text.trim_start().starts_with(['{', '[']) {
-                        if let Ok(decoded) = serde_json::from_str::<Value>(text) {
-                            if !self.check(&decoded, encoded_depth + 1) {
-                                return false;
-                            }
-                        }
+                    if text.trim_start().starts_with(['{', '['])
+                        && let Ok(decoded) = serde_json::from_str::<Value>(text)
+                        && !self.check(&decoded, encoded_depth + 1)
+                    {
+                        return false;
                     }
                 }
                 _ => {}

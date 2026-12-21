@@ -199,18 +199,17 @@ impl SessionCheckpoint {
             }
             _ => return Err(SessionError::InvalidState),
         }
-        if let Some(assessment) = &self.initial_assessment {
-            if assessment.goal
+        if let Some(assessment) = &self.initial_assessment
+            && (assessment.goal
                 != content_reference(
                     "supported-goal",
                     &serde_json::to_vec(self.goal.intent())
                         .map_err(|_| SessionError::InvalidInput)?,
                 )?
                 || !["UNKNOWN", "INSUFFICIENT_EVIDENCE", "UNRESOLVED_INPUT"]
-                    .contains(&assessment.outcome.as_str())
-            {
-                return Err(SessionError::InvalidState);
-            }
+                    .contains(&assessment.outcome.as_str()))
+        {
+            return Err(SessionError::InvalidState);
         }
         if self.authority_events.len() > 4096 {
             return Err(SessionError::LimitExceeded);

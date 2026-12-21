@@ -183,14 +183,13 @@ pub fn bind_agent_candidates(
                     continue;
                 }
                 responsibilities.extend(provider_agents(snapshot, candidate.canonical.provider())?);
-                if let CapabilityProvider::Skill { skill_id } = candidate.canonical.provider() {
-                    if !responsibilities
+                if let CapabilityProvider::Skill { skill_id } = candidate.canonical.provider()
+                    && !responsibilities
                         .iter()
                         .any(|r| &r.provider == candidate.canonical.provider())
-                    {
-                        item.diagnostics
-                            .insert(AgentDiagnostic::UnboundSkill(skill_id.clone()));
-                    }
+                {
+                    item.diagnostics
+                        .insert(AgentDiagnostic::UnboundSkill(skill_id.clone()));
                 }
             }
             if responsibilities.is_empty() {

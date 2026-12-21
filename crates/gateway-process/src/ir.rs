@@ -723,13 +723,13 @@ impl ProcessDefinition {
             }
         }
         for policy in &self.recovery {
-            if let Some(target) = &policy.repair_target {
-                if !states.contains(target) {
-                    return Err(ProcessError::new(
-                        ValidationCode::InvalidReference,
-                        format!("recovery target {target} is unknown"),
-                    ));
-                }
+            if let Some(target) = &policy.repair_target
+                && !states.contains(target)
+            {
+                return Err(ProcessError::new(
+                    ValidationCode::InvalidReference,
+                    format!("recovery target {target} is unknown"),
+                ));
             }
         }
         Ok(())

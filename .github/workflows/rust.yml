@@ -2,12 +2,16 @@ name: Rust Quality
 
 on:
   pull_request:
-    paths-ignore:
-      - '**/*.md'
+    paths:
+      - '**'
+      - '!**/*.md'
+      - 'README.md'
   push:
     branches: [main]
-    paths-ignore:
-      - '**/*.md'
+    paths:
+      - '**'
+      - '!**/*.md'
+      - 'README.md'
   workflow_dispatch:
     inputs:
       rc1:
@@ -19,6 +23,40 @@ permissions:
   contents: read
 
 jobs:
+  toolchains:
+    name: Rust (${{ matrix.channel }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [msrv, stable]
+    outputs:
+      msrv: ${{ steps.verify.outputs.msrv }}
+      stable: ${{ steps.verify.outputs.stable }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: verify
+        name: Verify the declared minimum and stable independently
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -eo pipefail
+          bash tests/scripts/check-rc1-toolchain.sh "$CHANNEL" 2>&1 | tee toolchain.log
+          echo "$CHANNEL=success" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-${{ matrix.channel }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: toolchain.log
+          if-no-files-found: error
+          retention-days: 30
+
   quality_shards:
     name: quality (${{ matrix.shard }})
     strategy:
@@ -128,7 +166,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    needs: quality
+    needs: [quality, toolchains]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -147,6 +185,8 @@ jobs:
       - name: Evaluate the current checkout and quality jobs
         env:
           GH_TOKEN: ${{ github.token }}
+          MSRV_BUILD: ${{ needs.toolchains.outputs.msrv }}
+          STABLE_BUILD: ${{ needs.toolchains.outputs.stable }}
           QUALITY: ${{ needs.quality.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: python3 tests/scripts/rc1.py --quality "$QUALITY" --run "$RUN_URL" ${{ inputs.rc1 && '--release' || '' }}

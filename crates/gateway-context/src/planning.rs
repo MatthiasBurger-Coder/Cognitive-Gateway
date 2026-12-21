@@ -192,15 +192,14 @@ impl ContextCompiler {
                 return Err(E::InvalidSatisfaction);
             }
         }
-        if let Some(s) = &example_source {
-            if plan
+        if let Some(s) = &example_source
+            && plan
                 .selected()
                 .values()
                 .any(|p| p.pin == s.pin && p.present.is_none())
-                && acquisition.insert(&s.pin.id, s).is_some()
-            {
-                return Err(E::InvalidSatisfaction);
-            }
+            && acquisition.insert(&s.pin.id, s).is_some()
+        {
+            return Err(E::InvalidSatisfaction);
         }
         let mut satisfaction = BTreeMap::new();
         let mut charged = BTreeSet::new();

@@ -53,19 +53,34 @@ MATRIX = [
     (365, 1, "Model concurrency", MODEL+"420", None, "probe", "threads", "Unbounded request threads"),
     (365, 1, "Registry contention", MODEL+"385", None, "probe", "lock", "Inference under exclusive lock"),
     (365, 1, "HTTP status", MODEL+"390", None, "probe", "status", "Server faults reported as client errors"),
-    (381, 2, "Toolchain", "README.md:29,Cargo.toml:18", None, "probe", "msrv", "Unsupported compiler"),
+    (381, 2, "Toolchain", "README.md:29,Cargo.toml:18", "HEAD", "rc1", "test_toolchain_contract", "Toolchain or lockfile drift"),
 ]
 
 
+def msrv():
+    return tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["rust-version"]
+
+
+def toolchain_contract(root=Path(".")):
+    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    version = workspace["package"]["rust-version"]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    if re.findall(r"With Rust ([\d.]+) or newer", readme) != [version]:
+        return False
+    for member in workspace["members"]:
+        manifest = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
+        if manifest["package"].get("rust-version") != {"workspace": True}:
+            return False
+    return True
+
+
 def probes():
-    source = Path("services/local-model/service.py").read_text()
-    msrv = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
+    source = Path("services/local-model/service.py").read_text(encoding="utf-8")
     return {
         "bind": "0.0.0.0" in source,
         "threads": "ThreadingHTTPServer((" in source,
         "lock": "with Registry().locked() as registry:\n                self.respond(200, operation(registry))" in source,
         "status": "OSError) as error:\n            self.respond(400" in source,
-        "msrv": f"With Rust {msrv} or newer" not in Path("README.md").read_text(),
     }
 
 
@@ -170,19 +185,20 @@ def decide(results, quality, observed, policy, today):
 
 
 def toolchain_builds():
-    msrv = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
+    version = msrv()
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return {version: os.environ.get("MSRV_BUILD") == "success",
+                "stable": os.environ.get("STABLE_BUILD") == "success"}
     builds = {}
-    for version in (msrv, "stable"):
+    for channel in (version, "stable"):
+        compiler = channel + ".0" if channel.count(".") == 1 else channel
         try:
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                subprocess.run(["rustup", "toolchain", "install", version, "--profile", "minimal"],
-                               timeout=300, check=True)
-            subprocess.run(["cargo", "+"+version, "build", "--locked", "--workspace"],
+            subprocess.run(["cargo", "+"+compiler, "build", "--locked", "--workspace"],
                            timeout=1200, check=True)
-            builds[version] = True
+            builds[channel] = True
         except (OSError, subprocess.SubprocessError) as error:
             print(error, flush=True)
-            builds[version] = False
+            builds[channel] = False
     return builds
 
 
@@ -193,10 +209,14 @@ def main():
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("rc1.json"))
     args = parser.parse_args()
-    policy = json.loads(Path("docs/rc1-policy.json").read_text())
+    policy = json.loads(Path("docs/rc1-policy.json").read_text(encoding="utf-8"))
     token = os.environ.pop("GH_TOKEN", None)
     results = regressions()
-    builds = toolchain_builds() if args.release else {}
+    builds = toolchain_builds()
+    results["test_toolchain_contract"] = (
+        results.get("test_toolchain_contract") is True and toolchain_contract()
+        and builds.get(msrv()) is True and builds.get("stable") is True
+    )
     if token:
         os.environ["GH_TOKEN"] = token
     now = datetime.now(timezone.utc)
@@ -207,7 +227,7 @@ def main():
                   candidate=git("rev-parse", "HEAD"), run=args.run, timestamp=now.isoformat(),
                   quality=args.quality, toolchain_builds=builds, findings=rows, blockers=blockers, regressions=failed,
                   decision="BLOCK" if blockers or failed else "ELIGIBLE")
-    args.output.write_text(json.dumps(report, indent=2)+"\n")
+    args.output.write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
     print(report["decision"], "blockers", blockers, "failed regressions", failed)
     return int(bool(failed or args.quality != "success" or (args.release and blockers)))
 

@@ -1164,10 +1164,10 @@ fn ensure_risk_quality(
 ) -> Result<(), ValidationError> {
     let mut source_quality = Vec::new();
     for entry in observed_state.entries() {
-        if risk.basis().state_subjects().contains(entry.subject()) {
-            if let Some(metadata) = entry.metadata() {
-                source_quality.push(metadata);
-            }
+        if risk.basis().state_subjects().contains(entry.subject())
+            && let Some(metadata) = entry.metadata()
+        {
+            source_quality.push(metadata);
         }
     }
     for assessment_id in risk.basis().assessments() {

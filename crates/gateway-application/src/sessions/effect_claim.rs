@@ -425,8 +425,8 @@ impl SessionEffectClaim {
             }
             report.validate(&self.batch)?;
         }
-        if let Some(after) = &self.after {
-            if after.binding.phase != SnapshotPhase::After
+        if let Some(after) = &self.after
+            && (after.binding.phase != SnapshotPhase::After
                 || after.binding.capture != *reserved.binding()
                 || after
                     .binding
@@ -443,10 +443,9 @@ impl SessionEffectClaim {
                 || !matches!(
                     snapshot.state,
                     SessionState::Completed | SessionState::Failed
-                )
-            {
-                return Err(SessionError::InvalidInteraction);
-            }
+                ))
+        {
+            return Err(SessionError::InvalidInteraction);
         }
         let approved_revision = self.action.issued_revision.next()?;
         let valid = match (self.claim_revision, snapshot.state) {

@@ -14,7 +14,7 @@ A failed mandatory regression or quality job always fails CI.
 The [versioned matrix](../tests/scripts/rc1.py) maps the 2026-10-26 audit at
 `8ad086774783fefe33e7c9bd0ad2447061810851` to #306 and its implementation issues.
 Source lines refer to the audit tree. Resolve each fix to a full commit and
-check ancestry in the candidate checkout. HARD-16 uses the candidate itself.
+check ancestry in the candidate checkout. HARD-16 and the toolchain contract use the candidate itself.
 The report joins all findings to the candidate SHA, workflow attempt URL,
 UTC time and profile. Empty implementation and owner fields mean outstanding
 evidence or appointment. The policy defaults to no authorized risk owners.
@@ -32,6 +32,23 @@ the finding reported. Closure requires a reviewed matrix change with a fix and
 a named behavioral regression. Keep both compiler results for #381. Record the
 reason and review of any P2/P3 deferral before promotion.
 
+## Rust compiler contract (HARD-18, #381)
+
+The 1.85.1 workspace build failed because the daemon uses standard-library
+file locking stabilized in 1.89. All crates now inherit 1.89 from the
+workspace. Test the first patch release (1.89.0) and stable independently.
+The pinned 1.99.1 coverage compiler and the 1.98.0 container builder serve
+different purposes and both meet this minimum.
+
+Run `bash tests/scripts/check-rc1-toolchain.sh msrv` and
+`bash tests/scripts/check-rc1-toolchain.sh stable` with the respective Rust
+toolchains and Clippy installed. Each job records its checkout, lockfile
+checksum, OS and compiler versions, checks all targets, builds the workspace,
+runs domain tests and checks Clippy. CI retains both logs as
+`rust-<channel>-<sha>-<attempt>`. Missing results, failed builds and
+disagreement between the README and any manifest fail the regression job.
+The gate test `test_toolchain_contract` exercises both forms of drift.
+
 ## Operator checklist
 
 1. Require `quality` and `RC1 security regressions` on protected branches.
@@ -39,8 +56,7 @@ reason and review of any P2/P3 deferral before promotion.
    review. A normal PR can pass with known open findings. Its report still
    records BLOCK. A skipped, empty or failing named test cannot earn evidence.
 2. Dispatch **Rust Quality** on the exact protected candidate with **rc1**
-   enabled. This also attempts locked workspace builds with the declared
-   workspace MSRV and stable. The foundation shard supplies PostgreSQL
+   enabled. Check the independent MSRV and stable jobs. The foundation shard supplies PostgreSQL
    migration and verified TLS evidence. Inspect all four quality shards.
 3. Download `rc1-<sha>-<attempt>` and the matching quality artifacts within
    30 days. Archive them with the release. Verify the SHA, run URL, release
@@ -52,7 +68,7 @@ reason and review of any P2/P3 deferral before promotion.
    This workflow grants no deployment authority.
 
 For a local diagnostic from a full Linux checkout with Rust 1.99.1, Python
-3.11+, rustfmt and bubblewrap, run
+3.11+, rustfmt, bubblewrap and the two build toolchains installed, run
 `python3 tests/scripts/rc1.py --run local --quality skipped --output /tmp/rc1.json`.
 Expect failure because local execution lacks the CI quality result.
 Use `python3 tests/architecture/test_rc1.py` for offline mutation tests.

@@ -246,8 +246,8 @@ existing owners' independent observations.
 
 A private exclusively locked journal per owner/scope/budget group retains the
 original absolute deadline and aggregate usage across invocations and restarts.
-The daemon requires Rust 1.89 or newer for native `File::lock`; the other workspace
-crates retain their declared Rust 1.85 minimum. The lock is released by the OS on
+The workspace requires Rust 1.89 or newer because the daemon uses native
+`File::lock`. The lock is released by the OS on
 process exit, including an interrupted invocation.
 Every dispatch durably reserves tokens, bytes, cost and an attempt before
 transport. Unknown usage retains conservative reservations; provider reports

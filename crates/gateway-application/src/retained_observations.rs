@@ -51,10 +51,10 @@ impl RetainedObservationReadset {
             if member.batch.scope() != &scope {
                 return Err(E::ScopeMismatch);
             }
-            if let Some(previous) = unique.insert(member.binding.clone(), member.clone()) {
-                if previous != member {
-                    return Err(E::DuplicateBinding);
-                }
+            if let Some(previous) = unique.insert(member.binding.clone(), member.clone())
+                && previous != member
+            {
+                return Err(E::DuplicateBinding);
             }
         }
         let mut versions = BTreeMap::new();

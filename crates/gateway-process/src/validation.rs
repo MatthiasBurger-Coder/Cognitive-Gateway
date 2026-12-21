@@ -281,32 +281,32 @@ impl ValidationContext<'_> {
                     );
                 }
             }
-            if let Some(activity) = transition.authorized_activity() {
-                if !activities.contains(&activity) {
-                    self.add(
-                        "UNKNOWN_REFERENCE",
-                        "authorized activity is not declared",
-                        activity.as_str(),
-                    );
-                }
+            if let Some(activity) = transition.authorized_activity()
+                && !activities.contains(&activity)
+            {
+                self.add(
+                    "UNKNOWN_REFERENCE",
+                    "authorized activity is not declared",
+                    activity.as_str(),
+                );
             }
-            if let Some(blocker) = transition.blocker() {
-                if !blockers.contains(&blocker) {
-                    self.add(
-                        "UNKNOWN_REFERENCE",
-                        "transition blocker is not declared",
-                        blocker.as_str(),
-                    );
-                }
+            if let Some(blocker) = transition.blocker()
+                && !blockers.contains(&blocker)
+            {
+                self.add(
+                    "UNKNOWN_REFERENCE",
+                    "transition blocker is not declared",
+                    blocker.as_str(),
+                );
             }
-            if let Some(target) = transition.repair_target() {
-                if !states.contains(&target) {
-                    self.add(
-                        "UNKNOWN_REFERENCE",
-                        "repair target state is not declared",
-                        target.as_str(),
-                    );
-                }
+            if let Some(target) = transition.repair_target()
+                && !states.contains(&target)
+            {
+                self.add(
+                    "UNKNOWN_REFERENCE",
+                    "repair target state is not declared",
+                    target.as_str(),
+                );
             }
             self.guard_references(
                 transition.guard(),

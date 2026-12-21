@@ -17,10 +17,10 @@ pub fn artifact(name: &str) -> Option<Value> {
 fn rewrite(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            if let Some(Value::String(reference)) = map.get_mut("$ref") {
-                if let Some(fragment) = reference.strip_prefix("common.schema.json#/$defs/") {
-                    *reference = format!("#/$defs/{fragment}");
-                }
+            if let Some(Value::String(reference)) = map.get_mut("$ref")
+                && let Some(fragment) = reference.strip_prefix("common.schema.json#/$defs/")
+            {
+                *reference = format!("#/$defs/{fragment}");
             }
             for value in map.values_mut() {
                 rewrite(value);
@@ -70,15 +70,15 @@ pub fn valid(value: &Value, schema: &Value, common: &Value) -> bool {
             return false;
         }
     }
-    if let Some(expected) = schema.get("const") {
-        if value != expected {
-            return false;
-        }
+    if let Some(expected) = schema.get("const")
+        && value != expected
+    {
+        return false;
     }
-    if let Some(values) = schema["enum"].as_array() {
-        if !values.contains(value) {
-            return false;
-        }
+    if let Some(values) = schema["enum"].as_array()
+        && !values.contains(value)
+    {
+        return false;
     }
     if let Some(kind) = schema["type"].as_str() {
         let matches = match kind {
@@ -94,12 +94,11 @@ pub fn valid(value: &Value, schema: &Value, common: &Value) -> bool {
             return false;
         }
     }
-    if let Some(number) = value.as_f64() {
-        if schema["minimum"].as_f64().is_some_and(|min| number < min)
-            || schema["maximum"].as_f64().is_some_and(|max| number > max)
-        {
-            return false;
-        }
+    if let Some(number) = value.as_f64()
+        && (schema["minimum"].as_f64().is_some_and(|min| number < min)
+            || schema["maximum"].as_f64().is_some_and(|max| number > max))
+    {
+        return false;
     }
     if let Some(text) = value.as_str() {
         let length = text.chars().count() as u64;
@@ -124,13 +123,12 @@ pub fn valid(value: &Value, schema: &Value, common: &Value) -> bool {
         }
     }
     if let Some(object) = value.as_object() {
-        if let Some(required) = schema["required"].as_array() {
-            if required
+        if let Some(required) = schema["required"].as_array()
+            && required
                 .iter()
                 .any(|key| !object.contains_key(key.as_str().unwrap()))
-            {
-                return false;
-            }
+        {
+            return false;
         }
         for (key, child) in object {
             if let Some(property) = schema["properties"].get(key) {
@@ -152,19 +150,19 @@ pub fn valid(value: &Value, schema: &Value, common: &Value) -> bool {
         {
             return false;
         }
-        if let Some(contains) = schema.get("contains") {
-            if !array.iter().any(|item| valid(item, contains, common)) {
-                return false;
-            }
+        if let Some(contains) = schema.get("contains")
+            && !array.iter().any(|item| valid(item, contains, common))
+        {
+            return false;
         }
         for (index, item) in array.iter().enumerate() {
             if schema["uniqueItems"] == true && array[..index].contains(item) {
                 return false;
             }
-            if let Some(items) = schema.get("items") {
-                if !valid(item, items, common) {
-                    return false;
-                }
+            if let Some(items) = schema.get("items")
+                && !valid(item, items, common)
+            {
+                return false;
             }
         }
     }
@@ -189,10 +187,10 @@ pub fn valid(value: &Value, schema: &Value, common: &Value) -> bool {
         } else {
             "else"
         };
-        if let Some(branch) = schema.get(branch) {
-            if !valid(value, branch, common) {
-                return false;
-            }
+        if let Some(branch) = schema.get(branch)
+            && !valid(value, branch, common)
+        {
+            return false;
         }
     }
     true

@@ -333,10 +333,10 @@ fn validate_step(
                 return Err(ResolutionError::DuplicateReference);
             }
         }
-        if let Some(selected) = &item.selected {
-            if !providers.contains(selected) {
-                return Err(ResolutionError::InvalidReference);
-            }
+        if let Some(selected) = &item.selected
+            && !providers.contains(selected)
+        {
+            return Err(ResolutionError::InvalidReference);
         }
     }
     if seen.len() != step.capability_requirements().len() {

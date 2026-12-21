@@ -100,10 +100,10 @@ impl GenerationValue {
         if !valid {
             return Err(E::InvalidGenerationParameter);
         }
-        if let Self::Scalar(v) = self {
-            if *v == 0.0 {
-                *v = 0.0;
-            }
+        if let Self::Scalar(v) = self
+            && *v == 0.0
+        {
+            *v = 0.0;
         }
         Ok(())
     }
