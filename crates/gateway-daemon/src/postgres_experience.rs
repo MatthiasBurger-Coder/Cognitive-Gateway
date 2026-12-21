@@ -1,4 +1,5 @@
 //! PostgreSQL persistence for references admitted by governed memory.
+use crate::database::Database;
 use gateway_application::{
     closed_loop::ClosedLoop,
     codex::security::{credential_free_payload, credential_text},
@@ -12,8 +13,6 @@ use gateway_domain::{
     ContextScopeId, ReferenceId, UnixTimestamp, learning::FingerprintSignal,
     memory::MemoryEligibilityReference,
 };
-use postgres::{Client, NoTls};
-use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionPolicy {
@@ -38,7 +37,7 @@ pub struct AdmissionReceipt {
 
 #[derive(Debug)]
 pub enum PostgresExperienceError {
-    Database(postgres::Error),
+    Database,
     Pattern(PatternError),
     Serialization(serde_json::Error),
     InvalidRetention,
@@ -50,8 +49,8 @@ pub enum PostgresExperienceError {
 }
 
 impl From<postgres::Error> for PostgresExperienceError {
-    fn from(error: postgres::Error) -> Self {
-        Self::Database(error)
+    fn from(_: postgres::Error) -> Self {
+        Self::Database
     }
 }
 impl From<serde_json::Error> for PostgresExperienceError {
@@ -65,42 +64,42 @@ impl From<PatternError> for PostgresExperienceError {
     }
 }
 
-/// One connection is shared behind a mutex because the application read port
-/// accepts `&self`. The database transaction serializes admissions per scope.
 pub struct PostgresExperienceStore {
-    client: Mutex<Client>,
+    pool: Database,
     retention: RetentionPolicy,
 }
 
 impl PostgresExperienceStore {
-    /// This local Compose adapter uses the synchronous client without TLS.
-    /// A remote deployment should supply a TLS-enabled adapter.
     pub fn connect(
         connection_string: &str,
         retention: RetentionPolicy,
     ) -> Result<Self, PostgresExperienceError> {
-        Self::from_client(Client::connect(connection_string, NoTls)?, retention)
+        Self::from_pool(
+            Database::parse(connection_string).map_err(|_| PostgresExperienceError::Storage)?,
+            retention,
+        )
     }
 
     pub fn connect_config(
         config: &postgres::Config,
         retention: RetentionPolicy,
     ) -> Result<Self, PostgresExperienceError> {
-        Self::from_client(config.connect(NoTls)?, retention)
+        Self::from_pool(
+            Database::new(config.clone()).map_err(|_| PostgresExperienceError::Storage)?,
+            retention,
+        )
     }
 
-    fn from_client(
-        mut client: Client,
+    pub(crate) fn from_pool(
+        pool: Database,
         retention: RetentionPolicy,
     ) -> Result<Self, PostgresExperienceError> {
         if retention.max_rows_per_scope < 1 || retention.max_age_seconds < 1 {
             return Err(PostgresExperienceError::InvalidRetention);
         }
+        let mut client = pool.get().map_err(|_| PostgresExperienceError::Storage)?;
         client.batch_execute(include_str!("../migrations/001_verified_executions.sql"))?;
-        Ok(Self {
-            client: Mutex::new(client),
-            retention,
-        })
+        Ok(Self { pool, retention })
     }
 
     /// Persists a verdict issued by the Closed Loop only when its governed
@@ -211,8 +210,8 @@ impl PostgresExperienceStore {
         }
         let cutoff = at.seconds().saturating_sub(self.retention.max_age_seconds);
         let mut client = self
-            .client
-            .lock()
+            .pool
+            .get()
             .map_err(|_| PostgresExperienceError::Storage)?;
         let mut transaction = client.transaction()?;
         transaction.query_one(
@@ -257,14 +256,14 @@ impl PostgresExperienceStore {
             Err(error) if error.code() == Some(&postgres::error::SqlState::UNIQUE_VIOLATION) => {
                 Err(PostgresExperienceError::Conflict)
             }
-            Err(error) => Err(PostgresExperienceError::Database(error)),
+            Err(_) => Err(PostgresExperienceError::Database),
         }
     }
 
     pub fn count(&self, scope: &ContextScopeId) -> Result<i64, PostgresExperienceError> {
         let mut client = self
-            .client
-            .lock()
+            .pool
+            .get()
             .map_err(|_| PostgresExperienceError::Storage)?;
         Ok(client
             .query_one(
@@ -288,7 +287,7 @@ impl ExperienceIngestionPort for PostgresExperienceStore {
                 .ok_or(PatternError::InvalidLimits)?,
         )
         .map_err(|_| PatternError::InvalidLimits)?;
-        let mut client = self.client.lock().map_err(|_| PatternError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| PatternError::Storage)?;
         let rows = client.query(
             "SELECT memory_id, trace, execution_json, eligibility_json FROM cg_verified_executions WHERE scope = $1 ORDER BY memory_id LIMIT $2",
             &[&scope.as_str(), &maximum],

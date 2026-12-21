@@ -14,8 +14,8 @@ fn shared_connection_clones_read_fresh_committed_rows_and_preserve_scope() {
     let shared = first.clone();
     let backend = |store: &CognitiveStore| -> i32 {
         store
-            .client
-            .lock()
+            .pool
+            .get()
             .unwrap()
             .query_one("SELECT pg_backend_pid()", &[])
             .unwrap()

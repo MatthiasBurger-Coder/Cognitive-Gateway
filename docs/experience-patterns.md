@@ -72,7 +72,8 @@ The PostgreSQL adapter has a separate `RetentionPolicy`: default maximum of
 10,000 references per scope and 90 days of age. Admission prunes older rows
 within its transaction, rejects a full scope, and returns the prune count. It
 stores references and optional bounded semantic hints, not execution payloads.
-The adapter connects without TLS and is intended for the local Compose service.
+Both stores share the [database transport policy](hard-06-database.md).
+The patterns CLI explicitly uses the loopback Compose profile.
 
 `cg patterns --scope <project-scope> [--at <unix-seconds>] [--json]` reads both
 PostgreSQL stores and runs current eligibility checks before displaying a

@@ -90,7 +90,7 @@ When source alternatives are registered, the action requires one chosen source;
 unanswered selection produces the persisted structured input question.
 
 The credential file contains a PostgreSQL connection string, for example
-`host=127.0.0.1 port=55432 user=cognitive_gateway dbname=cognitive_gateway password=...`.
+`host=127.0.0.1 sslmode=disable port=55432 user=cognitive_gateway dbname=cognitive_gateway password=...`.
 Keep that file outside the checkout with owner-only permissions; only the trusted
 storage adapter reads it. The worker environment remains free of provider keys
 and client authentication state. Start PostgreSQL as described in

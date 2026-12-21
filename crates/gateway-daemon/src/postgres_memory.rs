@@ -1,4 +1,6 @@
 //! Durable governed-memory projection for reference-only experience payloads.
+use crate::DatabaseError;
+use crate::database::Database;
 use gateway_application::{
     codex::security::{credential_free_payload, credential_text},
     memory::{CurationDecision, MemoryError, MemoryStore},
@@ -7,27 +9,27 @@ use gateway_domain::{
     ContextScopeId, ReferenceId,
     memory::{CurationState, ExperienceRecord, MEMORY_SCHEMA_VERSION, MemoryEntry, MemoryPayload},
 };
-use postgres::{Client, NoTls, Row};
-use std::sync::Mutex;
+use postgres::Row;
 
 pub struct PostgresMemoryStore {
-    client: Mutex<Client>,
+    pool: Database,
 }
 
 impl PostgresMemoryStore {
-    pub fn connect(connection_string: &str) -> Result<Self, postgres::Error> {
-        Self::from_client(Client::connect(connection_string, NoTls)?)
+    pub fn connect(connection_string: &str) -> Result<Self, DatabaseError> {
+        Self::from_pool(Database::parse(connection_string)?)
     }
 
-    pub fn connect_config(config: &postgres::Config) -> Result<Self, postgres::Error> {
-        Self::from_client(config.connect(NoTls)?)
+    pub fn connect_config(config: &postgres::Config) -> Result<Self, DatabaseError> {
+        Self::from_pool(Database::new(config.clone())?)
     }
 
-    fn from_client(mut client: Client) -> Result<Self, postgres::Error> {
-        client.batch_execute(include_str!("../migrations/002_governed_memory.sql"))?;
-        Ok(Self {
-            client: Mutex::new(client),
-        })
+    pub(crate) fn from_pool(pool: Database) -> Result<Self, DatabaseError> {
+        let mut client = pool.get()?;
+        client
+            .batch_execute(include_str!("../migrations/002_governed_memory.sql"))
+            .map_err(|_| DatabaseError::Session)?;
+        Ok(Self { pool })
     }
 }
 
@@ -145,7 +147,7 @@ impl MemoryStore for PostgresMemoryStore {
         scope: &ContextScopeId,
         id: &ReferenceId,
     ) -> Result<Option<MemoryEntry>, MemoryError> {
-        let mut client = self.client.lock().map_err(|_| MemoryError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| MemoryError::Storage)?;
         let query = format!("{SELECT} WHERE scope = $1 AND id = $2");
         client
             .query_opt(&query, &[&scope.as_str(), &id.as_str()])
@@ -155,7 +157,7 @@ impl MemoryStore for PostgresMemoryStore {
     }
 
     fn list(&self, scope: &ContextScopeId) -> Result<Vec<MemoryEntry>, MemoryError> {
-        let mut client = self.client.lock().map_err(|_| MemoryError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| MemoryError::Storage)?;
         let query = format!("{SELECT} WHERE scope = $1 ORDER BY id");
         client
             .query(&query, &[&scope.as_str()])
@@ -191,7 +193,7 @@ impl MemoryStore for PostgresMemoryStore {
         {
             return Err(MemoryError::InvalidRecord);
         }
-        let mut client = self.client.lock().map_err(|_| MemoryError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| MemoryError::Storage)?;
         let mut tx = client.transaction().map_err(|_| MemoryError::Storage)?;
         tx.query_one(
             "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
@@ -237,7 +239,7 @@ impl MemoryStore for PostgresMemoryStore {
         scope: &ContextScopeId,
         id: &ReferenceId,
     ) -> Result<Vec<CurationDecision>, MemoryError> {
-        let mut client = self.client.lock().map_err(|_| MemoryError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| MemoryError::Storage)?;
         client.query("SELECT decision_json FROM cg_memory_decisions WHERE scope = $1 AND id = $2 ORDER BY output_revision",
             &[&scope.as_str(), &id.as_str()]).map_err(|_| MemoryError::Storage)?
             .into_iter().map(|row| serde_json::from_str(&row.get::<_, String>(0)).map_err(|_| MemoryError::Storage)).collect()

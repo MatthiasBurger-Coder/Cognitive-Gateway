@@ -56,6 +56,12 @@ jobs:
           printf 'CG_POSTGRES_PASSWORD=ci-local-only\nCG_POSTGRES_PORT=55432\n' > "$RUNNER_TEMP/postgres.env"
           chmod 600 "$RUNNER_TEMP/postgres.env"
           echo "CG_POSTGRES_ENV_FILE=$RUNNER_TEMP/postgres.env" >> "$GITHUB_ENV"
+      - name: PostgreSQL verified TLS and pool lifecycle
+        if: matrix.shard == 'foundation'
+        timeout-minutes: 20
+        env:
+          CG_COGNITIVE_TEST_POSTGRES_IMAGE: postgres:18
+        run: python3 tests/scripts/test-database-tls.py
       - name: Declarative v0.1 quality gate
         run: python3 tests/scripts/quality-gate.py --shard "${{ matrix.shard }}" --output target/ci-release-evidence
       - name: Retain release evidence (including failures)
