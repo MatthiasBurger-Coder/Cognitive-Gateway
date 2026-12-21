@@ -55,7 +55,10 @@ fn assess(input: Value) -> Result<Assessment, CliError> {
 }
 fn registry(options: &Options) -> Result<Registry, CliError> {
     checked(
-        Registry::load_catalog(options.get("catalog").unwrap_or("catalog")),
+        Registry::load_catalog(
+            &gateway_catalog_fs::FileCatalog,
+            options.get("catalog").unwrap_or("catalog"),
+        ),
         6,
         "CATALOG_ERROR",
     )
@@ -216,6 +219,7 @@ pub(super) fn capture_resolution(
     let index = checked(registry.capability_index(), 6, "CATALOG_ERROR")?;
     let processes = checked(
         ProcessRegistry::load(
+            &gateway_catalog_fs::FileCatalog,
             Path::new(options.get("catalog").unwrap_or("catalog")).join("processes"),
         ),
         7,

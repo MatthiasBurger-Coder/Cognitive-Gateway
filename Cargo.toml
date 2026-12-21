@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/gateway-cgsl",
   "crates/gateway-domain",
+  "crates/gateway-catalog-fs",
   "crates/gateway-application",
   "crates/gateway-process",
   "crates/gateway-registry",

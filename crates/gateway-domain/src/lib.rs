@@ -9,6 +9,7 @@ mod qualification_tests;
 pub mod agent;
 pub mod capability;
 pub mod capability_requirements;
+pub mod catalog_source;
 mod cg06_serialization;
 pub mod cognitive_routing;
 pub mod comparison;

@@ -18,7 +18,7 @@ declare abstract capability requirements and retrieval hints, but neither is
 permission to execute.
 
 The catalog can be loaded on its own with
-`Registry::load_catalog("catalog")`; no external project context is required
+`Registry::load_catalog(&gateway_catalog_fs::FileCatalog, "catalog")`; no external project context is required
 for catalog loading, validation or Skill resolution.
 
 ## Ownership rules

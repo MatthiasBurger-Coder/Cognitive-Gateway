@@ -19,7 +19,7 @@ const INVALID_SOURCE: &str =
 
 fn catalog() -> ProcessRegistry {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/processes");
-    ProcessRegistry::load(root).unwrap()
+    ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, root).unwrap()
 }
 
 fn definition<'a>(registry: &'a ProcessRegistry, id: &str) -> &'a ProcessDefinition {

@@ -341,6 +341,7 @@ dependencies = [
 name = "gateway-application"
 version = "0.1.0"
 dependencies = [
+ "gateway-catalog-fs",
  "gateway-cgsl",
  "gateway-context",
  "gateway-domain",
@@ -352,6 +353,13 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.0",
+]
+
+[[package]]
+name = "gateway-catalog-fs"
+version = "0.1.0"
+dependencies = [
+ "gateway-domain",
 ]
 
 [[package]]
@@ -378,6 +386,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "gateway-application",
+ "gateway-catalog-fs",
  "gateway-context",
  "gateway-domain",
  "gateway-policy",
@@ -418,6 +427,7 @@ dependencies = [
 name = "gateway-process"
 version = "0.1.0"
 dependencies = [
+ "gateway-catalog-fs",
  "gateway-domain",
  "serde",
  "serde_json",
@@ -428,6 +438,7 @@ dependencies = [
 name = "gateway-registry"
 version = "0.1.0"
 dependencies = [
+ "gateway-catalog-fs",
  "gateway-domain",
  "serde_json",
 ]

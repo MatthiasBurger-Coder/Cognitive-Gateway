@@ -70,7 +70,7 @@ pub fn fixture() -> ResolutionSnapshotInput {
     )
     .unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
-    let registry = Registry::load(&root).unwrap();
+    let registry = Registry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap();
     let index = registry.capability_index().unwrap();
     ResolutionSnapshotInput {
         version: SchemaVersion::V1,
@@ -85,7 +85,8 @@ pub fn fixture() -> ResolutionSnapshotInput {
         execution_profile: ExecutionProfile::FullPath,
         registry,
         index,
-        processes: ProcessRegistry::load(root.join("processes")).unwrap(),
+        processes: ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, root.join("processes"))
+            .unwrap(),
         instance: None,
         expected_revision: None,
         situation_process: None,

@@ -19,14 +19,28 @@ self-contained JSON contracts under `schemas/`.
 
 ## Loading contract
 
-The `gateway-registry` crate discovers JSON definitions in lexical relative
+The CLI still uses the same catalog arguments and layout. Rust callers of
+path-based loaders must now pass a `&dyn RegistrySource` first. For example,
+use `Registry::load_catalog(&gateway_catalog_fs::FileCatalog, path)` or
+`ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, processes)`.
+In-memory constructors keep their existing signatures.
+
+Use a stable checkout with trusted ancestors and no concurrent writers.
+The adapter rejects linked discovery roots and process links, including
+Windows reparse points. It skips nested definition links. Replace links
+with regular files or directories before loading. The loaders reject paths
+outside the selected root and parent traversal in discovered entries.
+These checks cannot prevent replacement between discovery and read.
+The adapter never writes to the catalog.
+
+The `gateway-registry` crate parses JSON definitions in lexical relative
 path order and exposes them in canonical ID order:
 
 | API | Behavior |
 | --- | --- |
-| `Registry::load_catalog(path)` | Loads `path/agents` and `path/skills` as the built-in catalog. |
-| `Registry::load(path)` | Alias for loading one catalog directory. |
-| `Registry::load_from_directories(agents, skills)` | Loads explicit catalog boundaries for composition and tests. |
+| `Registry::load_catalog(source, path)` | Loads `path/agents` and `path/skills` as the built-in catalog. |
+| `Registry::load(source, path)` | Alias for loading one catalog directory. |
+| `Registry::load_from_directories(source, agents, skills)` | Loads explicit catalog boundaries for composition and tests. |
 
 Malformed documents, unsupported schema versions and duplicate canonical IDs
 fail closed. `Registry::validate_integrity()` then validates Agent-to-Skill,

@@ -204,7 +204,7 @@ fn parse_command(resource: &str, action: &str, id: Option<&String>) -> Result<Co
 }
 
 fn load_registry(catalog: &Path) -> Result<Registry, CliError> {
-    Registry::load_catalog(catalog).map_err(CliError::Load)
+    Registry::load_catalog(&gateway_catalog_fs::FileCatalog, catalog).map_err(CliError::Load)
 }
 
 fn inspect(registry: &Registry, command: &Command) -> Result<Value, CliError> {
@@ -927,8 +927,11 @@ mod tests {
     }
 
     fn catalog_registry() -> Registry {
-        Registry::load_catalog(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog"))
-            .unwrap()
+        Registry::load_catalog(
+            &gateway_catalog_fs::FileCatalog,
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog"),
+        )
+        .unwrap()
     }
 
     #[test]
