@@ -122,8 +122,9 @@ Every response emitted by `serve` has an adapter correlation ID in result `_meta
 (`cg/correlation_id`) or error `data.correlation_id`. The original JSON-RPC ID and
 validated application correlation remain intact. Generated IDs do not contain
 client claims. A `local_call_finished` JSON event on stderr carries only the
-adapter ID, elapsed milliseconds and typed failure class; it is the invocation
-trace completion event. A `local_transport_closed` event carries a deterministic
+adapter ID, elapsed milliseconds, delivery status and typed failure class.
+A failed send counts as one failed completion even for an application success.
+A `local_transport_closed` event carries a deterministic
 transport code and class. Stdout remains protocol-only. The executable installs
 a fixed panic diagnostic hook so panic messages cannot echo sensitive host data.
 
@@ -166,3 +167,19 @@ measured 100%, adapter runtime 97.33%, and launcher 95.12%. Local reports are
 `target/epic-04-08-workspace-tests.log`. CI retains the same coverage evidence
 through the existing release quality manifest. This verification does not claim
 live Codex qualification or execution of the separate full release gate.
+
+## Late or missing acknowledgments (HARD-09)
+
+For local stdio, `delivery: accepted` means the writer flushed a response
+within its write budget. It says nothing about peer receipt or application
+success. A timeout, broken pipe or lost acknowledgment yields `delivery: unknown`
+and closes the connection. The existing transport codes remain unchanged.
+A stalled writer may still deliver bytes after timeout. Discard late frames
+and never reuse that stream. Idle read timeouts do not acknowledge writes.
+
+A stale or duplicate peer response cannot authorize another operation. After
+a lost mutation response, retain the original session, revision and command ID.
+Reconnect under the same owner, inspect the durable session and use `recover`
+after lease expiry where supported. Duplicate command rejection is a reason
+to inspect state. Never issue a new mutation ID to bypass it. If independent
+evidence is unavailable, keep the effect unknown and escalate for review.

@@ -183,14 +183,21 @@ impl Server {
                 (bytes, FailureClass::Runtime)
             }
         };
+        let delivery = transport.send(bytes, timeout);
+        let class = if delivery.is_err() {
+            FailureClass::Transport
+        } else {
+            class
+        };
         self.metrics.completed += 1;
         self.metrics.failed += u64::from(class != FailureClass::None);
         eprintln!(
             "{}",
             json!({"event":"local_call_finished","correlation_id":correlation,
+            "delivery":if delivery.is_ok() { "accepted" } else { "unknown" },
             "failure_class":class,"elapsed_ms":started.elapsed().as_millis()})
         );
-        transport.send(bytes, timeout)
+        delivery
     }
     fn interruption(
         &mut self,

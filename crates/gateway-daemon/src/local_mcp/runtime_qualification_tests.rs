@@ -95,3 +95,23 @@ fn lost_completion_cancellation_panic_and_timeout_replies_never_restart_work() {
         assert_eq!(server.metrics.failed, 1);
     }
 }
+
+#[test]
+fn lost_success_response_counts_as_one_transport_failure() {
+    let (mut server, mut wire) = setup(100, false, vec![]);
+    wire.write_error = true;
+    let response = result(json!(42), json!({}));
+    assert_eq!(
+        server.emit(
+            &mut wire,
+            response,
+            Duration::from_secs(1),
+            "lost-response",
+            Instant::now(),
+        ),
+        Err(TransportError::Io)
+    );
+    assert_eq!(wire.output.len(), 1);
+    assert_eq!(server.metrics.completed, 1);
+    assert_eq!(server.metrics.failed, 1);
+}

@@ -2,6 +2,7 @@
 """Validate live stdio discovery and every frozen request against independent schemas."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import queue
@@ -11,6 +12,32 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def check_blocked_output(command, initialize):
+    """Fill the pipe before launch, so no response can flush before expiry."""
+    read_fd, write_fd = os.pipe()
+    try:
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, b"x" * 4096)
+        except BlockingIOError:
+            os.set_blocking(write_fd, True)
+        result = subprocess.run(command, input=json.dumps(initialize) + "\n",
+                                stdout=write_fd, stderr=subprocess.PIPE, text=True,
+                                env={}, timeout=10)
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)
+    events = [json.loads(line) for line in result.stderr.splitlines() if line.startswith("{")]
+    if (result.returncode != 1 or len(events) != 2
+            or events[0]["event"] != "local_call_finished"
+            or events[0]["delivery"] != "unknown"
+            or events[0]["failure_class"] != "transport"
+            or events[1]["event"] != "local_transport_closed"
+            or events[1]["code"] != "CG_TRANSPORT_TIMEOUT"):
+        raise ValueError("Blocked MCP output must terminate with one unknown delivery")
 
 
 def main():
@@ -76,8 +103,10 @@ def main():
             process.stdin.close()
     for line in diagnostics.splitlines():
         event = json.loads(line)
-        if set(event) != {"event", "correlation_id", "failure_class", "elapsed_ms"}:
+        if set(event) != {"event", "correlation_id", "failure_class", "elapsed_ms", "delivery"}:
             raise ValueError("Unexpected MCP diagnostic fields")
+        if event["delivery"] != "accepted":
+            raise ValueError("MCP response delivery was not acknowledged")
         if event["event"] != "local_call_finished":
             raise ValueError("Unexpected MCP diagnostic event")
     if len(messages) != 6 + len(calls):
@@ -98,6 +127,8 @@ def main():
                 or result["structuredContent"]["diagnostics"][0]["code"] != "CG_UNSUPPORTED_CAPABILITY"
                 or json.loads(result["content"][0]["text"]) != result["structuredContent"]):
             raise ValueError("Invalid MCP tool result projection")
+    if os.name == "posix":
+        check_blocked_output(command, frames[0])
     print("Local MCP independent protocol/schema conformance passed (13 tools, no provider environment)")
 
 

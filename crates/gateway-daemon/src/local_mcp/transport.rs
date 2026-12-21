@@ -1,7 +1,7 @@
 //! Bounded newline framing. No application or policy semantics live here.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportError {
@@ -32,9 +32,25 @@ pub trait Transport {
 /// Workers are detached: blocked OS reads/writes cannot prevent process shutdown.
 pub struct StdioTransport {
     incoming: Receiver<Result<Option<Vec<u8>>, TransportError>>,
-    outgoing: SyncSender<Vec<u8>>,
-    written: Receiver<Result<(), TransportError>>,
+    outgoing: Option<SyncSender<PendingWrite>>,
     max_outbound_frame_bytes: usize,
+}
+
+struct PendingWrite {
+    frame: Vec<u8>,
+    deadline: Instant,
+    ack: SyncSender<Result<(), TransportError>>,
+}
+
+fn observe_ack(
+    result: Result<(), TransportError>,
+    deadline: Instant,
+    observed: Instant,
+) -> Result<(), TransportError> {
+    if observed >= deadline {
+        return Err(TransportError::Timeout);
+    }
+    result
 }
 
 pub fn read_frame(
@@ -87,26 +103,33 @@ impl StdioTransport {
                 }
             }
         });
-        let (outgoing, output_rx) = mpsc::sync_channel::<Vec<u8>>(1);
-        let (written_tx, written) = mpsc::sync_channel(1);
+        let (outgoing, output_rx) = mpsc::sync_channel::<PendingWrite>(1);
         std::thread::spawn(move || {
             let mut writer = output;
-            while let Ok(frame) = output_rx.recv() {
+            while let Ok(PendingWrite {
+                frame,
+                deadline,
+                ack,
+            }) = output_rx.recv()
+            {
+                if Instant::now() >= deadline {
+                    let _ = ack.send(Err(TransportError::Timeout));
+                    break;
+                }
                 let result = writer
                     .write_all(&frame)
                     .and_then(|()| writer.write_all(b"\n"))
                     .and_then(|()| writer.flush())
                     .map_err(|_| TransportError::Io);
                 let terminal = result.is_err();
-                if written_tx.send(result).is_err() || terminal {
+                if ack.send(result).is_err() || terminal {
                     break;
                 }
             }
         });
         Self {
             incoming,
-            outgoing,
-            written,
+            outgoing: Some(outgoing),
             max_outbound_frame_bytes,
         }
     }
@@ -127,9 +150,75 @@ impl Transport for StdioTransport {
         if frame.len().saturating_add(1) > self.max_outbound_frame_bytes {
             return Err(TransportError::Limit);
         }
-        self.outgoing
-            .try_send(frame)
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(TransportError::Limit)?;
+        // Restore the writer only on a timely ACK. No later operation may
+        // follow a partial write or consume this attempt's late reply.
+        let outgoing = self.outgoing.take().ok_or(TransportError::Io)?;
+        let (ack, reply) = mpsc::sync_channel(1);
+        outgoing
+            .try_send(PendingWrite {
+                frame,
+                deadline,
+                ack,
+            })
             .map_err(|_| TransportError::Io)?;
-        self.written.recv_timeout(timeout).map_err(channel_error)?
+        let result = reply
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|error| Err(channel_error(error)));
+        observe_ack(result, deadline, Instant::now())?;
+        self.outgoing = Some(outgoing);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_strictly_pre_deadline_ack_is_accepted() {
+        let tick = Duration::from_nanos(1);
+        let deadline = Instant::now() + tick;
+        assert_eq!(observe_ack(Ok(()), deadline, deadline - tick), Ok(()));
+        for observed in [deadline, deadline + tick] {
+            assert_eq!(
+                observe_ack(Ok(()), deadline, observed),
+                Err(TransportError::Timeout)
+            );
+        }
+    }
+
+    #[test]
+    fn late_or_dropped_ack_fences_writer_until_reconnect() {
+        for late in [true, false] {
+            let (outgoing, pending) = mpsc::sync_channel::<PendingWrite>(1);
+            let mut wire = StdioTransport {
+                incoming: mpsc::channel().1,
+                outgoing: Some(outgoing),
+                max_outbound_frame_bytes: 32,
+            };
+            let wait = Duration::from_secs(2);
+            if late {
+                assert_eq!(
+                    wire.send(vec![1], Duration::ZERO),
+                    Err(TransportError::Timeout)
+                );
+                let attempt = pending.try_recv().unwrap();
+                assert!(attempt.ack.send(Ok(())).is_err());
+            } else {
+                let worker = std::thread::spawn(move || {
+                    drop(pending.recv_timeout(wait).unwrap());
+                    pending
+                });
+                assert_eq!(wire.send(vec![1], wait), Err(TransportError::Io));
+                let pending = worker.join().unwrap();
+                assert!(pending.try_recv().is_err());
+            }
+            assert_eq!(wire.send(vec![2], wait), Err(TransportError::Io));
+            let mut fresh = StdioTransport::new(std::io::empty(), std::io::sink(), 32);
+            assert_eq!(fresh.send(vec![3], wait), Ok(()));
+        }
     }
 }

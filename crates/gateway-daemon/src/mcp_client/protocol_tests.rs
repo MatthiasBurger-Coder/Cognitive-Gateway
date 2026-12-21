@@ -237,3 +237,18 @@ fn message_cap_bounds_encoded_bytes_and_custom_transport_replies() {
     assert_eq!(s.send_attempts, 1);
     assert_eq!(output.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn duplicate_ack_cannot_complete_the_next_operation() {
+    let ack = json!({"jsonrpc":"2.0","id":1,"result":{}});
+    let (mut client, frames) = session(vec![ack.clone(), ack]);
+    let context = context();
+    assert_eq!(client.rpc("ping", json!({}), &context), Ok(json!({})));
+    assert_eq!(
+        client.rpc("ping", json!({}), &context),
+        Err(Error::Protocol)
+    );
+    let frames = frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1]["id"], 2);
+}
