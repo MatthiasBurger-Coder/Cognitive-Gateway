@@ -1292,10 +1292,13 @@ fn final_measurement_rejects_arithmetic_overflow() {
 
 mod parallel_execution_tests {
     use super::*;
+    use gateway_application::execution::{Clock, ExecutionFailed, Executor, Job};
     use gateway_application::parallel_execution::*;
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use std::time::Instant;
 
     fn capsule(id: &str, dependencies: &[&str], claim: ResourceClaim) -> TaskCapsule {
         capsule_with_barrier(id, dependencies, claim, &[])
@@ -1460,7 +1463,6 @@ mod parallel_execution_tests {
                 tools.invoke(capability, &read("unrelated"), &json!({})),
                 Err(ScheduleError::Unauthorized)
             );
-            std::thread::sleep(Duration::from_millis(20));
             self.active.fetch_sub(1, Ordering::SeqCst);
             TaskResult {
                 task_id: capsule.spec().id.clone(),
@@ -2094,6 +2096,157 @@ mod parallel_execution_tests {
         assert_eq!(run.join("quorum").unwrap().state, JoinState::Satisfied);
         assert_eq!(run.join("fast").unwrap().state, JoinState::Satisfied);
     }
+    struct Reverse(usize);
+    impl Executor for Reverse {
+        fn capacity(&self) -> usize {
+            self.0
+        }
+        fn execute(&self, jobs: Vec<Job<'_>>) -> Result<(), ExecutionFailed> {
+            assert!(jobs.len() <= self.0);
+            for job in jobs.into_iter().rev() {
+                job();
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct Replay {
+        time: Mutex<Instant>,
+        calls: Mutex<Vec<(String, u32)>>,
+    }
+    impl Clock for Replay {
+        fn monotonic(&self) -> Instant {
+            *self.time.lock().unwrap()
+        }
+    }
+    impl SubagentRuntime for Replay {
+        fn execute(
+            &self,
+            capsule: &TaskCapsule,
+            tools: &GuardedTools<'_>,
+            attempt: u32,
+        ) -> TaskResult {
+            let id = capsule.spec().id.as_str();
+            self.calls.lock().unwrap().push((id.to_owned(), attempt));
+            let mut result = Worker::new().execute(capsule, tools, attempt);
+            if id == "b" {
+                *self.time.lock().unwrap() += Duration::from_millis(capsule.spec().timeout_ms + 1);
+            } else if attempt == 1 {
+                result.status = TaskStatus::Failed;
+                result.verified = false;
+            }
+            result
+        }
+    }
+
+    #[test]
+    fn replay_folds_reverse_completion_and_retries_only_transient_failure() {
+        let replay = Arc::new(Replay {
+            time: Mutex::new(Instant::now()),
+            calls: Mutex::default(),
+        });
+        let mut run = scheduler(
+            vec![
+                capsule("a", &[], read("repo/a")),
+                capsule("b", &[], read("repo/b")),
+            ],
+            2,
+        )
+        .with_execution(replay.clone(), Arc::new(Reverse(2)));
+        let wave = run
+            .run_wave(&*replay, &Host, &Verify, &Host, &Host)
+            .unwrap();
+        assert_eq!(wave[0].task_id.as_str(), "a");
+        assert_eq!(wave[0].status, TaskStatus::Failed);
+        assert_eq!(wave[1].status, TaskStatus::RetryExhausted);
+        assert!(!wave[1].verified);
+        let retry = run
+            .run_wave(&*replay, &Host, &Verify, &Host, &Host)
+            .unwrap();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].status, TaskStatus::Completed);
+        assert!(run.next_batch(&Host).is_empty());
+        assert_eq!(
+            *replay.calls.lock().unwrap(),
+            [("b".into(), 1), ("a".into(), 1), ("a".into(), 2)]
+        );
+    }
+
+    #[test]
+    fn saturated_worker_leaves_pending_work_cancellable() {
+        let worker = Worker::new();
+        let mut run = scheduler(
+            vec![
+                capsule("a", &[], read("repo/a")),
+                capsule("b", &[], read("repo/b")),
+            ],
+            2,
+        )
+        .with_execution(
+            Arc::new(gateway_application::runtime_adapters::SystemClock),
+            Arc::new(Reverse(1)),
+        );
+        assert_eq!(
+            run.run_wave(&worker, &Host, &Verify, &Host, &Host)
+                .unwrap()
+                .len(),
+            1
+        );
+        run.cancel();
+        assert!(
+            run.run_wave(&worker, &Host, &Verify, &Host, &Host)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            run.result(&TaskId::new("b").unwrap()).unwrap().status,
+            TaskStatus::Cancelled
+        );
+    }
+
+    #[test]
+    fn unavailable_executor_preserves_pending_work_but_lost_jobs_stop_the_graph() {
+        struct DropsJobs;
+        impl Executor for DropsJobs {
+            fn capacity(&self) -> usize {
+                1
+            }
+            fn execute(&self, _: Vec<Job<'_>>) -> Result<(), ExecutionFailed> {
+                Ok(())
+            }
+        }
+        let clock = Arc::new(gateway_application::runtime_adapters::SystemClock);
+        let mut run = scheduler(
+            vec![
+                capsule("a", &[], read("repo/a")),
+                capsule("b", &[], read("repo/b")),
+            ],
+            2,
+        )
+        .with_execution(clock.clone(), Arc::new(Reverse(0)));
+        let worker = Worker::new();
+        assert_eq!(
+            run.run_wave(&worker, &Host, &Verify, &Host, &Host),
+            Err(ScheduleError::InvalidConcurrency)
+        );
+        run = run.with_execution(clock, Arc::new(DropsJobs));
+        assert_eq!(
+            run.run_wave(&worker, &Host, &Verify, &Host, &Host),
+            Err(ScheduleError::InvalidResult)
+        );
+        assert_eq!(
+            run.result(&TaskId::new("a").unwrap()).unwrap().status,
+            TaskStatus::Failed
+        );
+        assert_eq!(
+            run.result(&TaskId::new("b").unwrap()).unwrap().status,
+            TaskStatus::Cancelled
+        );
+        assert!(run.next_batch(&Host).is_empty());
+        assert_eq!(worker.peak.load(Ordering::SeqCst), 0);
+    }
+
     struct MalformedWorker;
     impl SubagentRuntime for MalformedWorker {
         fn execute(

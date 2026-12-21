@@ -158,7 +158,11 @@ fn rendered(ir: &InvocationIr, host: &dyn InvocationAdmissionPort) -> RenderedIn
 fn run(ir: &InvocationIr, l: InvocationRunLimits) -> InvocationRun {
     InvocationRun::new(ir.clone(), l, context()).unwrap()
 }
-#[derive(Clone, Copy)]
+#[path = "support/manual_clock.rs"]
+mod manual_clock;
+use manual_clock::ManualClock;
+use std::sync::Arc;
+
 enum Fault {
     Malformed,
     Valid,
@@ -166,7 +170,7 @@ enum Fault {
     Hard,
     Uncertain,
     Cancel,
-    Expire,
+    Expire(Arc<ManualClock>),
     Usage(u64, u64, u64),
     WrongBinding(u8),
     Oversize,
@@ -201,7 +205,10 @@ impl BoundedInvocationPort for Port {
             Fault::Valid => Ok(serde_json::to_vec(&json!({"schema_version":"1.0", "invocation":r.ir.identity(), "result":"entity", "references":[], "tools":[]})).unwrap()),
             Fault::Oversize => Ok(vec![b'x'; r.max_output_bytes + 1]),
             Fault::Cancel => { r.context.cancel(); Ok(b"{".to_vec()) },
-            Fault::Expire => { std::thread::sleep(r.context.deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1)); Ok(b"{".to_vec()) },
+            Fault::Expire(ref clock) => {
+                *clock.0.lock().unwrap() = r.context.deadline;
+                Ok(b"{".to_vec())
+            },
             Fault::Usage(input, output, cost) => {
                 usage = Some(ProviderUsage { binding: r.binding.clone(), input_tokens: input, output_tokens: output, cost_microunits: cost });
                 Ok(b"{".to_vec())
@@ -499,8 +506,15 @@ fn late_output_is_charged_and_never_accepted_after_deadline() {
     let r = rendered(&ir, &host);
     let mut l = limits();
     l.timeout_ms = 1000;
-    let mut session = run(&ir, l);
-    let port = Port::new(Fault::Expire);
+    let start = Instant::now() + Duration::from_secs(60);
+    let clock = Arc::new(ManualClock(std::sync::Mutex::new(start)));
+    let token = RequestContext::with_clock(
+        "late".into(),
+        start + Duration::from_secs(10),
+        clock.clone(),
+    );
+    let mut session = InvocationRun::new(ir.clone(), l, token).unwrap();
+    let port = Port::new(Fault::Expire(clock));
     assert_eq!(
         dispatch(&mut session, &ir, &r, &host, &port).unwrap_err(),
         D::DeadlineExceeded

@@ -16,6 +16,11 @@ pub struct PreparedTask {
     pub action_policy: StepPolicyReport,
 }
 pub trait StructuredSessionHost: InteractionAuthorityPort {
+    /// Stable process-local time base shared with live resource claims.
+    fn clock(&self) -> std::sync::Arc<dyn crate::execution::Clock> {
+        std::sync::Arc::new(crate::runtime_adapters::SystemClock)
+    }
+    /// Persistable wall time, independent of local deadlines.
     fn now_ms(&self) -> Result<u64, SessionError>;
     fn register(
         &self,
@@ -434,7 +439,8 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         if amounts.connector_calls == 0 {
             return Err(SessionError::InvalidInput);
         }
-        let lease_started = std::time::Instant::now();
+        let clock = self.host.clock();
+        let lease_started = clock.monotonic();
         let claim_started_ms = self.host.now_ms()?;
         let now = claim_started_ms;
         let mut next = current.checkpoint.clone();
@@ -494,11 +500,13 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             .checked_add(std::time::Duration::from_millis(until - claim_started_ms))
             .ok_or(SessionError::LimitExceeded)?
             .min(
-                std::time::Instant::now()
+                clock
+                    .monotonic()
                     .checked_add(std::time::Duration::from_millis(until - now))
                     .ok_or(SessionError::LimitExceeded)?,
             );
         let mut resources = SessionPhaseResources::mint(
+            clock.clone(),
             &reservation,
             SessionResourcePhase::Preparation,
             unit,
@@ -514,7 +522,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             return Err(SessionError::StaleRevision);
         }
         let now = self.host.now_ms()?;
-        if now >= until || std::time::Instant::now() >= deadline {
+        if now >= until || clock.monotonic() >= deadline {
             return self.fail(&claim, SessionState::Failed);
         }
         let candidate = match preparation {
@@ -531,7 +539,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                     return Err(SessionError::StaleRevision);
                 }
                 let commit_now = self.host.now_ms()?;
-                if commit_now >= until || std::time::Instant::now() >= deadline {
+                if commit_now >= until || clock.monotonic() >= deadline {
                     return self.fail(&claim, SessionState::Failed);
                 }
                 before_fresh_at(&captured.snapshot, commit_now)?;
@@ -557,7 +565,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                     return Err(SessionError::StaleRevision);
                 }
                 let final_now = self.host.now_ms()?;
-                if final_now >= until || std::time::Instant::now() >= deadline {
+                if final_now >= until || clock.monotonic() >= deadline {
                     return Err(SessionError::ExpiredInteraction);
                 }
                 // No storage callback follows the final fence/time checks.
@@ -598,7 +606,8 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             return Err(SessionError::UnsupportedCapability);
         }
         let model = SessionProposalClaim::new(&current.checkpoint, admission)?;
-        let started = std::time::Instant::now();
+        let clock = self.host.clock();
+        let started = clock.monotonic();
         let now = self.host.now_ms()?;
         let before = load_prepared_before_current(&self.repository, &current.checkpoint, now)?;
         let fresh_until = super::before_snapshot::before_fresh_until(&before, now)?;
@@ -642,7 +651,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                 &claim.checkpoint,
                 self.host.now_ms()?,
             )?;
-            if std::time::Instant::now() >= deadline {
+            if clock.monotonic() >= deadline {
                 return Err(SessionError::ExpiredInteraction);
             }
             let output = runtime.generate(&claim, &before, deadline)?;
@@ -652,7 +661,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
             let record = proposal_record(&model, &output)?;
             let checked_at = self.host.now_ms()?;
             before_fresh_at(&before, checked_at)?;
-            if std::time::Instant::now() >= deadline || checked_at >= now + lease {
+            if clock.monotonic() >= deadline || checked_at >= now + lease {
                 return Err(SessionError::ExpiredInteraction);
             }
             Ok(record)

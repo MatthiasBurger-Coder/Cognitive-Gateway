@@ -109,7 +109,9 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         )?;
         let cost_unit = ledger.limits().cost_unit.clone();
         let lease = 30_000.min(effect.action.expires_at_ms.min(before_until) - now);
-        let monotonic_until = std::time::Instant::now()
+        let time = self.host.clock();
+        let monotonic_until = time
+            .monotonic()
             .checked_add(std::time::Duration::from_millis(lease))
             .ok_or(SessionError::LimitExceeded)?;
         next.effect_claim
@@ -121,6 +123,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         next.lease_until_ms = Some(now + lease);
         let claimed = self.append(&current, Some(command), next, vec![])?;
         let mut resources = match SessionPhaseResources::mint(
+            time,
             &reservation,
             SessionResourcePhase::ConnectorEffect,
             cost_unit,
@@ -177,7 +180,8 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         let effect = cp.effect_claim.as_ref().ok_or(SessionError::InvalidState)?;
         let readback = effect.readback.as_ref().ok_or(SessionError::InvalidState)?;
         let until = cp.lease_until_ms.ok_or(SessionError::InvalidState)?;
-        let clock = std::time::Instant::now();
+        let time = self.host.clock();
+        let clock = time.monotonic();
         let now = self.host.now_ms()?;
         if readback.revision.is_some() {
             if now >= until {
@@ -200,9 +204,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         let limit = limit.min(crate::sessions::before_snapshot::before_fresh_until(
             &before, now,
         )?);
-        if original_deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline || now >= limit)
-        {
+        if original_deadline.is_some_and(|deadline| time.monotonic() >= deadline || now >= limit) {
             // The caller's send window ended before the read was claimed.
             // A trusted recovery can revalidate the unused readback later.
             return Ok(cp.snapshot.clone());
@@ -250,6 +252,7 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
                 .last()
                 .ok_or(SessionError::InvalidState)?;
             let mut resources = SessionPhaseResources::mint(
+                time,
                 reservation,
                 SessionResourcePhase::ConnectorReadback,
                 ledger.limits().cost_unit.clone(),

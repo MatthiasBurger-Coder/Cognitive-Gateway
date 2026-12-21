@@ -32,7 +32,11 @@ fn stale_or_expired_phase_authority_cannot_mint_or_refill_connector_allowance() 
     let reservation = ledger.reserve(binding, amounts).unwrap();
     let retained = ledger.clone();
     let fence = FenceToken::new(3).unwrap();
-    let future = Instant::now() + Duration::from_secs(30);
+    let start = Instant::now();
+    let clock = std::sync::Arc::new(crate::execution::manual_clock::ManualClock(
+        std::sync::Mutex::new(start),
+    ));
+    let future = start + Duration::from_secs(30);
     for (revision, deadline, error) in [
         (
             Revision::new(1).unwrap(),
@@ -41,12 +45,13 @@ fn stale_or_expired_phase_authority_cannot_mint_or_refill_connector_allowance() 
         ),
         (
             Revision::new(2).unwrap(),
-            Instant::now() - Duration::from_secs(1),
+            start,
             SessionError::LimitExceeded,
         ),
     ] {
         assert_eq!(
             SessionPhaseResources::mint(
+                clock.clone(),
                 &reservation,
                 SessionResourcePhase::Preparation,
                 cost_unit.clone(),
@@ -60,6 +65,7 @@ fn stale_or_expired_phase_authority_cannot_mint_or_refill_connector_allowance() 
         assert_eq!(ledger, retained);
     }
     let mut phase = SessionPhaseResources::mint(
+        clock.clone(),
         &reservation,
         SessionResourcePhase::Preparation,
         cost_unit,
@@ -79,7 +85,7 @@ fn stale_or_expired_phase_authority_cannot_mint_or_refill_connector_allowance() 
     assert_eq!(phase.fence(), fence);
     assert_eq!(phase.remaining(), &one);
     drop(child);
-    phase.deadline = Instant::now() - Duration::from_secs(1);
+    *clock.0.lock().unwrap() = future;
     assert_eq!(
         phase.allocate(one).unwrap_err(),
         SessionError::LimitExceeded

@@ -1,5 +1,6 @@
 //! Provider-neutral invocation context; never an execution grant or session budget.
 use super::FacadeError;
+use crate::{execution::Clock, runtime_adapters::SystemClock};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -19,17 +20,25 @@ impl std::fmt::Debug for RequestGuard {
 pub struct RequestContext {
     pub correlation_id: String,
     pub deadline: Instant,
+    clock: Arc<dyn Clock>,
     cancelled: Arc<AtomicBool>,
     guard: Option<RequestGuard>,
 }
 impl RequestContext {
     pub fn new(correlation_id: String, deadline: Instant) -> Self {
+        Self::with_clock(correlation_id, deadline, Arc::new(SystemClock))
+    }
+    pub fn with_clock(correlation_id: String, deadline: Instant, clock: Arc<dyn Clock>) -> Self {
         Self {
+            clock,
             correlation_id,
             deadline,
             cancelled: Arc::new(AtomicBool::new(false)),
             guard: None,
         }
+    }
+    pub(crate) fn monotonic(&self) -> Instant {
+        self.clock.monotonic()
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
@@ -53,7 +62,7 @@ impl RequestContext {
     fn check_local(&self) -> Result<(), FacadeError> {
         if self.cancelled.load(Ordering::Acquire) {
             Err(FacadeError::Cancelled)
-        } else if Instant::now() >= self.deadline {
+        } else if self.monotonic() >= self.deadline {
             Err(FacadeError::Timeout)
         } else {
             Ok(())
@@ -65,23 +74,46 @@ impl RequestContext {
 mod tests {
     use super::*;
     use crate::codex::*;
+    use crate::execution::manual_clock::ManualClock;
     use serde_json::{Value, json};
     use std::time::Duration;
     #[test]
+    fn guard_time_counts_against_shared_deadline() {
+        let start = SystemClock.monotonic();
+        let clock = Arc::new(ManualClock(std::sync::Mutex::new(start)));
+        let deadline = start + Duration::from_secs(30);
+        let context = RequestContext::with_clock("guard".into(), deadline, clock.clone());
+        let nested = context.clone().with_guard(move || {
+            *clock.0.lock().unwrap() = deadline;
+            Ok(())
+        });
+        context.check().unwrap();
+        assert_eq!(nested.check(), Err(FacadeError::Timeout));
+        assert_eq!(context.check(), Err(FacadeError::Timeout));
+        nested.cancel();
+        assert_eq!(context.check(), Err(FacadeError::Cancelled));
+    }
+
+    #[test]
     fn deadline_and_cancellation_are_shared_without_reset() {
-        let context =
-            RequestContext::new("local-1".into(), Instant::now() + Duration::from_secs(1));
+        let context = RequestContext::new(
+            "local-1".into(),
+            SystemClock.monotonic() + Duration::from_secs(1),
+        );
         context.check().unwrap();
         let nested = context.clone();
         assert_eq!(nested.deadline, context.deadline);
         context.cancel();
         assert_eq!(nested.check(), Err(FacadeError::Cancelled));
-        let expired = RequestContext::new("local-2".into(), Instant::now());
+        let expired = RequestContext::new("local-2".into(), SystemClock.monotonic());
         assert_eq!(expired.check(), Err(FacadeError::Timeout));
     }
     #[test]
     fn trusted_guard_is_shared_and_rechecks_local_cancellation() {
-        let context = RequestContext::new("claim".into(), Instant::now() + Duration::from_secs(1));
+        let context = RequestContext::new(
+            "claim".into(),
+            SystemClock.monotonic() + Duration::from_secs(1),
+        );
         let cancellation = context.clone();
         let guarded = context.with_guard(move || {
             cancellation.cancel();
@@ -122,7 +154,7 @@ mod tests {
         .unwrap();
         let context = RequestContext::new(
             "trusted-runtime-id".into(),
-            Instant::now() + Duration::from_secs(1),
+            SystemClock.monotonic() + Duration::from_secs(1),
         );
         assert_eq!(
             facade.execute_with_context("registry.inspect", &request, &context)["diagnostics"][0]["code"],
@@ -155,7 +187,10 @@ mod tests {
             Port.read_with_context(&json!({}), "id", "revision", "digest", &context),
             Err(FacadeError::Cancelled)
         );
-        let fresh = RequestContext::new("fresh".into(), Instant::now() + Duration::from_secs(1));
+        let fresh = RequestContext::new(
+            "fresh".into(),
+            SystemClock.monotonic() + Duration::from_secs(1),
+        );
         assert_eq!(
             Port.execute_with_context("inspect", &json!({}), &fresh),
             json!({"ok":true})

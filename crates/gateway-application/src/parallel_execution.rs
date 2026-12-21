@@ -1,14 +1,17 @@
 //! CG-28A: scheduling of independently authorized, single-task contexts.
 //! The scheduler owns ordering and resource admission, never process or policy authority.
 use crate::context_application::CompiledStep;
+use crate::{
+    execution::{Clock, Executor, Job},
+    runtime_adapters::{ScopedWorkers, SystemClock},
+};
 use gateway_context::CompiledContext;
 use gateway_domain::{CapabilityId, TaskId};
 use gateway_policy::PolicyDecision;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -422,6 +425,8 @@ pub struct Scheduler {
     states: BTreeMap<TaskId, TaskState>,
     results: BTreeMap<TaskId, TaskResult>,
     concurrency: usize,
+    clock: Arc<dyn Clock>,
+    executor: Arc<dyn Executor>,
     stopped: bool,
 }
 impl Scheduler {
@@ -529,10 +534,24 @@ impl Scheduler {
             states,
             results: BTreeMap::new(),
             concurrency,
+            clock: Arc::new(SystemClock),
+            executor: Arc::new(ScopedWorkers),
             stopped: false,
         })
     }
+    pub fn with_execution(mut self, clock: Arc<dyn Clock>, executor: Arc<dyn Executor>) -> Self {
+        self.clock = clock;
+        self.executor = executor;
+        self
+    }
     pub fn next_batch(&mut self, authority: &dyn DispatchAuthority) -> Vec<TaskCapsule> {
+        self.admit_batch(authority, self.concurrency)
+    }
+    fn admit_batch(
+        &mut self,
+        authority: &dyn DispatchAuthority,
+        capacity: usize,
+    ) -> Vec<TaskCapsule> {
         if self.stopped {
             return Vec::new();
         }
@@ -544,7 +563,7 @@ impl Scheduler {
         let mut selected: Vec<TaskCapsule> = Vec::new();
         let mut blocked = Vec::new();
         for (id, capsule) in &self.capsules {
-            if selected.len() + running >= self.concurrency {
+            if selected.len() >= capacity || selected.len() + running >= self.concurrency {
                 break;
             }
             if self.states[id] != TaskState::Pending
@@ -786,7 +805,7 @@ impl Scheduler {
             failed,
         })
     }
-    /// Dispatch one maximal conflict-free wave on scoped threads and fold in task-id order.
+    /// Dispatch one maximal conflict-free wave through the executor and fold in task-id order.
     pub fn run_wave(
         &mut self,
         runtime: &dyn SubagentRuntime,
@@ -795,66 +814,69 @@ impl Scheduler {
         snapshots: &dyn SnapshotPort,
         authority: &dyn DispatchAuthority,
     ) -> Result<Vec<TaskResult>, ScheduleError> {
-        let batch = self.next_batch(authority);
+        let capacity = self.executor.capacity();
+        if capacity == 0 {
+            return Err(ScheduleError::InvalidConcurrency);
+        }
+        let batch = self.admit_batch(authority, capacity);
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Admission follows BTreeMap order. Single-use jobs can only publish
+        // into their own slots, regardless of completion order.
         let batch_ids = batch.iter().map(|c| c.spec.id.clone()).collect::<Vec<_>>();
-        let produced = std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for capsule in batch {
-                let attempt = match self.states[&capsule.spec.id] {
-                    TaskState::Running(n) => n,
-                    _ => unreachable!(),
-                };
-                handles.push(scope.spawn(move || {
-                    if snapshots.current_snapshot(&capsule).as_deref()
-                        != Ok(capsule.input_snapshot())
-                    {
-                        return scheduler_result(&capsule, attempt, TaskStatus::StaleInput);
-                    }
-                    let started = Instant::now();
-                    let guard = GuardedTools::new(&capsule, host);
-                    let mut result = runtime.execute(&capsule, &guard, attempt);
-                    let writes = guard.writes.lock().expect("audit lock");
-                    if !result.resource_changes.is_subset(&writes) {
-                        result.verified = false;
-                    }
-                    if started.elapsed().as_millis() > u128::from(capsule.spec.timeout_ms) {
-                        result.status = TaskStatus::RetryExhausted;
-                        result.verified = false;
-                    }
-                    if snapshots.current_snapshot(&capsule).as_deref()
-                        != Ok(capsule.input_snapshot())
-                    {
-                        result.status = TaskStatus::StaleInput;
-                        result.verified = false;
-                    }
-                    result
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|handle| handle.join().map_err(|_| ScheduleError::InvalidResult))
-                .collect::<Result<Vec<_>, _>>()
-        });
-        let produced = match produced {
-            Ok(results) => results,
-            Err(error) => {
-                self.abort_running(&batch_ids);
-                return Err(error);
-            }
-        };
-        let mut produced = produced;
-        produced.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-        let ids = produced
-            .iter()
-            .map(|r| r.task_id.clone())
-            .collect::<Vec<_>>();
-        for result in produced {
+        let mut slots = vec![None; batch.len()];
+        let clock = &self.clock;
+        let mut jobs: Vec<Job<'_>> = Vec::with_capacity(batch.len());
+        for (capsule, slot) in batch.into_iter().zip(&mut slots) {
+            let TaskState::Running(attempt) = self.states[&capsule.spec.id] else {
+                unreachable!()
+            };
+            jobs.push(Box::new(move || {
+                if snapshots.current_snapshot(&capsule).as_deref() != Ok(capsule.input_snapshot()) {
+                    *slot = Some(scheduler_result(&capsule, attempt, TaskStatus::StaleInput));
+                    return;
+                }
+                let started = clock.monotonic();
+                let guard = GuardedTools::new(&capsule, host);
+                let mut result = runtime.execute(&capsule, &guard, attempt);
+                let writes = guard.writes.lock().expect("audit lock");
+                if !result.resource_changes.is_subset(&writes) {
+                    result.verified = false;
+                }
+                if clock.monotonic().duration_since(started).as_millis()
+                    > u128::from(capsule.spec.timeout_ms)
+                {
+                    result.status = TaskStatus::RetryExhausted;
+                    result.verified = false;
+                }
+                if snapshots.current_snapshot(&capsule).as_deref() != Ok(capsule.input_snapshot()) {
+                    result.status = TaskStatus::StaleInput;
+                    result.verified = false;
+                }
+                *slot = Some(result);
+            }));
+        }
+        if self.executor.execute(jobs).is_err()
+            || slots
+                .iter()
+                .zip(&batch_ids)
+                .any(|(slot, id)| slot.as_ref().is_none_or(|r| r.task_id != *id))
+        {
+            self.abort_running(&batch_ids);
+            return Err(ScheduleError::InvalidResult);
+        }
+        for slot in slots {
+            let result = slot.expect("checked wave slot");
             if let Err(error) = self.submit(result, verifier) {
                 self.abort_running(&batch_ids);
                 return Err(error);
             }
         }
-        Ok(ids.iter().map(|id| self.results[id].clone()).collect())
+        Ok(batch_ids
+            .iter()
+            .map(|id| self.results[id].clone())
+            .collect())
     }
 }
 fn scheduler_result(capsule: &TaskCapsule, attempt: u32, status: TaskStatus) -> TaskResult {
