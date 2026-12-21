@@ -1,0 +1,366 @@
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location(
+    "gateway_hook", ROOT / "scripts/codex_gateway_hook.py"
+)
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+
+
+class GatewayHookTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(hook, "ROOT", self.root))
+        self.event = dict(
+            session_id="test", turn_id="one", hook_event_name="UserPromptSubmit"
+        )
+        self.tool = dict(self.event, hook_event_name="PreToolUse", tool_name="Bash")
+
+    def test_registered_hooks_start_bash_and_propagate_rejection(self):
+        hooks = json.loads((ROOT / ".codex/hooks.json").read_text())["hooks"]
+        for event in (dict(self.event, prompt="Hello"), self.tool):
+            command = hooks[event["hook_event_name"]][0]["hooks"][0]
+            self.assertTrue(command["command"].startswith("bash -c "))
+            for payload, expected in ((event, 0), ({}, 2)):
+                result = subprocess.run(
+                    command["command"], shell=True, cwd=ROOT / "crates",
+                    input=json.dumps(payload), text=True, capture_output=True,
+                    timeout=command["timeout"],
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_normal_work_needs_no_setup(self):
+        for prompt in (
+            "Wie funktioniert Cognitive Gateway?",
+            "Ändere das README",
+            "Was ist CG: foo?",
+        ):
+            hook.handle(dict(self.event, prompt=prompt))
+        hook.handle(self.tool)
+        self.assertFalse((self.root / "target").exists())
+
+    def test_unsupported_and_mixed_actions_stop_before_planning(self):
+        with patch.object(hook, "authorize") as authorize:
+            for prompt in (
+                "CG: Lösche Dateien",
+                "Nutze Cognitive Gateway: Prüfe die Architekturabhängigkeiten und ändere Code",
+                "Use Cognitive Gateway: Show workspace dependencies; git push",
+            ):
+                with self.assertRaises(hook.Blocked):
+                    hook.handle(dict(self.event, prompt=prompt))
+            authorize.assert_not_called()
+        with self.assertRaises(hook.Blocked):
+            hook.handle(self.tool)
+
+    def test_failed_authorization_never_reads_workspace(self):
+        with (
+            patch.object(hook, "authorize", side_effect=hook.Blocked("denied")),
+            patch.object(hook, "dependencies") as deps,
+            self.assertRaises(hook.Blocked),
+        ):
+            hook.handle(dict(self.event, prompt="CG: Inspect workspace dependencies"))
+        deps.assert_not_called()
+
+    def test_inspection_is_scoped_to_turn(self):
+        with (
+            patch.object(
+                hook, "authorize", return_value={"agent": "system-architect"}
+            ) as authorize,
+            patch.object(hook, "dependencies", return_value={"a": ["b"]}),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(
+                dict(self.event, prompt="CG: Prüfe die Architekturabhängigkeiten.")
+            )
+        authorize.assert_called_once_with(
+            "Prüfe die Architekturabhängigkeiten.", hook.DEFAULT
+        )
+        self.assertIn(
+            "system-architect",
+            json.loads(output.call_args.args[0])["hookSpecificOutput"][
+                "additionalContext"
+            ],
+        )
+        with self.assertRaises(hook.Blocked):
+            hook.handle(self.tool)
+        hook.handle(dict(self.tool, turn_id="two"))
+        hook.handle(dict(self.tool, session_id="other"))
+
+    def test_manifest_symlink_rejected(self):
+        (self.root / "Cargo.toml").symlink_to(ROOT / "Cargo.toml")
+        with self.assertRaises(hook.Blocked):
+            hook.dependencies()
+
+    def test_explicit_routes_match_the_catalog(self):
+        declared = {}
+        for file in (ROOT / "catalog/skills").glob("*.json"):
+            for cap in json.loads(file.read_text()).get("provided_capabilities", []):
+                declared[cap["id"]] = (file.stem, cap)
+        self.assertEqual(set(declared), {r.capability for r in hook.ROUTES.values()})
+        for name, route in hook.ROUTES.items():
+            skill, cap = declared[route.capability]
+            self.assertEqual(skill, route.skill)
+            self.assertEqual(cap["class"], "INSPECT")
+            self.assertEqual(cap["constraints"], ["read-only"])
+            args = {k: "example" for k in route.fields}
+            self.assertEqual(
+                hook.parse_task(name + " " + json.dumps(args)), (route, name)
+            )
+            if args:
+                with self.assertRaises(hook.Blocked):
+                    hook.parse_task(name)
+
+    def test_invalid_or_duplicate_evidence_is_blocked(self):
+        for data in (
+            "{}",
+            "null",
+            "not-json",
+            '{"architecture.rules":""}',
+            '{"architecture.rules":false}',
+            '{"architecture.rules":"x","extra":"y"}',
+            '{"architecture.rules":"x","architecture.rules":"y"}',
+        ):
+            with self.assertRaises(hook.Blocked):
+                hook.parse_task("Architekturgrenzen " + data)
+
+    def test_user_evidence_stays_out_of_developer_context(self):
+        with (
+            patch.object(
+                hook, "authorize", return_value={"agent": "tester"}
+            ) as authorize,
+            patch.object(hook, "dependencies") as deps,
+            patch("builtins.print") as output,
+        ):
+            hook.handle(
+                dict(
+                    self.event,
+                    prompt='CG: Teststrategie {"change.summary":"untrusted data","acceptance.criteria":"more data"}',
+                )
+            )
+        authorize.assert_called_once_with("Teststrategie", hook.ROUTES["teststrategie"])
+        deps.assert_not_called()
+        self.assertNotIn("untrusted data", output.call_args.args[0])
+
+    def test_profiles_invalidate_on_operator_or_catalog_changes(self):
+        path = self.root / "admission.json"
+        opts = {"--admission": str(path)}
+        path.write_text("original")
+        before = hook.profile_root(opts)
+        path.write_text("revised")
+        after = hook.profile_root(opts)
+        self.assertNotEqual(before, after)
+        folder = self.root / "catalog/skills"
+        folder.mkdir(parents=True)
+        (folder / "skill.json").write_text("{}")
+        self.assertNotEqual(after, hook.profile_root(opts))
+
+    def test_stdio_option_is_not_forwarded_to_one_shot_commands(self):
+        config = self.root / ".codex/config.toml"
+        config.parent.mkdir()
+        binding = ["--cwd", str(self.root), "--repository", str(self.root)]
+        for flags in (
+            binding,
+            ["--persistent-stdio", *binding],
+            [*binding, "--persistent-stdio"],
+        ):
+            with self.subTest(flags=flags):
+                argv = ["-i", "/opt/cg/bin/cg-mcp", *flags]
+                config.write_text(
+                    '[mcp_servers.cognitive_gateway]\ncommand = "/usr/bin/env"\n'
+                    + "args = "
+                    + json.dumps(argv)
+                )
+                binary, args, options = hook.launcher()
+                self.assertEqual(binary, Path("/opt/cg/bin/cg"))
+                self.assertEqual(args, binding)
+                self.assertEqual(options["--cwd"], str(self.root))
+
+    def test_normal_request_recalls_only_unambiguous_existing_suites(self):
+        suites = self.root / "crates/gateway-daemon/tests"
+        suites.mkdir(parents=True)
+        for suite in ("local_mcp", "codex_contracts"):
+            (suites / (suite + ".rs")).touch()
+        with (
+            patch.object(
+                hook, "verification_plan", return_value={"history": {}}
+            ) as plan,
+            patch("builtins.print") as output,
+        ):
+            hook.handle(
+                dict(self.event, prompt="Prüfe die MCP-Verbindung nach der Änderung.")
+            )
+            plan.assert_called_once_with("gateway-daemon", "local_mcp")
+            self.assertIn("Historical test metadata", output.call_args.args[0])
+            self.assertFalse((self.root / "target").exists())
+            hook.handle(
+                dict(self.event, prompt="Vergleiche codex_contracts und local_mcp")
+            )
+            self.assertEqual(plan.call_count, 1)
+            hook.handle(dict(self.event, prompt="Prüfe codex_contracts.rs"))
+            plan.assert_called_with("gateway-daemon", "codex_contracts")
+
+    def test_prompt_lookup_never_runs_cargo_or_forwards_chat_text(self):
+        response = unittest.mock.Mock(
+            stdout=b'{"target":["gateway-daemon","local_mcp"],"history":{}}'
+        )
+        with (
+            patch.object(
+                hook, "verification_command", return_value=["cg-verify", "plan"]
+            ) as command,
+            patch.object(
+                hook,
+                "authorize",
+                return_value={
+                    "agent": "tester",
+                    "skills": ["quality-gate"],
+                    "workflow": "inspect-workflow",
+                },
+            ),
+            patch.object(hook.subprocess, "run", return_value=response) as run,
+        ):
+            hook.verification_plan("gateway-daemon", "local_mcp")
+            command.assert_called_once_with("plan", "gateway-daemon", "local_mcp")
+            run.assert_called_once()
+            self.assertNotIn("input", run.call_args.kwargs)
+
+    def test_unavailable_history_does_not_block_ordinary_work(self):
+        with (
+            patch.object(
+                hook,
+                "verification_target",
+                return_value=("gateway-daemon", "local_mcp"),
+            ),
+            patch.object(
+                hook, "verification_plan", side_effect=hook.Blocked("sensitive details")
+            ),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(dict(self.event, prompt="Prüfe den MCP-Server"))
+            self.assertIn("unavailable", output.call_args.args[0])
+            self.assertNotIn("sensitive", output.call_args.args[0])
+            hook.handle(self.tool)
+
+    def test_python_suite_from_ordinary_german_prompt(self):
+        directory = self.root / "tests/codex-local"
+        directory.mkdir(parents=True)
+        (directory / "test_gateway_hook.py").touch()
+        self.assertEqual(
+            hook.verification_target("Prüfe test_gateway_hook.py nach der Änderung."),
+            ("python:codex-local", "test_gateway_hook"),
+        )
+
+    def test_file_lookup_requires_one_unambiguous_workspace_path(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "alpha.py").touch()
+        (scripts / "beta.py").touch()
+        (scripts / "alias.py").symlink_to(scripts / "beta.py")
+        self.assertEqual(
+            hook.mentioned_source("Prüfe `scripts/alpha.py`."), "scripts/alpha.py"
+        )
+        for text in (
+            "scripts/alpha.py scripts/beta.py",
+            "../scripts/alpha.py",
+            "/scripts/alpha.py",
+            "scripts/alias.py",
+            "scripts/absent.py",
+        ):
+            self.assertIsNone(hook.mentioned_source(text))
+
+    def test_git_hints_require_repeated_small_changes_and_existing_safe_paths(self):
+        for name in ("README.md", "safe.py", "once.py", "secret.json", ".private.md"):
+            (self.root / name).touch()
+        (self.root / "alias.py").symlink_to(self.root / "safe.py")
+
+        def change(letter, extra):
+            return (
+                b"\0"
+                + letter * 40
+                + b"\0\nREADME.md\0safe.py\0secret.json\0alias.py\0.private.md\0missing.py\0"
+                + extra
+            )
+
+        first = change(b"a", b"once.py\0")
+        log = (
+            first + first + change(b"b", b"") + change(b"c", b"once.py\0" + b"x\0" * 65)
+        )
+        with patch.object(hook.subprocess, "run") as git:
+            git.return_value.stdout = log
+            self.assertEqual(
+                hook.review_files("README.md"),
+                [
+                    {
+                        "path": "safe.py",
+                        "shared_commits": 2,
+                        "examples": ["a" * 12, "b" * 12],
+                    }
+                ],
+            )
+            git.side_effect = OSError()
+            self.assertEqual(hook.review_files("README.md"), [])
+
+    def test_review_only_prompt_cannot_select_a_suite(self):
+        (self.root / "README.md").touch()
+        with (
+            patch.object(hook, "authorize", return_value={}),
+            patch.object(hook, "lookup", return_value={"related": []}) as lookup,
+            patch.object(hook, "review_files", return_value=[{"path": "docs/help.md"}]),
+            patch.object(hook, "verification_plan") as plan,
+            patch("builtins.print") as output,
+        ):
+            hook.handle(
+                dict(self.event, prompt="Überarbeite README.md. Private Details.")
+            )
+            lookup.assert_called_once_with("related", "README.md")
+            plan.assert_not_called()
+            context = json.loads(output.call_args.args[0])["hookSpecificOutput"][
+                "additionalContext"
+            ]
+            self.assertIn("docs/help.md", context)
+            self.assertNotIn("Private Details", context)
+            self.assertNotIn("target", context)
+
+    def test_ambiguous_history_cannot_select_a_suite(self):
+        with (
+            patch.object(hook, "authorize", return_value={}),
+            patch.object(
+                hook,
+                "lookup",
+                return_value={
+                    "related": [{"target": ["a", "b"]}, {"target": ["c", "d"]}]
+                },
+            ),
+            patch.object(hook, "verification_plan") as plan,
+        ):
+            self.assertNotIn("target", hook.plan_for_file("scripts/alpha.py"))
+            plan.assert_not_called()
+
+    def test_file_lookup_passes_no_prompt_text_or_commands(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "alpha.py").touch()
+        with (
+            patch.object(
+                hook,
+                "plan_for_file",
+                return_value={"target": ["python:architecture", "test_alpha"]},
+            ) as plan,
+            patch("builtins.print") as output,
+        ):
+            hook.handle(
+                dict(
+                    self.event, prompt="Bitte prüfe scripts/alpha.py. Private Details."
+                )
+            )
+            plan.assert_called_once_with("scripts/alpha.py")
+            self.assertNotIn("Private Details", output.call_args.args[0])
+            hook.handle(self.tool)
