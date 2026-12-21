@@ -567,13 +567,6 @@ fn check_context(r: &BoundedInvocationRequest<'_>) -> Result<(), AdapterDiagnost
         _ => AdapterDiagnostic::DeadlineExceeded,
     })
 }
-fn quoted(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-}
 fn http(
     adapter: &HttpModelAdapter,
     r: &BoundedInvocationRequest<'_>,
@@ -582,7 +575,7 @@ fn http(
     use AdapterDiagnostic as D;
     check_context(r)?;
     // Disable user curlrc, redirects, retries and ambient credentials/proxies.
-    let mut command = Command::new("curl");
+    let mut command = Command::new(crate::curl::EXECUTABLE);
     command
         .args([
             "-q",
@@ -614,7 +607,7 @@ fn http(
         "url = \"{}{}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{}\"\nmax-time = {}\n",
         adapter.endpoint,
         adapter.kind.path(),
-        quoted(&body.to_string()),
+        crate::curl::quoted(&body.to_string()),
         r.context
             .deadline
             .saturating_duration_since(std::time::Instant::now())
@@ -624,7 +617,7 @@ fn http(
     if let Some(secret) = &adapter.credential {
         config.push_str(&format!(
             "header = \"Authorization: Bearer {}\"\n",
-            quoted(secret)
+            crate::curl::quoted(secret)
         ));
     }
     // Bounded readers avoid an unbounded wait_with_output allocation. Scoped

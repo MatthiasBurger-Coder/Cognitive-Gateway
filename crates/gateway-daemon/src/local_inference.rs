@@ -1,5 +1,6 @@
 //! HTTP adapter to the provider-neutral local cognitive service.
 //! curl supplies HTTP framing and a bounded total deadline outside the core.
+use crate::curl::{EXECUTABLE, quoted};
 use gateway_application::local_inference::{
     LocalInferenceError, LocalInferencePort, LocalInferenceProposal, LocalInferenceRequest,
 };
@@ -9,12 +10,20 @@ use std::process::{Command, Stdio};
 pub struct HttpLocalInferenceAdapter {
     endpoint: String,
     timeout_seconds: u32,
+    proxy: Option<std::net::SocketAddr>,
+    ca_bundle: Option<String>,
 }
 
 impl HttpLocalInferenceAdapter {
     pub fn new(endpoint: String, timeout_seconds: u32) -> Result<Self, LocalInferenceError> {
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://")
-            || endpoint.contains(['\r', '\n', '?', '#'])
+            || endpoint.contains(['@', '?', '#', '\\', '"'])
+            || endpoint
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            || endpoint
+                .split_once("://")
+                .is_none_or(|(_, rest)| rest.is_empty() || rest.starts_with('/'))
             || !(1..=3600).contains(&timeout_seconds)
         {
             return Err(LocalInferenceError::InvalidRequest);
@@ -22,18 +31,44 @@ impl HttpLocalInferenceAdapter {
         Ok(Self {
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             timeout_seconds,
+            proxy: None,
+            ca_bundle: None,
         })
     }
 
     pub fn from_environment() -> Result<Self, LocalInferenceError> {
-        Self::new(
+        let mut adapter = Self::new(
             std::env::var("CG_LOCAL_INFERENCE_ENDPOINT")
                 .unwrap_or_else(|_| "http://127.0.0.1:8091".into()),
             std::env::var("CG_LOCAL_INFERENCE_TIMEOUT")
                 .unwrap_or_else(|_| "180".into())
                 .parse()
                 .map_err(|_| LocalInferenceError::InvalidRequest)?,
-        )
+        )?;
+        let setting = |name| {
+            std::env::var_os(name)
+                .map(|v| {
+                    v.into_string()
+                        .map_err(|_| LocalInferenceError::InvalidRequest)
+                })
+                .transpose()
+        };
+        if let Some(value) = setting("CG_LOCAL_INFERENCE_PROXY")? {
+            adapter.proxy = Some(
+                value
+                    .parse::<std::net::SocketAddr>()
+                    .ok()
+                    .filter(|addr| addr.port() != 0)
+                    .ok_or(LocalInferenceError::InvalidRequest)?,
+            );
+        }
+        if let Some(path) = setting("CG_LOCAL_INFERENCE_CA_BUNDLE")? {
+            if !std::path::Path::new(&path).is_absolute() || path.chars().any(char::is_control) {
+                return Err(LocalInferenceError::InvalidRequest);
+            }
+            adapter.ca_bundle = Some(path);
+        }
+        Ok(adapter)
     }
 }
 
@@ -50,21 +85,48 @@ impl LocalInferencePort for HttpLocalInferenceAdapter {
         {
             return Err(LocalInferenceError::InvalidRequest);
         }
-        let data = serde_json::to_vec(request).map_err(|_| LocalInferenceError::InvalidRequest)?;
-        let mut child = Command::new("curl")
+        self.send(request, Command::new(EXECUTABLE))
+    }
+}
+
+impl HttpLocalInferenceAdapter {
+    fn send(
+        &self,
+        request: &LocalInferenceRequest,
+        mut command: Command,
+    ) -> Result<LocalInferenceProposal, LocalInferenceError> {
+        let data =
+            serde_json::to_string(request).map_err(|_| LocalInferenceError::InvalidRequest)?;
+        // Keep deployment and request values off the process command line.
+        let mut config = format!(
+            "url = \"{}/v1/infer\"\ndata-binary = \"{}\"\nmax-time = {}\n",
+            quoted(&self.endpoint),
+            quoted(&data),
+            self.timeout_seconds
+        );
+        if let Some(proxy) = self.proxy {
+            config.push_str(&format!("proxy = \"http://{proxy}\"\n"));
+        }
+        if let Some(path) = &self.ca_bundle {
+            config.push_str(&format!("cacert = \"{}\"\n", quoted(path)));
+        }
+        command.env_clear();
+        #[cfg(windows)]
+        command.env("SystemRoot", r"C:\Windows");
+        let mut child = command
             .args([
+                "-q", // Must be first to disable curlrc.
                 "--silent",
                 "--fail",
-                "--max-time",
-                &self.timeout_seconds.to_string(),
+                "--globoff",
+                "--proto",
+                "=http,https",
                 "--max-filesize",
                 "2097152",
                 "--header",
                 "Content-Type: application/json",
-                "--data-binary",
-                "@-",
-                "--url",
-                &format!("{}/v1/infer", self.endpoint),
+                "--config",
+                "-",
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -75,7 +137,7 @@ impl LocalInferencePort for HttpLocalInferenceAdapter {
             .stdin
             .take()
             .ok_or(LocalInferenceError::Unavailable)?
-            .write_all(&data);
+            .write_all(config.as_bytes());
         let output = child
             .wait_with_output()
             .map_err(|_| LocalInferenceError::Unavailable)?;
@@ -108,4 +170,74 @@ fn valid_digest(value: &str) -> bool {
     value.starts_with("sha256:")
         && value.len() == 71
         && value[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_curl_transport() {
+        // Put hostile ambient settings in a private process, never in the test runner.
+        if std::env::var_os("CG_TEST_CURL_CHILD").is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "local_inference::tests::isolated_curl_transport"])
+                .env_clear()
+                .env("CG_TEST_CURL_CHILD", "1")
+                .env("PATH", "/missing")
+                .env("HOME", "/private")
+                .env("GITHUB_TOKEN", "host-secret")
+                .env("HTTPS_PROXY", "http://host-secret@localhost")
+                .env("CURL_CA_BUNDLE", "/private/ambient.pem")
+                .env("CG_LOCAL_INFERENCE_ENDPOINT", "https://localhost/private")
+                .env("CG_LOCAL_INFERENCE_PROXY", "127.0.0.1:3128")
+                .env("CG_LOCAL_INFERENCE_CA_BUNDLE", "/trusted/root ca.pem")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let adapter = HttpLocalInferenceAdapter::from_environment().unwrap();
+        let request = LocalInferenceRequest {
+            schema_version: "1.0".into(),
+            role: "test".into(),
+            input_contract: "in".into(),
+            output_contract: "out".into(),
+            prompt: "prompt-secret".into(),
+            output_schema: serde_json::json!({}),
+        };
+        let mut fake = Command::new("/usr/bin/python3");
+        fake.args([
+            "-IS",
+            "-c",
+            r#"
+import sys
+config = sys.stdin.read()
+args = sys.argv[1:]
+assert not open('/proc/self/environ', 'rb').read()
+assert args[0] == '-q' and args[-2:] == ['--config', '-']
+assert not any(x in str(args) for x in ('secret', 'private', '3128', 'root ca'))
+assert 'host-secret' not in config and 'prompt-secret' in config
+assert 'proxy = "http://127.0.0.1:3128"' in config
+assert 'cacert = "/trusted/root ca.pem"' in config
+print('prompt-secret', file=sys.stderr)
+print('prompt-secret')
+"#,
+        ]);
+        assert_eq!(
+            adapter.send(&request, fake).unwrap_err(),
+            LocalInferenceError::InvalidProposal
+        );
+        let mut failure = Command::new("/usr/bin/python3");
+        failure.args([
+            "-IS",
+            "-c",
+            "import sys; sys.stdin.read(); sys.exit('prompt-secret')",
+        ]);
+        assert_eq!(
+            adapter.send(&request, failure).unwrap_err(),
+            LocalInferenceError::Unavailable
+        );
+    }
 }

@@ -13,6 +13,7 @@ pub mod procedure_promotion_store;
 pub mod registry_cli;
 pub mod retrieval;
 
+mod curl;
 pub mod local_inference;
 
 pub mod worker_fabric;

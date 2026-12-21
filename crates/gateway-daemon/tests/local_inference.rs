@@ -118,6 +118,17 @@ fn provider_neutral_proposals_and_failures() {
 
 #[test]
 fn unavailable_service_and_invalid_requests_are_bounded() {
+    for endpoint in [
+        "https://user:secret@localhost",
+        "http://localhost/?token=secret",
+        "http://localhost/\noutput = secret",
+        "https:///missing-host",
+    ] {
+        assert!(matches!(
+            HttpLocalInferenceAdapter::new(endpoint.into(), 1),
+            Err(LocalInferenceError::InvalidRequest)
+        ));
+    }
     assert!(HttpLocalInferenceAdapter::new("file:///tmp/model".into(), 1).is_err());
     assert!(HttpLocalInferenceAdapter::new("https://localhost#fragment".into(), 1).is_err());
     assert!(HttpLocalInferenceAdapter::new("http://localhost".into(), 0).is_err());
@@ -133,4 +144,21 @@ fn unavailable_service_and_invalid_requests_are_bounded() {
         LocalInferenceError::InvalidRequest
     );
     assert!(HttpLocalInferenceAdapter::from_environment().is_ok());
+}
+
+#[test]
+fn silent_server_hits_transport_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let adapter = HttpLocalInferenceAdapter::new(endpoint, 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let start = std::time::Instant::now();
+    thread::spawn(move || tx.send(adapter.infer(&request())).unwrap());
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err(),
+        LocalInferenceError::Unavailable
+    );
+    assert!(start.elapsed() >= std::time::Duration::from_millis(800));
 }

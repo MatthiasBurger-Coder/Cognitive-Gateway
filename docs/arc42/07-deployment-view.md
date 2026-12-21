@@ -53,7 +53,13 @@ and qualification/rollback lifecycle.
 
 Qwen3-8B quantized is a reference profile only. Replacing it with a compatible
 future model must not require changes to authoritative Gateway domain contracts.
-See [local model runtime](../local-model-runtime.md).
+The daemon launches system curl directly with a cleared environment for
+local inference. Host tokens, curlrc, proxy variables and TLS debug settings
+could otherwise disclose prompts or redirect traffic. The child receives
+request and transport configuration on stdin. The daemon discards stderr
+and maps transport failures to a fixed error. This boundary assumes a
+trusted OS installation and operator-controlled endpoint and trust roots.
+See [local model runtime](../local-model-runtime.md#local-inference-transport-decision-hard-04).
 
 ## 7.4 Portability
 
