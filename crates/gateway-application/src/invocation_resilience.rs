@@ -12,7 +12,7 @@ use gateway_domain::{
     invocation_resilience::*, output_parsing::MAX_OUTPUT_BYTES,
     output_verification::VerificationError, prompt_rendering::CountMode,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// One outer provider call. The adapter MUST honor the deadline/cancellation,
 /// token reserve and byte ceiling; it has no tool-dispatch authority. Cost is a
@@ -60,7 +60,8 @@ impl InvocationRun {
         limits.validate()?;
         let d = original.prepared().invocation().data();
         context.deadline = context.deadline.min(
-            Instant::now() + Duration::from_millis(u64::from(limits.timeout_ms.min(d.timeout_ms))),
+            context.monotonic()
+                + Duration::from_millis(u64::from(limits.timeout_ms.min(d.timeout_ms))),
         );
         Ok(Self {
             limits,

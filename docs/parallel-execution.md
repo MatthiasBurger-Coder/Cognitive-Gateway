@@ -41,7 +41,7 @@ groups, malformed barriers, mixed plan/snapshot graphs and zero concurrency.
 and Policy readiness, then chooses task IDs in lexical order from ready,
 conflict-free work, respecting the declared sequential/parallel group and
 concurrency limit. Denied tasks receive typed blocked results.
-`run_wave` launches that batch on scoped threads, folds results in task-ID order,
+`run_wave` passes single-use jobs to the injected executor, folds results in task-ID order,
 and checks the current authenticated snapshot before and after each worker call.
 The runtime is replaceable through `SubagentRuntime`; it receives exactly one
 capsule and a guarded tool port.
@@ -62,7 +62,23 @@ only its declared policy can release it. Joined results are evidence for the
 calling Process/Closed Loop application to inspect, not a direct lifecycle
 transition or goal-success assertion.
 
-The in-process baseline measures wall time and rejects late results. It cannot
+## Runtime configuration and failure handling
+
+The trusted host may supply a monotonic `Clock` and an `Executor` through
+`Scheduler::with_execution`. The default `ScopedWorkers` admits the smaller
+of 32 and the remaining configured concurrency per wave. Keep driving waves
+while work is ready. Multiple schedulers have independent limits. Zero executor
+capacity returns `InvalidConcurrency` before admission. Missing results, worker
+panics and spawn failures stop the graph with `InvalidResult` after started
+workers join. Inspect tool effects before replaying any failed wave.
+
+`RequestContext::with_clock` shares a clock across clones and provider retries.
+Use the same monotonic time base for deadlines and adapters. Persisted session
+expiry uses the host's wall clock. Supply clocks and executors only from trusted
+host configuration. A frozen clock can suppress expiry and a stalled executor
+can block shutdown.
+
+The in-process baseline rejects results exceeding the whole-millisecond budget. It cannot
 preempt a CPU-bound worker or an in-flight host tool call. A production host that
 requires hard time or memory limits must enforce them in its runtime process or
 container adapter. The `DispatchAuthority`, `SnapshotPort`, `ToolPort` and `ResultVerifier` are trusted

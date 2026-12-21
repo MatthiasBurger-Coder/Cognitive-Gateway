@@ -342,6 +342,7 @@ impl SessionResourceLedger {
 /// claim. It cannot be cloned or deserialized to refill a phase allowance.
 #[derive(Debug)]
 pub struct SessionPhaseResources {
+    clock: std::sync::Arc<dyn crate::execution::Clock>,
     reservation_id: ContentDigest,
     binding: ResourceReservationBinding,
     phase: SessionResourcePhase,
@@ -353,6 +354,7 @@ pub struct SessionPhaseResources {
 }
 impl SessionPhaseResources {
     pub(crate) fn mint(
+        clock: std::sync::Arc<dyn crate::execution::Clock>,
         reservation: &SessionResourceReservation,
         phase: SessionResourcePhase,
         cost_unit: ReferenceId,
@@ -364,10 +366,11 @@ impl SessionPhaseResources {
         if claim_revision < reservation.binding().revision {
             return Err(SessionError::StaleRevision);
         }
-        if Instant::now() >= deadline {
+        if clock.monotonic() >= deadline {
             return Err(SessionError::LimitExceeded);
         }
         Ok(Self {
+            clock,
             reservation_id: reservation.id().clone(),
             binding: reservation.binding().clone(),
             phase,
@@ -420,7 +423,7 @@ impl SessionPhaseResources {
         if amounts.is_zero() {
             return Err(SessionError::InvalidInput);
         }
-        if Instant::now() >= self.deadline {
+        if self.clock.monotonic() >= self.deadline {
             return Err(SessionError::LimitExceeded);
         }
         let remaining = self.remaining.checked_sub(&amounts)?;

@@ -453,3 +453,14 @@ shape, and retains the full semantic context below the authority boundary. The
 V12 live qualification passed both native and Chat Completions HTTP paths against
 the same Docker backend. Exact artifacts and the bounded acceptance scope are
 recorded in [host/live evidence](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/59f6db7e29478e2903cf69d6e5c7e65632876710/docs/evidence/EPIC-06-host-live.json).
+
+## Local time and wave execution
+
+`gateway-application::execution` defines the monotonic clock and synchronous
+executor ports. The standard library adapters in `runtime_adapters` isolate
+system time and scoped thread creation. Request contexts, invocation budgets,
+live session claims and task waves use monotonic deadlines. Session hosts
+provide persisted wall timestamps separately. The scheduler retains policy
+checks, resource admission and ordered result verification. See the
+[execution contract](../parallel-execution.md) and
+[HARD-13 decision and evidence](../hard-16-clock-execution.md).
