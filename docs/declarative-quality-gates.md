@@ -4,6 +4,48 @@ Historical evidence and removed review documents are linked to their archived Gi
 revision. They are not current acceptance evidence. Generate fresh reports in an
 output directory or retain them as CI artifacts.
 
+## Repository formatting (HARD-15, #321)
+
+Git stores and checks out text with LF regardless of core.autocrlf. No tracked
+Windows script requires CRLF. Require a reproducible consumer failure before
+adding a path-specific checkout exception. Keep binary media byte-exact.
+Existing working copies can retain their old endings until a fresh checkout.
+Leave bulk normalization for separate, incremental reviews.
+
+Run the following from the repository root with Git, Python 3.11+ and rustfmt
+(CI uses Rust 1.99.1). On Windows substitute `py -3` for `python3`.
+
+    python3 tests/scripts/check-format.py
+    cargo fmt --all --check
+    python3 tests/architecture/test_format.py
+
+To try the hook once, run `git -c core.hooksPath=.githooks hook run pre-commit`.
+To enable it persistently, run `git config --local core.hooksPath .githooks`
+only if no existing hook setup needs to be preserved. This setting applies to
+linked worktrees too. Review hook changes before running them.
+
+The hook reads staged blobs, so partial staging is safe. Git normally converts
+CRLF on add. If a check fails, correct the reported file and stage it again.
+Run `cargo fmt --all` for Rust and review the diff. Other formats use Git
+whitespace checks on changed lines and LF checks on changed text. Avoid general
+JSON rewriting because canonical fixtures have byte-level contracts.
+
+The read-only formatting workflow compares the checkout index against the PR
+base or previous main tip, including documentation-only changes. Manual runs
+compare with the first parent. CI covers skipped local hooks. Review changes
+to attributes, scripts and workflows as part of the gate itself. No gateway
+runtime or deployment permissions change.
+
+### HARD-16 evidence matrix (#322)
+
+| Regression | Reproduction | Expected result |
+| --- | --- | --- |
+| Checkout portability | test_checkout_and_binary_preservation | true, input and false yield LF and identical binary bytes |
+| Mixed staged endings | test_mixed_index_hidden_by_clean_worktree | Hook and CI comparison reject the staged blob |
+| Whitespace and removal | test_whitespace_and_deletion | Reject trailing space and accept deletion |
+| Partial Rust staging | test_rustfmt_reads_index | Reject unformatted staged Rust until restaged |
+| Workspace | cargo fmt --all --check | Clean with CI toolchain |
+
 ## Run the complete gate
 
 ```sh
