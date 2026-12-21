@@ -131,7 +131,8 @@ class ReleaseGate(unittest.TestCase):
             data = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(data["decision"], "BLOCK")
             self.assertEqual(data["mode"], "release")
-            self.assertIn("HARD-08", data["blockers"])
+            self.assertIn("HARD-17-bind", data["blockers"])
+            self.assertNotIn("HARD-08", data["blockers"])
             self.assertEqual(data["regressions"], [])
 
     def test_failed_process_cannot_supply_positive_evidence(self):
@@ -148,11 +149,14 @@ class ReleaseGate(unittest.TestCase):
                 self.assertEqual(priority, 0)
             elif issue in (310, 311, 312, 313, 314, 315, 317, 365):
                 self.assertEqual(priority, 1)
-        self.assertCountEqual(self.evaluate(), ["HARD-08", "HARD-17-bind", "HARD-17-threads",
+        self.assertCountEqual(self.evaluate(), ["HARD-17-bind", "HARD-17-threads",
                                                 "HARD-17-lock", "HARD-17-status"])
 
     def test_waivers_are_scoped_and_expire(self):
+        # Exercise the P1 waiver path with missing manifest evidence.
+        self.results.pop("authenticated_manifest_evidence_rejects_rewrites_replay_and_retired_keys")
         keys = self.evaluate()
+        self.assertIn("HARD-08", keys)
         for key in keys:
             self.policy["owners"][key] = "reviewer"
             self.policy["waivers"][key] = self.record

@@ -31,8 +31,8 @@ MATRIX = [
      "network_defaults_to_verified_tls", "Operator CA rotation"),
     (313, 1, "DB", DAEMON+"cognitive_store.rs:35", "e9e3ebc", "quality",
      "test-database-migrations.py", "Migration role custody"),
-    (314, 1, "Identity", APP+"connector_manifest.rs:261", None, "connector_manifest",
-     "hostile_fixture_corpus_fails_with_content_free_errors", "Digest alone cannot authenticate origin"),
+    (314, 1, "Identity", APP+"connector_manifest.rs:261", "f4836a8", "connector_manifest",
+     "authenticated_manifest_evidence_rejects_rewrites_replay_and_retired_keys", "Shared key custody and same-domain rollback"),
     (315, 1, "Transport", DAEMON+"local_mcp/transport.rs:121", "a8bfe30", "daemon",
      "only_a_strictly_pre_deadline_ack_is_accepted", "Unknown delivery needs reconciliation"),
     (316, 2, "Transport", DAEMON+"local_mcp/mod.rs:18", "cf97e8c", "daemon",
@@ -94,6 +94,9 @@ def command(suite, names):
     if suite in ("dependencies", "format", "rc1"):
         return [sys.executable, "-m", "unittest", "discover", "-v", "-s", "tests/architecture",
                 "-p", f"test_{suite}.py"]
+    # Run the full v1 corpus alongside the required HARD-08 evidence test.
+    if suite == "connector_manifest":
+        return ["cargo", "test", "--locked", "-p", "gateway-application", "--test", suite]
     package = "daemon" if suite in ("daemon", "local_inference") else "application"
     target = ["--lib"] if suite == package else ["--test", suite]
     return ["cargo", "test", "--locked", "-p", "gateway-"+package, *target, "--", *names]
