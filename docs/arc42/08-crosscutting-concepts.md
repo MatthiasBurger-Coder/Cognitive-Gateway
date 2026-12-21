@@ -264,3 +264,20 @@ directional and total message caps across all reads or serialization writes.
 Compression and multi-frame messages are unsupported. Preserve local server
 accounting including LF and connector client accounting excluding LF.
 A new framing version must define its accounting before admission.
+
+### MCP acknowledgment and recovery decision (HARD-09 #315)
+
+A local stdio write is pending on admission to the writer queue. Its private
+reply channel identifies one attempt. Only a successful flush observed strictly
+before its monotonic write deadline acknowledges local acceptance. Timeout or
+loss of that reply makes delivery unknown and fences the stream. A blocked OS
+write may still finish. Neither a flush nor a matching outbound MCP response
+proves an external commit. The request deadline bounds application observation,
+and the write deadline independently bounds delivery of the selected response.
+
+Keep operation identity across reconnects in the scoped session journal.
+A JSON-RPC ID or adapter correlation identifies only an attempt. A committed
+command is established by the synchronous journal transaction or authenticated
+readback. Reconcile uncertain effects through existing fenced recovery and
+independent evidence (ADR-022). Reconciliation is a separate observation and
+cannot change the original timeout. No exactly-once delivery guarantee.

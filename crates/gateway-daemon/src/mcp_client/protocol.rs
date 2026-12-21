@@ -170,7 +170,11 @@ impl Session {
         self.sent = true;
         transport.send(&bytes, context)?;
         self.event(EventKind::Sent, Some(id), context);
-        let result = self.response(id, context);
+        let result = self.response(id, context).and_then(|response| {
+            // Decoding and cloning the frame can cross the operation deadline.
+            context.check()?;
+            Ok(response)
+        });
         if matches!(result, Err(Error::Timeout | Error::Cancelled)) && method != "initialize" {
             let cleanup = CallContext::new(
                 context.correlation.clone(),

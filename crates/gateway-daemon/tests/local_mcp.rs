@@ -80,6 +80,7 @@ fn local_mcp_subprocess_conformance_without_provider_credentials() {
     for line in String::from_utf8(output.stderr.clone()).unwrap().lines() {
         let event: Value = serde_json::from_str(line).unwrap();
         assert_eq!(event["event"], "local_call_finished");
+        assert_eq!(event["delivery"], "accepted");
     }
     let messages: Vec<Value> = String::from_utf8(output.stdout)
         .unwrap()
