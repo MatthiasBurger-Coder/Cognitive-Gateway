@@ -306,3 +306,11 @@ profile can run native connectors or receive credentials. The bootstrap
 must install seccomp and acknowledge readiness before MCP traffic starts.
 The policy does not confer connector or effect authority. See the
 [operator guide and threat model](../hard-16-process-isolation.md).
+
+### RC1 evidence boundary (HARD-16, #322)
+
+The [release check](../rc1.md) joins candidate-specific regression and
+quality results with reviewed implementation history. CI reads the
+versioned matrix and verifies P1 approvals against GitHub reviews.
+Runtime proposals, issue status and source pattern changes cannot authorize
+release. Deployment remains a separate human decision.

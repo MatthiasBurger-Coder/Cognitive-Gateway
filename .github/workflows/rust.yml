@@ -9,6 +9,11 @@ on:
     paths-ignore:
       - '**/*.md'
   workflow_dispatch:
+    inputs:
+      rc1:
+        description: Evaluate this revision for RC1 release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -68,7 +73,9 @@ jobs:
           CG_COGNITIVE_TEST_POSTGRES_IMAGE: postgres:18
         run: |
           python3 tests/scripts/test-database-migrations.py
-          python3 tests/scripts/cognitive-test-host.py -- cargo test --locked -p gateway-daemon --lib database::tests::runtime_rechecks_schema_and_rejects_migration_login -- --ignored --exact
+          set -o pipefail
+          python3 tests/scripts/cognitive-test-host.py -- cargo test --locked -p gateway-daemon --lib database::tests::runtime_rechecks_schema_and_rejects_migration_login -- --ignored --exact | tee "$RUNNER_TEMP/migration.log"
+          grep -Fx 'test database::tests::runtime_rechecks_schema_and_rejects_migration_login ... ok' "$RUNNER_TEMP/migration.log"
       - name: PostgreSQL verified TLS and pool lifecycle
         if: matrix.shard == 'foundation'
         timeout-minutes: 20
@@ -113,5 +120,40 @@ jobs:
         with:
           name: declarative-v0.1-${{ github.sha }}-${{ github.run_attempt }}
           path: target/ci-release-evidence
+          if-no-files-found: error
+          retention-days: 30
+
+  rc1:
+    name: RC1 security regressions
+    permissions:
+      contents: read
+      pull-requests: read
+    needs: quality
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap libseccomp2
+      - name: Evaluate the current checkout and quality jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY: ${{ needs.quality.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: python3 tests/scripts/rc1.py --quality "$QUALITY" --run "$RUN_URL" ${{ inputs.rc1 && '--release' || '' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc1-${{ github.sha }}-${{ github.run_attempt }}
+          path: rc1.json
           if-no-files-found: error
           retention-days: 30
