@@ -8,3 +8,8 @@ __pycache__/
 
 # Generated root LLVM profiles; historical captures are retained in Git ancestry.
 /default_*.profraw
+
+# Machine-specific Codex admission and generated catalogs
+/.codex/config.toml
+/.codex/gateway-catalog/
+/.codex/inspection-catalogs/
