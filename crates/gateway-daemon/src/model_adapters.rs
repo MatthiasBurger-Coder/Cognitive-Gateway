@@ -319,6 +319,12 @@ impl HttpModelAdapter {
         {
             return Err(AdapterDiagnostic::InvalidConfiguration);
         }
+        let credential = if kind == AdapterKind::LocalServiceV1 {
+            crate::curl::model_token(endpoint.trim_end_matches('/'), false)
+                .map_err(|_| AdapterDiagnostic::InvalidConfiguration)?
+        } else {
+            credential
+        };
         Ok(Self {
             kind,
             loopback,

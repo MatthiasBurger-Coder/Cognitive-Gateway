@@ -124,6 +124,11 @@ impl HttpLocalInferenceAdapter {
             "connect-timeout = {}\nmax-filesize = {}\n",
             self.limits.connect, self.limits.encoded
         ));
+        let token = crate::curl::model_token(&self.endpoint, self.proxy.is_some())
+            .map_err(|_| LocalInferenceError::InvalidRequest)?;
+        if let Some(secret) = token.as_ref() {
+            config.push_str(&format!("header = \"Authorization: Bearer {secret}\"\n"));
+        }
         if let Some(proxy) = self.proxy {
             config.push_str(&format!("proxy = \"http://{proxy}\"\n"));
         }
@@ -155,6 +160,9 @@ impl HttpLocalInferenceAdapter {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let body = self.limits.read(command, config, &budget)?;
+        if token.is_some_and(|s| body.windows(s.len()).any(|w| w == s.as_bytes())) {
+            return Err(LocalInferenceError::InvalidProposal);
+        }
         let proposal: LocalInferenceProposal =
             serde_json::from_slice(&body).map_err(|_| LocalInferenceError::InvalidProposal)?;
         budget.check()?;

@@ -2,13 +2,18 @@ name: ${CG_MODEL_PROJECT_NAME:-cg-local-model}
 services:
   gateway:
     profiles: [gateway]
+    networks: [clients]
     build:
       context: .
       dockerfile: Dockerfile
+    secrets: [model_token]
     environment:
+      CG_MODEL_TOKEN_FILE: /run/secrets/model_token
+      CG_MODEL_TRUSTED_ORIGIN: http://model-service:8091
       CG_LOCAL_INFERENCE_ENDPOINT: http://model-service:8091
     # No depends_on: deterministic Gateway commands work without model readiness.
   runtime:
+    networks: [backend]
     image: ${CG_MODEL_RUNTIME_IMAGE:-ollama/ollama:0.11.10@sha256:a5409cb903d30f9cd67e9f430dd336ddc9274e16fd78f75b675c42065991b4fd}
     restart: unless-stopped
     environment:
@@ -24,11 +29,19 @@ services:
       retries: 30
       start_period: 10s
   model-service:
+    networks: [clients, backend]
     build:
       context: .
       dockerfile: services/local-model/Dockerfile
     restart: unless-stopped
+    secrets: [model_token]
     environment:
+      CG_MODEL_TOKEN_FILE: /run/secrets/model_token
+      CG_MODEL_PRIVATE_NETWORK: "1"
+      CG_MODEL_CONCURRENCY: ${CG_MODEL_CONCURRENCY:-1}
+      CG_MODEL_QUEUE: ${CG_MODEL_QUEUE:-0}
+      CG_MODEL_REQUESTS_PER_MINUTE: ${CG_MODEL_REQUESTS_PER_MINUTE:-60}
+      CG_MODEL_ROUTES: ${CG_MODEL_ROUTES:-infer,invoke}
       CG_MODEL_RUNTIME_ENDPOINT: http://runtime:11434
       CG_MODEL_TIMEOUT: ${CG_MODEL_TIMEOUT:-180}
       CG_MODEL_ACCELERATION: ${CG_MODEL_ACCELERATION:-cpu}
@@ -48,3 +61,10 @@ services:
 volumes:
   model_artifacts:
   model_state:
+secrets:
+  model_token:
+    file: ${CG_MODEL_TOKEN_FILE:-/etc/cognitive-gateway/model.token}
+networks:
+  clients:
+    internal: true
+  backend: {}

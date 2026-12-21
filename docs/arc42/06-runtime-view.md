@@ -161,6 +161,11 @@ port calls a separately deployable runtime. Candidate model upgrades are
 benchmarked and qualified before explicit promotion; rollback restores the
 previous qualified profile without rebuilding the Gateway.
 
+The Python ingress authenticates both POST routes and bounds admission before
+dispatch. It reads a registry snapshot, performs provider I/O unlocked, then
+revalidates before writing the proposal. An interrupted generation retains a
+durable capacity marker until reconciliation. See [model operations](../local-model-runtime.md#hard-17-admission-and-recovery).
+
 ## 6.10 Learned procedure lifecycle (CG-21, CG-23, CG-24 implemented)
 
 Eligible governed experience becomes a `PatternCandidate` and a digest-bound

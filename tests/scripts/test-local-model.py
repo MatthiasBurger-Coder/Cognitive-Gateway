@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -65,15 +64,22 @@ def main():
         record('persistent-ready', json.loads(run('operations/local-model/service.sh', 'ready')))
         run(*compose, 'stop', 'runtime')
         try:
-            endpoint = f"http://127.0.0.1:{os.environ.get('CG_MODEL_SERVICE_PORT', '8091')}"
-            try:
-                urllib.request.urlopen(urllib.request.Request(endpoint + '/v1/infer', data=json.dumps(request).encode(), headers={'Content-Type': 'application/json'}), timeout=15)
-            except urllib.error.HTTPError as error:
-                failure = json.load(error)
-                assert error.code == 503 and failure['error'] == 'runtime_unavailable'
-                record('unavailable-fallback', failure)
-            else:
-                raise AssertionError('Runtime unavailability was not fail-closed')
+            # Keep the mounted secret inside the container.
+            check = """
+import ingress, json, sys, urllib.error, urllib.request
+req = urllib.request.Request('http://127.0.0.1:8091/v1/infer', data=sys.stdin.buffer.read(),
+                             headers={'Authorization': ingress.credential().decode()})
+try:
+    urllib.request.urlopen(req, timeout=15)
+except urllib.error.HTTPError as error:
+    failure = json.load(error)
+    assert error.code == 503 and failure['error'] == 'runtime_unavailable'
+    print(json.dumps(failure))
+else:
+    raise AssertionError('Runtime unavailability was not fail-closed')
+"""
+            record('unavailable-fallback', json.loads(run(*compose, 'exec', '-T', 'model-service',
+                   'python', '-c', check, input=json.dumps(request))))
             assessment = json.loads(run(*compose, 'run', '--rm', '--no-deps', '-T',
                                         '-v', str(ROOT / 'tests/fixtures/declarative-cli') + ':/fixtures:ro',
                                         'gateway', 'assess', '--context', '/fixtures/context.json', '--json'))

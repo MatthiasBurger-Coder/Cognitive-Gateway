@@ -124,23 +124,28 @@ class CanonicalTests(unittest.TestCase):
 
     def test_http_route_is_shipped(self):
         import service
-        from http.server import ThreadingHTTPServer
-        from threading import Thread
         from unittest.mock import patch
+        import ingress
+        import tempfile
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict('os.environ', CG_MODEL_REGISTRY=tmp + '/registry.json'))
+        from threading import Thread
         import contextlib
         import json
         import urllib.request
 
         @contextlib.contextmanager
         def locked(registry):
+            registry.state = {}
             yield registry
         with patch.object(service.Registry, 'locked', locked), patch('canonical.invoke', return_value={'kind': 'proposal'}) as bridge:
-            server = ThreadingHTTPServer(('127.0.0.1', 0), service.Handler)
+            with patch.object(ingress, 'credential', return_value=b'Bearer fixture'):
+                server = ingress.Server(('127.0.0.1', 0), service.Handler)
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
                 req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/v1/invoke',
-                                             data=json.dumps(request()).encode())
+                                             data=json.dumps(request()).encode(), headers={'Authorization': 'Bearer fixture'})
                 with urllib.request.urlopen(req) as response:
                     self.assertEqual(json.load(response), {'kind': 'proposal'})
                 bridge.assert_called_once()
