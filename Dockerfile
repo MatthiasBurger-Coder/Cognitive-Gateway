@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim AS builder
+FROM rust:latest AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates

@@ -33,8 +33,8 @@ arguments, prerequisites and side effects.
 ## Installation on Linux
 
 The workspace tracks [the latest stable Rust release](docs/rc1.md#rust-compiler-contract-hard-18-381).
-Rustup selects the pinned compiler in this checkout.
-With Rust 1.100.1 or newer and Cargo installed, run the installer from the repository root:
+Run `rustup update stable` to refresh the compiler selected by this checkout.
+With Rust and Cargo installed, run the installer from the repository root:
 
 ```bash
 ./install/linux-cli.sh

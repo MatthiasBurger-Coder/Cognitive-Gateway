@@ -25,31 +25,26 @@ evidence or appointment. The policy defaults to no authorized risk owners.
 | Runtime and persistence | Ambient credentials, resource exhaustion, sandbox escape, plaintext database connections and runtime DDL. Require bounded inference, isolation, TLS restart and migration role tests. | [Session recovery #271](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/271) |
 | Transport and evidence | Late acknowledgments, oversized frames and tampering. Manifest rejection alone cannot close [#314](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/314). | [Transport recovery](hard-16-transport-acknowledgments.md) |
 | Model service | External access, unbounded threads, lock contention and misclassified server errors. Track four independent [#365](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/365) rows. | [Live model scenarios #357](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/357) |
-| Architecture and build | Core I/O, scheduling, retired dependencies, checkout drift and [MSRV #381](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/381). | [Building blocks](arc42/05-building-block-view.md) |
+| Architecture and build | Core I/O, scheduling, retired dependencies, checkout drift and [Stable Rust #381](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/381). | [Building blocks](arc42/05-building-block-view.md) |
 
 A source probe confirms only the reported pattern. Removing that pattern leaves
 the finding reported. Closure requires a reviewed matrix change with a fix and
-a named behavioral regression. Keep both compiler results for #381. Record the
+a named behavioral regression. Keep the stable compiler result for #381. Record the
 reason and review of any P2/P3 deferral before promotion.
 
 ## Rust compiler contract (HARD-18, #381)
 
-The minimum is the latest stable Rust release, currently 1.100.1. All crates
-inherit the workspace version. Rustup selects the same compiler locally.
-The stable job resolves the current release independently and fails on drift.
-When Rust publishes a release, update Cargo.toml, rust-toolchain.toml, the
-README, builder image and workflow pins together, then rerun both jobs.
+Only the latest stable Rust release is supported. Rustup selects `stable`.
+Run `rustup update stable` before local checks and `docker build --pull .`
+to refresh the `rust:latest` builder. Cargo manifests declare no fixed minimum.
 
-Refresh the local stable channel with `rustup update stable` before testing.
-Run `bash tests/scripts/check-rc1-toolchain.sh msrv` and
-`bash tests/scripts/check-rc1-toolchain.sh stable` with the respective Rust
-toolchains and Clippy installed. Each job records its checkout, lockfile
-checksum, OS and compiler versions, checks all targets, builds the workspace,
-runs domain tests and checks Clippy. CI retains both logs as
-`rust-<channel>-<sha>-<attempt>`. Missing results, failed builds and
-disagreement between the README, Rustup pin, Docker builder and crate
-manifests fail the regression job. `test_toolchain_contract` exercises these
-mismatches. `test_new_stable_requires_a_minimum_version_update` checks patch drift.
+Run `bash tests/scripts/check-rc1-toolchain.sh stable` with Clippy installed.
+The CI job records the checkout, lockfile checksum, OS and compiler versions,
+checks all targets, builds the workspace, runs domain tests and checks Clippy.
+CI retains the log as `rust-stable-<sha>-<attempt>`. Use its exact compiler
+release and checkout for replay. A missing or unsuccessful stable job blocks
+RC1. `test_toolchain_contract` checks the README, Rustup channel, Docker
+builder and Cargo manifests for conflicting version requirements.
 
 ## Operator checklist
 
@@ -58,7 +53,7 @@ mismatches. `test_new_stable_requires_a_minimum_version_update` checks patch dri
    review. A normal PR can pass with known open findings. Its report still
    records BLOCK. A skipped, empty or failing named test cannot earn evidence.
 2. Dispatch **Rust Quality** on the exact protected candidate with **rc1**
-   enabled. Check the independent MSRV and stable jobs. The foundation shard supplies PostgreSQL
+   enabled. Check the stable Rust job. The foundation shard supplies PostgreSQL
    migration and verified TLS evidence. Inspect all four quality shards.
 3. Download `rc1-<sha>-<attempt>` and the matching quality artifacts within
    30 days. Archive them with the release. Verify the SHA, run URL, release
@@ -69,8 +64,8 @@ mismatches. `test_new_stable_requires_a_minimum_version_update` checks patch dri
    QA/Security decisions on #322. ELIGIBLE permits human review only.
    This workflow grants no deployment authority.
 
-For a local diagnostic from a full Linux checkout with Rust 1.100.1, Python
-3.11+, rustfmt, bubblewrap and the two build toolchains installed, run
+For a local diagnostic from a full Linux checkout with latest stable Rust, Python
+3.11+, rustfmt, bubblewrap and Clippy installed, run
 `python3 tests/scripts/rc1.py --run local --quality skipped --output /tmp/rc1.json`.
 Expect failure because local execution lacks the CI quality result.
 Use `python3 tests/architecture/test_rc1.py` for offline mutation tests.
