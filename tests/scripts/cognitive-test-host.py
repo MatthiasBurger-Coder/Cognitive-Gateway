@@ -38,7 +38,7 @@ class CognitiveTestHost:
             with config_path.open('x') as configuration:
                 os.chmod(config_path, 0o600)
                 configuration.write(f'CG_POSTGRES_PORT={port}\nCG_POSTGRES_PASSWORD={self.password}\n')
-            self.environment = {'CG_COGNITIVE_TEST_DATABASE': f'host=127.0.0.1 port={port} user=cognitive_gateway password={self.password} dbname=cognitive_gateway',
+            self.environment = {'CG_COGNITIVE_TEST_DATABASE': f'host=127.0.0.1 sslmode=disable port={port} user=cognitive_gateway password={self.password} dbname=cognitive_gateway',
                                 'CG_COGNITIVE_TEST_CONTAINER': self.name, 'CG_POSTGRES_ENV_FILE': str(config_path), 'RUST_TEST_THREADS': '1'}
             self.report = {'schema_version': 1, 'host': 'disposable-loopback-postgresql',
                            'postgres_image': subprocess.check_output(['docker', 'inspect', '--format', '{{.Image}}', self.name], text=True).strip(),

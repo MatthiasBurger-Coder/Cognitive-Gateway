@@ -636,6 +636,10 @@ pub struct PostgresSessionStore {
     verified_journal: Arc<Mutex<Option<(String, Journal)>>>,
 }
 impl PostgresSessionStore {
+    pub(crate) fn database(&self) -> crate::database::Database {
+        self.store.pool.clone()
+    }
+
     pub fn new(store: CognitiveStore) -> Result<Self, SessionError> {
         Ok(Self {
             consent_authority: Arc::new(store.consent_authority()?),

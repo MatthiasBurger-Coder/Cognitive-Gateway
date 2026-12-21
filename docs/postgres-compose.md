@@ -6,6 +6,14 @@ the official image by default. It mounts the named `postgres_data` volume at
 database and user are both `cognitive_gateway`. The host port defaults to
 `127.0.0.1:55432`; other Compose services can use `postgres:5432`.
 
+## Connection policy
+
+The patterns CLI pins the local Compose address and explicitly disables TLS.
+For a session credential file targeting this service include
+`host=127.0.0.1 sslmode=disable port=55432` with the database, user and
+password. Existing local files without this option now require a TLS server.
+See [TLS, private CAs and pool sizing](hard-06-database.md) for network hosts.
+
 ## Start
 
 The CLI installer only installs binaries. Start the database separately:

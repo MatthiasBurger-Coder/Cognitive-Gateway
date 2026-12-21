@@ -29,14 +29,18 @@ pub(super) fn inspect_database(options: &Options) -> Result<PatternReport, CliEr
             .map_err(|_| CliError::new(3, "INVALID_TIMESTAMP", "system clock is invalid"))?,
         ),
     };
-    let config = database_config()?;
+    let pool = checked(
+        crate::database::Database::new(database_config()?),
+        10,
+        "DATABASE_ERROR",
+    )?;
     let memory = MemoryApplication::new(checked(
-        PostgresMemoryStore::connect_config(&config),
+        PostgresMemoryStore::from_pool(pool.clone()),
         10,
         "DATABASE_ERROR",
     )?);
     let source = checked(
-        PostgresExperienceStore::connect_config(&config, Default::default()),
+        PostgresExperienceStore::from_pool(pool, Default::default()),
         10,
         "DATABASE_ERROR",
     )?;
@@ -75,6 +79,7 @@ fn database_config() -> Result<postgres::Config, CliError> {
         .unwrap_or(55432);
     let mut config = postgres::Config::new();
     config
+        .ssl_mode(postgres::config::SslMode::Disable)
         .host("127.0.0.1")
         .port(port)
         .user("cognitive_gateway")

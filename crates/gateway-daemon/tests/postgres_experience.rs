@@ -42,6 +42,7 @@ fn config() -> postgres::Config {
     };
     let mut config = postgres::Config::new();
     config
+        .ssl_mode(postgres::config::SslMode::Disable)
         .host("127.0.0.1")
         .port(setting("CG_POSTGRES_PORT").map_or(55432, |s| s.parse().unwrap()))
         .user("cognitive_gateway")
@@ -171,7 +172,7 @@ fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
     assert_eq!(credential_experience.count(&credential_scope).unwrap(), 0);
 
     let connection_string = format!(
-        "host=127.0.0.1 port={} user=cognitive_gateway dbname=cognitive_gateway password={}",
+        "host=127.0.0.1 sslmode=disable port={} user=cognitive_gateway dbname=cognitive_gateway password={}",
         config.get_ports()[0],
         String::from_utf8_lossy(config.get_password().unwrap())
     );

@@ -121,17 +121,8 @@ pub(super) fn record(
         label_basis: Some(reference(label)?),
         payload: Some(MemoryPayload::Reference(source)),
     };
-    let connection = {
-        let selected = host
-            .access
-            .selected_store
-            .lock()
-            .map_err(|_| SessionError::StorageUnavailable)?;
-        let selected = selected.as_ref().ok_or(SessionError::StorageUnavailable)?;
-        selected.connection.clone()
-    };
-    let store =
-        PostgresMemoryStore::connect(&connection).map_err(|_| SessionError::StorageUnavailable)?;
+    let store = PostgresMemoryStore::from_pool(repository.database())
+        .map_err(|_| SessionError::StorageUnavailable)?;
     let mut memory = MemoryApplication::new(store);
     let at = UnixTimestamp::new(now);
     let newly_admitted = if curate {
@@ -210,8 +201,9 @@ pub(super) fn record(
                 )
                 .map_err(memory_error)?;
         }
-        let store = PostgresExperienceStore::connect(&connection, RetentionPolicy::default())
-            .map_err(|_| SessionError::StorageUnavailable)?;
+        let store =
+            PostgresExperienceStore::from_pool(repository.database(), RetentionPolicy::default())
+                .map_err(|_| SessionError::StorageUnavailable)?;
         store
             .record_verified(&memory, scope, at, execution)
             .map_err(|error| match error {

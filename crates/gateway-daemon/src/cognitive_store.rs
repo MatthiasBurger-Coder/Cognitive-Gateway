@@ -1,17 +1,13 @@
 //! Transactional, scoped cognitive journals. Database credentials belong only to
 //! the trusted coordinator; workers/models never receive this adapter.
+use crate::database::Database;
 use gateway_domain::ContextScopeId;
-use postgres::{Client, NoTls};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
 
 #[derive(Clone)]
 pub struct CognitiveStore {
-    client: Arc<Mutex<Client>>,
+    pub(crate) pool: Database,
     scope: ContextScopeId,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,18 +19,8 @@ pub enum StoreError {
 }
 impl CognitiveStore {
     pub fn connect(connection: &str, scope: ContextScopeId) -> Result<Self, StoreError> {
-        let mut configuration = connection
-            .parse::<postgres::Config>()
-            .map_err(|_| StoreError::Storage)?;
-        configuration
-            .connect_timeout(Duration::from_secs(3))
-            .tcp_user_timeout(Duration::from_secs(5));
-        let mut client = configuration
-            .connect(NoTls)
-            .map_err(|_| StoreError::Storage)?;
-        client
-            .batch_execute("SET statement_timeout = '5s'; SET lock_timeout = '5s'")
-            .map_err(|_| StoreError::Storage)?;
+        let pool = Database::parse(connection).map_err(|_| StoreError::Storage)?;
+        let mut client = pool.get().map_err(|_| StoreError::Storage)?;
         client
             .batch_execute(
                 "CREATE TABLE IF NOT EXISTS cg_cognitive_journals (
@@ -44,15 +30,12 @@ impl CognitiveStore {
             digest TEXT NOT NULL, PRIMARY KEY(scope, kind))",
             )
             .map_err(|_| StoreError::Storage)?;
-        Ok(Self {
-            client: Arc::new(Mutex::new(client)),
-            scope,
-        })
+        Ok(Self { pool, scope })
     }
     pub(crate) fn consent_authority(
         &self,
     ) -> Result<gateway_application::sessions::ConsentAuthority, StoreError> {
-        let mut client = self.client.lock().map_err(|_| StoreError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
         let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
         // Serialize first-time table creation across concurrent session hosts.
         tx.batch_execute(
@@ -93,7 +76,7 @@ impl CognitiveStore {
     where
         E: From<StoreError>,
     {
-        let mut client = self.client.lock().map_err(|_| StoreError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
         let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
         let row = tx
             .query_opt(
@@ -120,7 +103,7 @@ impl CognitiveStore {
     {
         let raw = serde_json::to_string(initial).map_err(|_| StoreError::InvalidJournal)?;
         let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-        let mut client = self.client.lock().map_err(|_| StoreError::Storage)?;
+        let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
         let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
         // A successful journal acknowledgement must survive a PostgreSQL
         // process restart even when the connection default is asynchronous.

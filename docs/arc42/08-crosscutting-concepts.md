@@ -281,3 +281,10 @@ command is established by the synchronous journal transaction or authenticated
 readback. Reconcile uncertain effects through existing fenced recovery and
 independent evidence (ADR-022). Reconciliation is a separate observation and
 cannot change the original timeout. No exactly-once delivery guarantee.
+
+## PostgreSQL connections (HARD-06, #312)
+
+The trusted daemon selects the endpoint and owns the pool. Scope and
+consent remain transaction-level checks. A lease holds one client through
+commit and a replacement connection receives the same transport and timeout
+policy. See the [decision and threat model](../hard-06-database.md).
