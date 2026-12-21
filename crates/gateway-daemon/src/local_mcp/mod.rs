@@ -144,7 +144,7 @@ impl Server {
     /// Synchronous protocol entrypoint for fixtures. Production uses `serve` to
     /// bound dispatch and observe cancellation. No mutation is retried.
     pub fn handle(&mut self, frame: &[u8]) -> Option<Value> {
-        if frame.len().saturating_add(1) > self.limits.input_bytes {
+        if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
             return Some(rpc_error(Value::Null, -32000, "Request limit exceeded"));
         }
         let value = match decode::decode(frame) {
@@ -363,7 +363,9 @@ impl Server {
                     .execute(tool["operation"].as_str().unwrap(), request),
             }
         };
-        let envelope = if runtime::bounded_json(&envelope, self.limits.output_bytes / 2).is_err() {
+        let envelope = if runtime::bounded_json(&envelope, self.limits.outbound_bytes() / 2)
+            .is_err()
+        {
             failure("CG_LIMIT_EXCEEDED")
         } else if security::credential_free(&envelope)
             && (envelope["result"]["canonical_result"]["kind"] != "document"
@@ -419,7 +421,7 @@ impl Server {
             && let Ok(document) = self
                 .application
                 .read_session_result(uri, self.context.as_ref())
-            && runtime::bounded_json(&document, self.limits.output_bytes / 2).is_ok()
+            && runtime::bounded_json(&document, self.limits.outbound_bytes() / 2).is_ok()
             && security::credential_free(&document)
             && security::inline_allowed(&document)
         {
@@ -449,7 +451,7 @@ impl Server {
                         .read_resource(&scope, parts[9], parts[10], parts[11]),
                 };
                 if let Ok(resource) = resource
-                    && runtime::bounded_json(&resource, self.limits.output_bytes / 2).is_ok()
+                    && runtime::bounded_json(&resource, self.limits.outbound_bytes() / 2).is_ok()
                     && security::credential_free(&resource)
                     && security::inline_allowed(&resource["document"])
                     && !resource["provenance"]

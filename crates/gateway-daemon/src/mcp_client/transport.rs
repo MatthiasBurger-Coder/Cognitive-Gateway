@@ -305,7 +305,9 @@ struct StdioTransport {
     input: Option<ChildStdin>,
     output: ChildStdout,
     pending: Vec<u8>,
-    max_frame: usize,
+    inbound_overflow: bool,
+    max_inbound_frame_bytes: usize,
+    max_outbound_frame_bytes: usize,
     shutdown: Duration,
 }
 impl TransportFactory for StdioConfig {
@@ -323,6 +325,7 @@ impl StdioConfig {
         limits: &Limits,
     ) -> Result<Box<dyn Transport>, Error> {
         context.check()?;
+        limits.validate()?;
         if !self.executable.is_absolute() || !self.directory.is_absolute() {
             return Err(Error::Configuration);
         }
@@ -353,18 +356,21 @@ impl StdioConfig {
             input,
             output,
             pending: Vec::new(),
-            max_frame: limits.frame_bytes,
+            inbound_overflow: false,
+            max_inbound_frame_bytes: limits.inbound_bytes(),
+            max_outbound_frame_bytes: limits.outbound_bytes(),
             shutdown: limits.shutdown,
         }))
     }
 }
 impl Transport for StdioTransport {
     fn send(&mut self, frame: &[u8], context: &CallContext) -> Result<(), Error> {
-        if frame.len() > self.max_frame || frame.contains(&b'\n') {
+        if frame.len() > self.max_outbound_frame_bytes || frame.contains(&b'\n') {
             return Err(Error::Limit);
         }
         let input = self.input.as_mut().ok_or(Error::Unavailable)?;
-        let mut bytes = frame.to_vec();
+        let mut bytes = Vec::with_capacity(frame.len() + 1);
+        bytes.extend_from_slice(frame);
         bytes.push(b'\n');
         let mut offset = 0;
         while offset < bytes.len() {
@@ -387,33 +393,56 @@ impl Transport for StdioTransport {
         context: &CallContext,
         wait_deadline: Instant,
     ) -> Result<Vec<u8>, Error> {
-        loop {
-            context.check()?;
-            if let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
-                let mut line: Vec<u8> = self.pending.drain(..=end).collect();
-                line.pop();
-                if line.len() > self.max_frame {
-                    return Err(Error::Limit);
-                }
-                return Ok(line);
-            }
-            if self.pending.len() > self.max_frame {
+        context.check()?;
+        if self.inbound_overflow {
+            return Err(Error::Limit);
+        }
+        if let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
+            if end > self.max_inbound_frame_bytes {
+                self.pending.drain(..=end);
                 return Err(Error::Limit);
             }
+            let tail = self.pending.split_off(end + 1);
+            self.pending.pop();
+            return Ok(std::mem::replace(&mut self.pending, tail));
+        }
+        loop {
+            let remaining_bytes = self
+                .max_inbound_frame_bytes
+                .checked_sub(self.pending.len())
+                .ok_or(Error::Limit)?;
             let remaining = wait_deadline.saturating_duration_since(Instant::now());
             let mut chunk = [0; 4096];
+            // One extra byte distinguishes a legal delimiter from overflow.
+            let size = chunk.len().min(remaining_bytes + 1);
             match self.executor.block_on(async {
                 // Tokio polls the read before the timeout, including at zero:
                 // already-ready pipe bytes are drained even after a slow live
                 // guard consumed the polling interval. No fresh wait is added.
-                tokio::time::timeout(context.slice().min(remaining), self.output.read(&mut chunk))
-                    .await
+                tokio::time::timeout(
+                    context.slice().min(remaining),
+                    self.output.read(&mut chunk[..size]),
+                )
+                .await
             }) {
                 Ok(Ok(0)) | Ok(Err(_)) => return Err(Error::Unavailable),
-                Ok(Ok(n)) => self.pending.extend_from_slice(&chunk[..n]),
+                Ok(Ok(n)) => {
+                    if let Some(end) = chunk[..n].iter().position(|b| *b == b'\n') {
+                        self.pending.extend_from_slice(&chunk[..end]);
+                        let tail = chunk[end + 1..n].to_vec();
+                        return Ok(std::mem::replace(&mut self.pending, tail));
+                    }
+                    if n > remaining_bytes {
+                        // The delimiter is still unread. Never decode a suffix on retry.
+                        self.inbound_overflow = true;
+                        return Err(Error::Limit);
+                    }
+                    self.pending.extend_from_slice(&chunk[..n]);
+                }
                 Err(_) if Instant::now() >= wait_deadline => return Err(Error::Timeout),
                 Err(_) => (),
             }
+            context.check()?;
         }
     }
     fn close(&mut self) {

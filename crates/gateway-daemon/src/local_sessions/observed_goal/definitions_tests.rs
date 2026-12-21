@@ -209,7 +209,10 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
             transports: BTreeSet::from([ConnectorTransport::Stdio]),
         },
         limits: LimitAdmission {
-            frame_bytes: 1024,
+            frame_bytes: Some(1024),
+            max_inbound_frame_bytes: None,
+            max_outbound_frame_bytes: None,
+            max_message_bytes: None,
             inventory_bytes: 4096,
             items: 16,
             pages: 4,
@@ -492,6 +495,23 @@ fn registration_rejects_incomplete_duplicate_foreign_and_unowned_read_definition
 #[test]
 fn bounded_stdio_and_wire_limits_reject_unbounded_or_ambient_execution() {
     let (root, runtime, _, _) = registered_metadata_fixture();
+    let mut profile = runtime.limits.clone();
+    let legacy = profile.build().unwrap();
+    assert_eq!(
+        legacy.max_inbound_frame_bytes,
+        legacy.max_outbound_frame_bytes
+    );
+    profile.max_inbound_frame_bytes = Some(4096);
+    assert!(profile.build().is_err());
+    profile.frame_bytes = None;
+    assert!(profile.build().is_err());
+    profile.max_outbound_frame_bytes = Some(1024);
+    profile.max_message_bytes = Some(2048);
+    let limits = profile.build().unwrap();
+    assert_eq!(limits.max_inbound_frame_bytes, 4096);
+    assert_eq!(limits.max_outbound_frame_bytes, 1024);
+    profile.max_message_bytes = Some(0);
+    assert!(profile.build().is_err());
     for case in [
         "frame",
         "inventory",
@@ -503,7 +523,7 @@ fn bounded_stdio_and_wire_limits_reject_unbounded_or_ambient_execution() {
     ] {
         let mut l = runtime.limits.clone();
         match case {
-            "frame" => l.frame_bytes = 16_777_217,
+            "frame" => l.frame_bytes = Some(16_777_217),
             "inventory" => l.inventory_bytes = 67_108_865,
             "items" => l.items = 65_537,
             "pages" => l.pages = 1025,

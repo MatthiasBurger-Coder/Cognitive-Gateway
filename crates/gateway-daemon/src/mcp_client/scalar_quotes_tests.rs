@@ -435,7 +435,7 @@ fn real_factory_rejects_unknown_bounds_revocation_cancel_and_foreign_target_befo
                                 view.clone(),
                                 true,
                                 Limits {
-                                    frame_bytes: 0,
+                                    max_inbound_frame_bytes: 0,
                                     ..Limits::default()
                                 },
                                 io.clone()

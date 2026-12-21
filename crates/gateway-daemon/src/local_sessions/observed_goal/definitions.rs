@@ -106,7 +106,14 @@ pub(in crate::local_sessions) struct CompatibilityAdmission {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::local_sessions) struct LimitAdmission {
-    pub frame_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_inbound_frame_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_outbound_frame_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_message_bytes: Option<usize>,
     pub inventory_bytes: usize,
     pub items: usize,
     pub pages: usize,
@@ -273,32 +280,29 @@ impl ReadonlyDefinitions {
 
 impl LimitAdmission {
     pub fn build(&self) -> Result<Limits, SessionError> {
-        if self.frame_bytes == 0
-            || self.frame_bytes > 16_777_216
-            || self.inventory_bytes == 0
-            || self.inventory_bytes > 67_108_864
-            || self.items == 0
-            || self.items > 65_536
-            || self.pages == 0
-            || self.pages > 1024
-            || self.events_per_request == 0
-            || self.events_per_request > 4096
-            || self.call_timeout_ms == 0
-            || self.call_timeout_ms > 3_600_000
-            || self.shutdown_ms == 0
-            || self.shutdown_ms > 5000
-        {
-            return Err(invalid());
-        }
-        Ok(Limits {
-            frame_bytes: self.frame_bytes,
+        let (max_inbound_frame_bytes, max_outbound_frame_bytes, max_message_bytes) = match (
+            self.frame_bytes,
+            self.max_inbound_frame_bytes,
+            self.max_outbound_frame_bytes,
+            self.max_message_bytes,
+        ) {
+            (Some(n), None, None, None) => (n, n, n),
+            (None, Some(rx), Some(tx), Some(total)) => (rx, tx, total),
+            _ => return Err(invalid()),
+        };
+        let limits = Limits {
+            max_inbound_frame_bytes,
+            max_outbound_frame_bytes,
+            max_message_bytes,
             inventory_bytes: self.inventory_bytes,
             items: self.items,
             pages: self.pages,
             events_per_request: self.events_per_request,
             call_timeout: Duration::from_millis(self.call_timeout_ms),
             shutdown: Duration::from_millis(self.shutdown_ms),
-        })
+        };
+        limits.validate().map_err(|_| invalid())?;
+        Ok(limits)
     }
 }
 impl StdioAdmission {

@@ -213,7 +213,9 @@ impl CallContext {
 }
 #[derive(Clone)]
 pub struct Limits {
-    pub frame_bytes: usize,
+    pub max_inbound_frame_bytes: usize,
+    pub max_outbound_frame_bytes: usize,
+    pub max_message_bytes: usize,
     pub inventory_bytes: usize,
     pub items: usize,
     pub pages: usize,
@@ -224,7 +226,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            frame_bytes: 1_048_576,
+            max_inbound_frame_bytes: 1_048_576,
+            max_outbound_frame_bytes: 1_048_576,
+            max_message_bytes: 16_777_216,
             inventory_bytes: 4_194_304,
             items: 1024,
             pages: 32,
@@ -235,9 +239,20 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    fn validate(&self) -> Result<(), Error> {
-        if self.frame_bytes == 0
-            || self.frame_bytes > 16_777_216
+    fn inbound_bytes(&self) -> usize {
+        self.max_inbound_frame_bytes.min(self.max_message_bytes)
+    }
+    fn outbound_bytes(&self) -> usize {
+        self.max_outbound_frame_bytes.min(self.max_message_bytes)
+    }
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if [
+            self.max_inbound_frame_bytes,
+            self.max_outbound_frame_bytes,
+            self.max_message_bytes,
+        ]
+        .iter()
+        .any(|n| !(1..=16_777_216).contains(n))
             || self.inventory_bytes == 0
             || self.inventory_bytes > 67_108_864
             || self.items == 0

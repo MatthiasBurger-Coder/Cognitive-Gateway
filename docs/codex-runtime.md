@@ -9,7 +9,7 @@ side effects remain owned by the shared facade and admitted host services.
 `cg-mcp --diagnostics` prints the default configuration to stderr without opening
 a transport or reading credentials. A trusted launcher may pass
 `--runtime-limits FILE` alongside the existing binding/admission arguments. The
-file is UTF-8 JSON, at most 4096 bytes, with exactly these required fields:
+file is UTF-8 JSON, at most 4096 bytes, with these required fields:
 
 ```json
 {
@@ -21,6 +21,12 @@ file is UTF-8 JSON, at most 4096 bytes, with exactly these required fields:
   "write_timeout_ms": 2000
 }
 ```
+
+The optional `max_message_bytes` defaults to 1048576. The launcher may use
+`max_inbound_frame_bytes` for `input_bytes` and `max_outbound_frame_bytes` for
+`output_bytes`. Specify each direction once. For small requests and large
+responses, set input to 16384 and leave output and message caps at 1048576.
+Each direction uses the smaller of its own ceiling and the message cap.
 
 Byte ceilings include the newline. Byte limits must be 1024–1048576, the frame
 budget 1–10000, and every timeout 1–300000 ms. Unknown fields, invalid values,
@@ -47,6 +53,34 @@ failed attempts, rejections, cancellations and deadlines. Readiness means the
 adapter handshake completed; it does not assert that a protected operation's
 host, policy, consent or evidence is available. Health cannot reveal other
 projects, request bodies, resource contents, filesystem paths or credentials.
+
+## Connector profiles and framing threats (HARD-10)
+
+For observed-goal connector clients, replace `limits.frame_bytes` with all
+three fields below. Retain the existing inventory, count and timeout settings.
+
+| Setting | Example bytes |
+| --- | ---: |
+| `max_inbound_frame_bytes` | 4194304 |
+| `max_outbound_frame_bytes` | 65536 |
+| `max_message_bytes` | 4194304 |
+
+The example admits a 4 MiB peer response while limiting requests to 64 KiB.
+Client limits count encoded JSON excluding LF and accept 1 through 16777216.
+Legacy JSON `frame_bytes` sets all three. Mixed or incomplete profiles fail
+admission. Rust callers constructing `mcp_client::Limits` must migrate the
+old field. Defaults allow 1 MiB in either direction with a 16 MiB message cap.
+
+One line carries one message in all supported MCP stdio versions. Fragmenting
+a line across pipe writes cannot reset its budget. The decoder rejects overflow
+before parsing. Close the failed session and discard the unread suffix.
+Compressed bytes are invalid JSON and never enter a decompressor. Encoding
+counts escaped bytes and stops before an oversized write. The local server can
+return a bounded error instead. Retain only fixed error classes, counters and
+existing correlation metadata in telemetry. These byte limits bound framing.
+Keep request, event and inventory limits for floods of individually valid lines.
+
+See the [HARD-16 regression matrix](hard-16-transport-limits.md).
 
 ## Deadlines, cancellation and disconnect
 

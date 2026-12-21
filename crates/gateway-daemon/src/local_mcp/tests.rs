@@ -689,6 +689,16 @@ fn stdio_framing_io_limits_and_blocked_pipes_are_bounded() {
         read_frame(&mut io::BufReader::new(Broken), 3),
         Err(TransportError::Io)
     );
+    let mut reader = Cursor::new(b"1234\n");
+    assert_eq!(read_frame(&mut reader, 3), Err(TransportError::Limit));
+    assert_eq!(reader.position(), 3);
+    let mut asymmetric = StdioTransport::with_limits(Cursor::new(b"123\n"), io::sink(), 3, 5);
+    assert_eq!(asymmetric.receive(wait), Err(TransportError::Limit));
+    asymmetric.send(vec![0; 4], wait).unwrap();
+    assert_eq!(
+        asymmetric.send(vec![0; 5], wait),
+        Err(TransportError::Limit)
+    );
     let output = Output(Arc::new(Mutex::new(vec![])));
     let mut transport = StdioTransport::new(Cursor::new(b"{}\n"), output.clone(), 16);
     assert_eq!(transport.receive(wait), Ok(Some(b"{}".to_vec())));

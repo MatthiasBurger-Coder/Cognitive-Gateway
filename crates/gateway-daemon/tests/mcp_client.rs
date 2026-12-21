@@ -590,7 +590,7 @@ fn optional_capabilities_and_protocol_denials() {
         let host = build(
             mode,
             Limits {
-                frame_bytes: 2048,
+                max_inbound_frame_bytes: 2048,
                 events_per_request: 8,
                 ..Limits::default()
             },
