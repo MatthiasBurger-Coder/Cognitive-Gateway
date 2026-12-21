@@ -33,6 +33,8 @@ if name == 'cargo' and sys.argv[1:2] == ['llvm-cov']:
                                for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS')}
 with open(os.environ['CG_SHELL_TEST_LOG'], 'a') as output:
     output.write(json.dumps(entry) + '\\n')
+if name == 'docker' and 'psql' in sys.argv:
+    sys.stdin.read()
 if name == 'openssl':
     print('a' * 64)
 if name == 'cargo' and sys.argv[1] == 'install':
@@ -236,7 +238,10 @@ sys.exit(int(os.environ.get('CG_SHELL_TEST_EXIT', '0')))
         self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.run_script(POSTGRES+'start.sh').returncode, 0)
         self.assertEqual(env_file.read_bytes(), before)
-        self.assertEqual(sum(c['tool']=='openssl' for c in self.calls()), 1)
+        self.assertEqual(sum(c['tool']=='openssl' for c in self.calls()), 2)
+        runtime = env_file.with_name('postgres-runtime.env')
+        self.assertEqual(runtime.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(any('psql' in c['args'] for c in self.calls()))
         self.assertEqual(self.run_script(POSTGRES+'compose.sh', 'ps').returncode, 0)
         self.assertEqual(self.calls()[-1]['args'], ['compose','--project-directory',str(ROOT),
             '--env-file',str(env_file),'-f',str(ROOT/'compose.yaml'),'ps'])

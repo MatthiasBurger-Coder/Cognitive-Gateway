@@ -59,7 +59,7 @@ fn database_config() -> Result<postgres::Config, CliError> {
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
             .ok_or_else(|| CliError::new(3, "DATABASE_CONFIG", "config home is unavailable"))?;
-        root.join("cognitive-gateway/postgres.env")
+        root.join("cognitive-gateway/postgres-runtime.env")
     };
     let content = fs::read_to_string(path)
         .map_err(|error| CliError::new(3, "DATABASE_CONFIG", error.to_string()))?;
@@ -82,7 +82,7 @@ fn database_config() -> Result<postgres::Config, CliError> {
         .ssl_mode(postgres::config::SslMode::Disable)
         .host("127.0.0.1")
         .port(port)
-        .user("cognitive_gateway")
+        .user("cg_runtime")
         .dbname("cognitive_gateway")
         .password(password);
     Ok(config)

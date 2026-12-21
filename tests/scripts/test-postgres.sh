@@ -20,5 +20,8 @@ fi
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 "$repo_root/operations/postgres/start.sh"
+if [[ -n ${CG_POSTGRES_ENV_FILE:-} ]]; then
+  export CG_POSTGRES_ENV_FILE="${CG_POSTGRES_ENV_FILE%.env}-runtime.env"
+fi
 cargo test --manifest-path "$repo_root/Cargo.toml" -p gateway-daemon \
   --test postgres_experience -- --ignored

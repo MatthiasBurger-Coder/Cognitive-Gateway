@@ -644,7 +644,7 @@ fn postgres_commit_failure_cannot_publish_a_before_reference_or_orphan_record() 
     let trigger = format!("bt_{}", &suffix[suffix.len().saturating_sub(36)..]);
     assert!(scope.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     let mut db = postgres::Client::connect(
-        &std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap(),
+        &std::env::var("CG_TEST_ADMIN_DATABASE").unwrap(),
         postgres::NoTls,
     )
     .unwrap();

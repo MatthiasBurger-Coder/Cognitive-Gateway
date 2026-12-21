@@ -53,9 +53,20 @@ jobs:
           tool: cargo-llvm-cov@0.9.1
       - name: Configure PostgreSQL integration test
         run: |
-          printf 'CG_POSTGRES_PASSWORD=ci-local-only\nCG_POSTGRES_PORT=55432\n' > "$RUNNER_TEMP/postgres.env"
+          set -o pipefail
+          bash operations/postgres/migration.sh | docker exec -i ${{ job.services.postgres.id }} \
+            psql -X -v ON_ERROR_STOP=1 -v runtime_password=ci-runtime-only -U cognitive_gateway -d cognitive_gateway
+          printf 'CG_POSTGRES_PASSWORD=ci-runtime-only\nCG_POSTGRES_PORT=55432\n' > "$RUNNER_TEMP/postgres.env"
           chmod 600 "$RUNNER_TEMP/postgres.env"
           echo "CG_POSTGRES_ENV_FILE=$RUNNER_TEMP/postgres.env" >> "$GITHUB_ENV"
+      - name: PostgreSQL migration ownership
+        if: matrix.shard == 'foundation'
+        timeout-minutes: 20
+        env:
+          CG_COGNITIVE_TEST_POSTGRES_IMAGE: postgres:18
+        run: |
+          python3 tests/scripts/test-database-migrations.py
+          python3 tests/scripts/cognitive-test-host.py -- cargo test --locked -p gateway-daemon --lib database::tests::runtime_rechecks_schema_and_rejects_migration_login -- --ignored --exact
       - name: PostgreSQL verified TLS and pool lifecycle
         if: matrix.shard == 'foundation'
         timeout-minutes: 20

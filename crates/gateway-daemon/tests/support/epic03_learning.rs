@@ -384,23 +384,6 @@ fn real_cpu_adapter_uses_governed_sources_separate_training_and_held_out_test() 
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn durable_connection() -> String {
-    let raw = std::env::var("CG_COGNITIVE_TEST_DATABASE")
-        .expect("run through tests/scripts/cognitive-test-host.py");
-    let mut client = postgres::Client::connect(&raw, postgres::NoTls).unwrap();
-    let schema = format!(
-        "cg03_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    client
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .unwrap();
-    format!("{raw} options='-c search_path={schema}'")
-}
 struct CpuAuthority {
     runs: Vec<TrainingRun>,
     artifacts: std::path::PathBuf,
@@ -461,7 +444,8 @@ fn durable_cpu_release_restart_inference_supersession_and_rollback() {
         LocalInferenceError, LocalInferencePort, LocalInferenceRequest,
     };
     let root = test_dir("live-cpu");
-    let connection = durable_connection();
+    let connection =
+        std::env::var("CG_COGNITIVE_TEST_DATABASE").expect("disposable migrated test database");
     let (memory, evidence, dataset) = cpu_dataset();
     let adapter = cpu_adapter(&root, evidence.signals.clone());
     let recipe = cpu_recipe();

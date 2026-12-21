@@ -25,10 +25,7 @@ impl PostgresMemoryStore {
     }
 
     pub(crate) fn from_pool(pool: Database) -> Result<Self, DatabaseError> {
-        let mut client = pool.get()?;
-        client
-            .batch_execute(include_str!("../migrations/002_governed_memory.sql"))
-            .map_err(|_| DatabaseError::Session)?;
+        pool.get()?;
         Ok(Self { pool })
     }
 }

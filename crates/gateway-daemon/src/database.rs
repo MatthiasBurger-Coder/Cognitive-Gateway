@@ -18,6 +18,7 @@ pub enum DatabaseError {
     Connect,
     Session,
     CheckoutTimeout,
+    Schema,
 }
 
 impl std::fmt::Display for DatabaseError {
@@ -116,7 +117,7 @@ impl ManageConnection for Manager {
         }
         .map_err(|_| DatabaseError::Connect)?;
         client
-            .batch_execute("SET statement_timeout = '5s'; SET lock_timeout = '5s'")
+            .batch_execute("SET search_path = pg_catalog, public; SET statement_timeout = '5s'; SET lock_timeout = '5s'")
             .map_err(|_| DatabaseError::Session)?;
         Ok(client)
     }
@@ -158,7 +159,21 @@ impl Database {
     }
 
     pub(crate) fn get(&self) -> Result<PooledConnection<Manager>, DatabaseError> {
-        self.0.get().map_err(|_| DatabaseError::CheckoutTimeout)
+        let mut client = self.0.get().map_err(|_| DatabaseError::CheckoutTimeout)?;
+        let compatible = client
+            .query_one(
+                "SELECT version = 3 AND current_user = 'cg_runtime'
+             AND NOT has_schema_privilege('public', 'CREATE')
+             AND NOT has_table_privilege('public.cg_schema_version', 'UPDATE')
+             FROM public.cg_schema_version",
+                &[],
+            )
+            .map_err(|_| DatabaseError::Schema)?;
+        if compatible.try_get::<_, bool>(0).unwrap_or(false) {
+            Ok(client)
+        } else {
+            Err(DatabaseError::Schema)
+        }
     }
 }
 

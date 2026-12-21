@@ -1,22 +1,5 @@
 use super::*;
 
-fn durable_connection() -> String {
-    let raw = std::env::var("CG_COGNITIVE_TEST_DATABASE")
-        .expect("run tests/scripts/cognitive-test-host.py");
-    let mut client = postgres::Client::connect(&raw, postgres::NoTls).unwrap();
-    let schema = format!(
-        "workers_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    client
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .unwrap();
-    format!("{raw} options='-c search_path={schema}'")
-}
 fn limits() -> FabricLimits {
     FabricLimits {
         retained_items: 4,
@@ -40,7 +23,8 @@ fn durable(connection: &str) -> gateway_daemon::durable_workers::DurableSchedule
 #[test]
 #[ignore = "requires disposable PostgreSQL host; included in full qualification"]
 fn durable_worker_restart_fencing_duplicate_commit_and_competing_coordinators() {
-    let connection = durable_connection();
+    let connection =
+        std::env::var("CG_COGNITIVE_TEST_DATABASE").expect("disposable migrated test database");
     let mut first = durable(&connection);
     let work = item();
     assert!(first.submit(work.clone(), 0).unwrap());

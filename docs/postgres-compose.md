@@ -3,7 +3,7 @@
 The repository root [`compose.yaml`](../compose.yaml) runs PostgreSQL 18 from
 the official image by default. It mounts the named `postgres_data` volume at
 `/var/lib/postgresql`, the data mount used by the PostgreSQL 18 image. The
-database and user are both `cognitive_gateway`. The host port defaults to
+database and migration owner are both `cognitive_gateway`. Runtime uses `cg_runtime`. The host port defaults to
 `127.0.0.1:55432`; other Compose services can use `postgres:5432`.
 
 ## Connection policy
@@ -42,6 +42,19 @@ The mirror must contain the official PostgreSQL 18 image for the configured
 platform. `CG_POSTGRES_PORT` changes the host port if `55432` is occupied.
 `CG_COMPOSE_PROJECT_NAME` changes the Compose project and therefore the volume
 namespace. Keep the project name stable to reuse the same data volume.
+
+## Migration and runtime credentials
+
+Use `start.sh` before first use and after upgrades. Direct Compose startup
+only starts the database. The script runs the [migration job](hard-07-migrations.md)
+and verifies the runtime login. Reserve `postgres.env` for administration.
+Use the separate mode-600 `postgres-runtime.env` for patterns and its password
+with `user=cg_runtime` in session files. For custom paths, the script replaces
+the final `.env` with `-runtime.env`. Set `CG_POSTGRES_ENV_FILE` for the
+patterns command to that runtime path only. Keep both port settings in sync.
+Restore a lost runtime file from secure storage or reset the role password
+with psql `\password cg_runtime` and update its file with the same 64 lowercase
+hex characters. Restart all consumers after rotation.
 
 ## Inspect and stop
 
