@@ -13,7 +13,6 @@ gateway-domain = { path = "../gateway-domain" }
 gateway-policy = { path = "../gateway-policy" }
 gateway-process = { path = "../gateway-process" }
 gateway-registry = { path = "../gateway-registry" }
-gateway-workflow = { path = "../gateway-workflow" }
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true

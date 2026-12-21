@@ -127,9 +127,9 @@ suites run under the mandatory workspace test step.
 | Inspectable context selection and provenance | `gateway-context/tests/compiled_context.rs`, `gateway-application/tests/context_application.rs`; both frozen per-step compiled contexts |
 
 The former CG-05 Workflow Registry scope was [merged into CG-04](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/6).
-`gateway-process` owns the single registry and lifecycle authority;
-`gateway-workflow` remains a compile-only placeholder with no behavioral tests.
-The complete gate builds it without claiming a second registry implementation.
+`gateway-process` owns process registration and lifecycle control.
+The dependency gate rejects a separate workflow crate or daemon dependency
+([ADR-026](adr/ADR-026-workflow-ownership.md)).
 
 Future retrieval, learned-model and execution adapters are attachment contracts
 in this scope. The gate proves current boundary and denial behavior; it does

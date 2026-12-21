@@ -202,8 +202,8 @@ sensitive data, provider credentials and deterministic execution results.
 - `gateway-domain` owns canonical semantics; `gateway-application` owns the shared
   provider-neutral facade/ports. Neither imports/exports Codex/OpenAI SDK types,
   MCP framing, provider credentials or provider-specific protocol DTOs.
-- `gateway-policy`, `gateway-process`, `gateway-registry`, `gateway-context` and
-  `gateway-workflow` keep existing inner dependencies. No imports from the local
+- `gateway-policy`, `gateway-process`, `gateway-registry` and `gateway-context`
+  keep existing inner dependencies. No imports from the local
   adapter, daemon, provider SDK or MCP implementation are allowed.
 - The inbound adapter lives in outer infrastructure (initially
   `gateway-daemon` modules, or a separately reviewed adapter crate). It translates

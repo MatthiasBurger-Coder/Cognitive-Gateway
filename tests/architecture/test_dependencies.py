@@ -59,6 +59,19 @@ class DependencyTests(unittest.TestCase):
                         guard.check(self.metadata)
                 package["dependencies"] = []
 
+    def test_retired_workflow_crate_cannot_return_as_member_or_dependency(self):
+        name = "gateway-workflow"
+        self.assertNotIn(name, guard.ALLOWED)
+        daemon = next(p for p in self.metadata["packages"] if p["name"] == "gateway-daemon")
+        daemon["dependencies"] = [{"name": name, "rename": "engine", "source": "registry+crates.io"}]
+        with self.assertRaisesRegex(ValueError, "Forbidden dependency"):
+            guard.check(self.metadata)
+        daemon["dependencies"].clear()
+        self.metadata["workspace_members"].append(name)
+        self.metadata["packages"].append({"id": name, "name": name, "dependencies": []})
+        with self.assertRaisesRegex(ValueError, "Workspace membership changed"):
+            guard.check(self.metadata)
+
     def test_cgsl_application_edge_is_dev_only(self):
         application = next(p for p in self.metadata["packages"] if p["name"] == "gateway-application")
         for kind in [None, "build", "dev"]:
