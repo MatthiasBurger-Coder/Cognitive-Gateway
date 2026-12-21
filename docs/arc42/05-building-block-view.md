@@ -183,7 +183,11 @@ The reviewed direct dependency allowlist is:
 | process | domain | serde, serde_json, sha2 |
 | policy | domain | serde, serde_json (test support) |
 | context | domain | serde, serde_json |
-| daemon | all seven inner crates | serde, serde_json, sha2 |
+| daemon | all seven inner crates | serde, serde_json, sha2, postgres, tokio, rustix, flate2 |
+
+Only the daemon uses `flate2` to decode gzip inference responses. It checks
+encoded and decoded byte limits independently before passing proposals to
+the application. This keeps HTTP content decoding outside the core.
 
 Crate names in the table have the `gateway-` prefix. New workspace members,
 dependency edges or external libraries require a reviewed update to this table
