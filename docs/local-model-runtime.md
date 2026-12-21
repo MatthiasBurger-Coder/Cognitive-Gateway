@@ -371,3 +371,24 @@ suite's system prompt. See [local and independent provider adapters](model-provi
 for host integration, runtime-only credentials, conformance evidence and the
 explicit opt-in live profile. The shipped legacy profile and readiness checks
 do not declare qualified SemanticTaskIR support. No profile is auto-promoted.
+
+## Local inference transport decision (HARD-04)
+
+Keep the isolated curl transport under ADR-017. Install curl at
+`/usr/bin/curl` or `C:\Windows\System32\curl.exe`. The Windows profile
+assumes a standard installation at `C:\Windows`. There is no PATH fallback.
+The local inference child gets an empty environment except for fixed
+`SystemRoot` on Windows. User curl configuration, ambient proxy settings
+(including NO_PROXY), CA overrides and TLS key logging are ignored.
+
+By default requests go directly to the configured endpoint using curl's
+default trust roots. For `from_environment()` only, operators may set
+`CG_LOCAL_INFERENCE_PROXY` to an unauthenticated HTTP proxy specified as
+a numeric socket address (for example `127.0.0.1:3128`) and
+`CG_LOCAL_INFERENCE_CA_BUNDLE` to an absolute PEM bundle path for HTTPS.
+The proxy applies even to loopback. Remove both variables for the default
+profile. Migrate deployments relying on inherited settings explicitly.
+Keep endpoint credentials out of URLs. Userinfo, queries and fragments are
+rejected. The endpoint, proxy and trust bundle are operator-controlled.
+A proxy can read plaintext HTTP traffic. Use HTTPS for sensitive data and
+protect bundle files and the executable from modification.
