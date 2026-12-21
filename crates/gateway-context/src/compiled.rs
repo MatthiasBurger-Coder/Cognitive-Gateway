@@ -265,10 +265,10 @@ impl CompiledContext {
             if fragment.scope != scope || fragment.step != step {
                 return Err(CompileError::ScopeMismatch);
             }
-            if let Some(previous) = fragments.insert(fragment.id.clone(), fragment.clone()) {
-                if previous != *fragment {
-                    return Err(CompileError::ConflictingFragment);
-                }
+            if let Some(previous) = fragments.insert(fragment.id.clone(), fragment.clone())
+                && previous != *fragment
+            {
+                return Err(CompileError::ConflictingFragment);
             }
         }
         if fragments.len() != selected.len() {

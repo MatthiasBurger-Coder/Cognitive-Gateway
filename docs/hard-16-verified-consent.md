@@ -47,8 +47,8 @@ CG_QUALIFICATION_BIN_DIR="${CARGO_TARGET_DIR:-target}/debug" python3 tests/codex
 cargo test --locked -p gateway-daemon --test complete_before_sessions -- installed_authorized_model_effect installed_recovery_preserves_the_connector_claim installed_two_step_effect_workflow
 python3 tests/scripts/check-dependencies.py
 python3 -m unittest discover -s tests/architecture -p test_dependencies.py
-cargo +1.99.1 fmt -p gateway-application -p gateway-daemon -- --check
-cargo +1.99.1 clippy --locked -p gateway-application -p gateway-daemon --tests -- -D warnings
+cargo fmt -p gateway-application -p gateway-daemon -- --check
+cargo clippy --locked -p gateway-application -p gateway-daemon --tests -- -D warnings
 ```
 
 ## Release status

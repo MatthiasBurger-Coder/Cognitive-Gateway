@@ -410,7 +410,7 @@ impl DiscoveryMapper {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or(MappingError::Discovery)?;
-            if !template_ids.insert(id) || !t["name"].as_str().is_some_and(|s| !s.is_empty()) {
+            if !template_ids.insert(id) || t["name"].as_str().is_none_or(str::is_empty) {
                 return Err(MappingError::Discovery);
             }
         }

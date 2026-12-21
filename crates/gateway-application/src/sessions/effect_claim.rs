@@ -414,10 +414,10 @@ impl SessionEffectClaim {
         }
         if let Some(report) = &self.report {
             if self.claim_revision.is_none()
-                || !matches!(
+                || !(matches!(
                     snapshot.state,
                     SessionState::Failed | SessionState::OutcomeUnknown | SessionState::Completed
-                ) && !(snapshot.state == SessionState::Dispatching && self.readback.is_some())
+                ) || snapshot.state == SessionState::Dispatching && self.readback.is_some())
                 || (snapshot.state == SessionState::Failed && self.after.is_none())
                     != report.no_effect()
             {
@@ -425,8 +425,8 @@ impl SessionEffectClaim {
             }
             report.validate(&self.batch)?;
         }
-        if let Some(after) = &self.after {
-            if after.binding.phase != SnapshotPhase::After
+        if let Some(after) = &self.after
+            && (after.binding.phase != SnapshotPhase::After
                 || after.binding.capture != *reserved.binding()
                 || after
                     .binding
@@ -443,10 +443,9 @@ impl SessionEffectClaim {
                 || !matches!(
                     snapshot.state,
                     SessionState::Completed | SessionState::Failed
-                )
-            {
-                return Err(SessionError::InvalidInteraction);
-            }
+                ))
+        {
+            return Err(SessionError::InvalidInteraction);
         }
         let approved_revision = self.action.issued_revision.next()?;
         let valid = match (self.claim_revision, snapshot.state) {
@@ -567,10 +566,10 @@ impl SessionEffectClaim {
                 let mut expected = previous_claim.clone();
                 expected.after = completed.effect.after.clone();
                 if expected != completed.effect
-                    || !previous_claim
+                    || previous_claim
                         .readback
                         .as_ref()
-                        .is_some_and(|read| read.revision.is_some())
+                        .is_none_or(|read| read.revision.is_none())
                     || previous.prepared_before.as_ref() != Some(&completed.before)
                     || previous.model_proposal.as_ref() != Some(&completed.proposal)
                     || previous

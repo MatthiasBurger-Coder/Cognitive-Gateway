@@ -90,8 +90,8 @@ fn schema_keywords_are_supported(
         .as_object()
         .ok_or(InvocationIrError::InvalidBinding)?;
     if object.keys().any(|key| {
-        !matches!(key.as_str(), "$schema" | "description" | "title" | "type")
-            && !(allow_object_shape
+        !(matches!(key.as_str(), "$schema" | "description" | "title" | "type")
+            || allow_object_shape
                 && matches!(
                     key.as_str(),
                     "properties" | "required" | "additionalProperties"

@@ -55,10 +55,10 @@ impl ConnectorRegistry {
             // protocol/gateway/transport metadata. Manifest Disabled is allowed
             // only when the canonical registration is also disabled.
             let compatible = m.compatibility(profile);
-            if !matches!(
+            if !(matches!(
                 compatible,
                 CompatibilityDecision::Compatible | CompatibilityDecision::CompatibleDeprecated
-            ) && !(compatible == CompatibilityDecision::Disabled && !registration.enabled)
+            ) || compatible == CompatibilityDecision::Disabled && !registration.enabled)
             {
                 return Err(AdmissionError::Incompatible);
             }

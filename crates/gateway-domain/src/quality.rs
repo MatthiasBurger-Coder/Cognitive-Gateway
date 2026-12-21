@@ -168,12 +168,12 @@ impl ValidityInterval {
         not_before: Option<UnixTimestamp>,
         not_after: Option<UnixTimestamp>,
     ) -> Result<Self, ValidationError> {
-        if let (Some(start), Some(end)) = (not_before, not_after) {
-            if start > end {
-                return Err(ValidationError::InvalidDeclarativeValue {
-                    reason: "validity interval starts after it ends",
-                });
-            }
+        if let (Some(start), Some(end)) = (not_before, not_after)
+            && start > end
+        {
+            return Err(ValidationError::InvalidDeclarativeValue {
+                reason: "validity interval starts after it ends",
+            });
         }
         Ok(Self {
             not_before,

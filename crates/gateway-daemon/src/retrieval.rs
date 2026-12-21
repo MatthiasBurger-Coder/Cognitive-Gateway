@@ -86,7 +86,7 @@ impl RepositoryLexicalAdapter {
             SourceKind::Repository
         };
         let mut paths = Vec::new();
-        self.walk(&self.root, &mut paths)?;
+        Self::walk(&self.root, &mut paths)?;
         let mut fragments = Vec::new();
         for path in paths {
             let mut bytes = Vec::new();
@@ -169,7 +169,7 @@ impl RepositoryLexicalAdapter {
         }
     }
 
-    fn walk(&self, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), RetrievalError> {
+    fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), RetrievalError> {
         let mut entries = fs::read_dir(directory)
             .map_err(|_| RetrievalError::ServiceUnavailable)?
             .collect::<Result<Vec<_>, _>>()
@@ -188,7 +188,7 @@ impl RepositoryLexicalAdapter {
                     entry.file_name().to_str(),
                     Some(".git" | "target" | ".idea")
                 ) {
-                    self.walk(&path, files)?;
+                    Self::walk(&path, files)?;
                 }
             } else if kind.is_file() {
                 let extension = path

@@ -134,23 +134,23 @@ impl Context<'_> {
         if let Value::Array(values) = &node.value {
             let mut identities = BTreeMap::new();
             for (index, value) in values.iter().enumerate() {
-                if let Some(identity) = value.member("id").or_else(|| value.member("role")) {
-                    if let Some(first) = identities.insert(identity.json(), index) {
-                        let mut p = path.clone();
-                        p.push(PathPart::Index(index));
-                        let mut error = self.error(
-                            "SEM_DUPLICATE_IDENTITY",
-                            value,
-                            p,
-                            "duplicate collection identity",
-                        );
-                        let mut p = path.clone();
-                        p.push(PathPart::Index(first));
-                        error
-                            .related
-                            .push(self.document.location(&values[first], p));
-                        return Err(error);
-                    }
+                if let Some(identity) = value.member("id").or_else(|| value.member("role"))
+                    && let Some(first) = identities.insert(identity.json(), index)
+                {
+                    let mut p = path.clone();
+                    p.push(PathPart::Index(index));
+                    let mut error = self.error(
+                        "SEM_DUPLICATE_IDENTITY",
+                        value,
+                        p,
+                        "duplicate collection identity",
+                    );
+                    let mut p = path.clone();
+                    p.push(PathPart::Index(first));
+                    error
+                        .related
+                        .push(self.document.location(&values[first], p));
+                    return Err(error);
                 }
             }
         }
@@ -159,17 +159,17 @@ impl Context<'_> {
     fn pins(&self, node: &Node, path: Vec<PathPart>) -> Result<(), Diagnostic> {
         match &node.value {
             Value::Object(members) => {
-                if node.member("contract_version").is_some() {
-                    if let Some(digest) = node.member("digest") {
-                        let valid = matches!(&digest.value, Value::String(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-                        if !valid {
-                            return Err(self.error(
-                                "SEM_INVALID_OPERAND",
-                                digest,
-                                child(path.clone(), "digest"),
-                                "pin requires lowercase SHA-256",
-                            ));
-                        }
+                if node.member("contract_version").is_some()
+                    && let Some(digest) = node.member("digest")
+                {
+                    let valid = matches!(&digest.value, Value::String(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                    if !valid {
+                        return Err(self.error(
+                            "SEM_INVALID_OPERAND",
+                            digest,
+                            child(path.clone(), "digest"),
+                            "pin requires lowercase SHA-256",
+                        ));
                     }
                 }
                 for member in members {

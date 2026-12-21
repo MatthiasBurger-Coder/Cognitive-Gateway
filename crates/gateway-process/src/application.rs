@@ -433,16 +433,15 @@ impl ProcessApplication {
             .iter()
             .filter(|transition| transition.from() == instance.current_state())
         {
-            if let Some(activity) = transition.authorized_activity() {
-                if let Some(definition) = definition
+            if let Some(activity) = transition.authorized_activity()
+                && let Some(definition) = definition
                     .activities()
                     .iter()
                     .find(|candidate| candidate.id() == activity)
-                {
-                    let projected = AuthorizedActivity::from_definition(definition);
-                    if !authorized_activities.contains(&projected) {
-                        authorized_activities.push(projected);
-                    }
+            {
+                let projected = AuthorizedActivity::from_definition(definition);
+                if !authorized_activities.contains(&projected) {
+                    authorized_activities.push(projected);
                 }
             }
         }

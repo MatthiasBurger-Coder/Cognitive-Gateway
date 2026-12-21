@@ -446,13 +446,13 @@ pub fn plan(
     delta.validate_against_desired_state(desired_state)?;
     let mut requirements =
         index_requirements(capability_requirements, rules.merge_equivalent_requirements)?;
-    if let Some(verification) = rules.verification_requirement() {
-        if !delta.contains_item(verification.originating_delta_item()) {
-            return Err(ValidationError::MissingDeclarativeIdentity {
-                kind: "delta_item",
-                id: verification.originating_delta_item().to_string(),
-            });
-        }
+    if let Some(verification) = rules.verification_requirement()
+        && !delta.contains_item(verification.originating_delta_item())
+    {
+        return Err(ValidationError::MissingDeclarativeIdentity {
+            kind: "delta_item",
+            id: verification.originating_delta_item().to_string(),
+        });
     }
 
     let mut decisions = Vec::new();

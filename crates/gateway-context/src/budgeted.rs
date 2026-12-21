@@ -166,10 +166,10 @@ pub fn select_context_with_exclusions(
 
     let mut by_id = BTreeMap::new();
     for item in candidates {
-        if let Some(previous) = by_id.insert(item.fragment.id().clone(), item) {
-            if previous != item {
-                return Err(SelectionError::DuplicateId(item.fragment.id().clone()));
-            }
+        if let Some(previous) = by_id.insert(item.fragment.id().clone(), item)
+            && previous != item
+        {
+            return Err(SelectionError::DuplicateId(item.fragment.id().clone()));
         }
     }
     let mut compacted_ids = BTreeSet::new();

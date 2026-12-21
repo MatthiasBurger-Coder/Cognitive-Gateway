@@ -546,7 +546,6 @@ impl SessionConnectorRun {
         if request.target != *self.host.configured_target()
             || request.step != self.allocation.binding().step
             || !readonly
-            || (source.is_some() && !readonly)
         {
             return Err(failure(
                 ConnectorFailureCode::ScopeMismatch,

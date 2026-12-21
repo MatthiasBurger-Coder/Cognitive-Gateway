@@ -196,12 +196,12 @@ impl AtomicProcessMutation for InMemoryProcessStore {
                 "event targets an unknown process instance",
             )
         })?;
-        if let Some(consumed) = self.consumed.get(event.instance_id()) {
-            if consumed.contains(event.id()) {
-                return Ok(CommitOutcome::Duplicate {
-                    revision: instance.revision(),
-                });
-            }
+        if let Some(consumed) = self.consumed.get(event.instance_id())
+            && consumed.contains(event.id())
+        {
+            return Ok(CommitOutcome::Duplicate {
+                revision: instance.revision(),
+            });
         }
         if event.expected_revision() != projection.expected_revision() {
             return Err(MutationError::new(
