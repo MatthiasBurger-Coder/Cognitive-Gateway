@@ -84,7 +84,7 @@ jobs:
       # and cargo-llvm-cov together with a fresh run of the full quality gate.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: '1.99.1'
+          toolchain: '1.100.1'
           components: rustfmt, clippy, llvm-tools-preview
       - uses: actions/setup-python@v5
         with:
@@ -177,7 +177,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: '1.99.1'
+          toolchain: '1.100.1'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

@@ -37,7 +37,7 @@ The deployment and configured limits are described in the
 ## Reproduce
 
 ```bash
-RUSTUP_TOOLCHAIN=1.99.1 python3 tests/scripts/cognitive-test-host.py \
+python3 tests/scripts/cognitive-test-host.py \
   bash tests/scripts/qualify-shared-sessions.sh target/issue-277/shared
 bash tests/scripts/check-architecture.sh
 python3 -m unittest discover -s tests/architecture -p 'test_*.py'

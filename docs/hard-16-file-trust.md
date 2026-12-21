@@ -27,8 +27,8 @@ cargo build --locked -p gateway-daemon --bin cg-local --bin cg-mcp
 python3 tests/codex-local/test_bootstrap.py
 python3 tests/scripts/check-dependencies.py
 python3 -m unittest discover -s tests/architecture -p test_dependencies.py
-cargo +1.99.1 fmt -p gateway-daemon -- --check
-cargo +1.99.1 clippy --locked -p gateway-daemon --tests -- -D warnings
+cargo fmt -p gateway-daemon -- --check
+cargo clippy --locked -p gateway-daemon --tests -- -D warnings
 ```
 
 Release evidence remains open for CI including PostgreSQL, actual rootless

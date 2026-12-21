@@ -15,17 +15,17 @@ records the deployment assumptions and migration from inherited settings.
 
 ## Reproduce on Linux
 
-Requires Python 3, OpenSSL, system curl and Rust 1.99.1.
+Requires Python 3, OpenSSL, system curl and the workspace toolchain.
 
 ```sh
-cargo +1.99.1 test --locked -p gateway-daemon --lib isolated_curl_transport
-cargo +1.99.1 test --locked -p gateway-daemon --test local_inference --test model_adapters
-cargo +1.99.1 build --locked -p gateway-daemon --example local-model-proposal
+cargo test --locked -p gateway-daemon --lib isolated_curl_transport
+cargo test --locked -p gateway-daemon --test local_inference --test model_adapters
+cargo build --locked -p gateway-daemon --example local-model-proposal
 python3 tests/local-model/check_inference_transport.py "${CARGO_TARGET_DIR:-target}/debug/examples/local-model-proposal"
 python3 -m unittest discover -s tests/local-model
 python3 -m unittest discover -s tests/architecture -p test_model_adapters.py
-cargo +1.99.1 fmt -p gateway-daemon -- --check
-cargo +1.99.1 clippy --locked -p gateway-daemon --tests -- -D warnings
+cargo fmt -p gateway-daemon -- --check
+cargo clippy --locked -p gateway-daemon --tests -- -D warnings
 ```
 
 ## Local results

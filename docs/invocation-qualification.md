@@ -246,8 +246,8 @@ existing owners' independent observations.
 
 A private exclusively locked journal per owner/scope/budget group retains the
 original absolute deadline and aggregate usage across invocations and restarts.
-The workspace requires Rust 1.89 or newer because the daemon uses native
-`File::lock`. The lock is released by the OS on
+The daemon uses native `File::lock` with the [workspace compiler](rc1.md).
+The lock is released by the OS on
 process exit, including an interrupted invocation.
 Every dispatch durably reserves tokens, bytes, cost and an attempt before
 transport. Unknown usage retains conservative reservations; provider reports
@@ -328,8 +328,7 @@ unqualified; neither readiness nor a component pass closes the parent epic.
 The operator host wire format is version 8 (`operator-task` version 3); the
 original version 1 wire format remains available to existing adapter callers.
 
-The daemon requires Rust 1.89 or later for the standard-library file locks used
-by durable journals. Mechanical let-chain and argument-iteration updates preserve existing checks
+Durable journals use standard-library file locks. Mechanical let-chain and argument-iteration updates preserve existing checks
 under the corresponding Clippy rules. The complete workspace test run covers these
 compatibility changes in addition to the invocation-specific gates.
 

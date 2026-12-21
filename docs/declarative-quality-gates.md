@@ -13,7 +13,7 @@ Existing working copies can retain their old endings until a fresh checkout.
 Leave bulk normalization for separate, incremental reviews.
 
 Run the following from the repository root with Git, Python 3.11+ and rustfmt
-(CI uses Rust 1.99.1). On Windows substitute `py -3` for `python3`.
+(CI uses Rust 1.100.1). On Windows substitute `py -3` for `python3`.
 
     python3 tests/scripts/check-format.py
     cargo fmt --all --check

@@ -34,20 +34,22 @@ reason and review of any P2/P3 deferral before promotion.
 
 ## Rust compiler contract (HARD-18, #381)
 
-The 1.85.1 workspace build failed because the daemon uses standard-library
-file locking stabilized in 1.89. All crates now inherit 1.89 from the
-workspace. Test the first patch release (1.89.0) and stable independently.
-The pinned 1.99.1 coverage compiler and the 1.98.0 container builder serve
-different purposes and both meet this minimum.
+The minimum is the latest stable Rust release, currently 1.100.1. All crates
+inherit the workspace version. Rustup selects the same compiler locally.
+The stable job resolves the current release independently and fails on drift.
+When Rust publishes a release, update Cargo.toml, rust-toolchain.toml, the
+README, builder image and workflow pins together, then rerun both jobs.
 
+Refresh the local stable channel with `rustup update stable` before testing.
 Run `bash tests/scripts/check-rc1-toolchain.sh msrv` and
 `bash tests/scripts/check-rc1-toolchain.sh stable` with the respective Rust
 toolchains and Clippy installed. Each job records its checkout, lockfile
 checksum, OS and compiler versions, checks all targets, builds the workspace,
 runs domain tests and checks Clippy. CI retains both logs as
 `rust-<channel>-<sha>-<attempt>`. Missing results, failed builds and
-disagreement between the README and any manifest fail the regression job.
-The gate test `test_toolchain_contract` exercises both forms of drift.
+disagreement between the README, Rustup pin, Docker builder and crate
+manifests fail the regression job. `test_toolchain_contract` exercises these
+mismatches. `test_new_stable_requires_a_minimum_version_update` checks patch drift.
 
 ## Operator checklist
 
@@ -67,7 +69,7 @@ The gate test `test_toolchain_contract` exercises both forms of drift.
    QA/Security decisions on #322. ELIGIBLE permits human review only.
    This workflow grants no deployment authority.
 
-For a local diagnostic from a full Linux checkout with Rust 1.99.1, Python
+For a local diagnostic from a full Linux checkout with Rust 1.100.1, Python
 3.11+, rustfmt, bubblewrap and the two build toolchains installed, run
 `python3 tests/scripts/rc1.py --run local --quality skipped --output /tmp/rc1.json`.
 Expect failure because local execution lacks the CI quality result.

@@ -34,27 +34,45 @@ class ReleaseGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "Cargo.toml").write_text(
-                '[workspace]\nmembers = ["member"]\n[workspace.package]\nrust-version = "1.89"\n',
+                '[workspace]\nmembers = ["member"]\n[workspace.package]\nrust-version = "1.100.1"\n',
                 encoding="utf-8")
+            channel = root / "rust-toolchain.toml"
+            channel.write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
+            docker = root / "Dockerfile"
+            docker.write_text("FROM rust:1.100.1-slim AS builder\n", encoding="utf-8")
             (root / "member").mkdir()
             member = root / "member/Cargo.toml"
             member.write_text("[package]\nrust-version.workspace = true\n", encoding="utf-8")
             readme = root / "README.md"
             readme.write_text("With Rust 1.85 or newer", encoding="utf-8")
             self.assertFalse(gate.toolchain_contract(root))
-            readme.write_text("With Rust 1.89 or newer", encoding="utf-8")
+            readme.write_text("With Rust 1.100.1 or newer", encoding="utf-8")
             self.assertTrue(gate.toolchain_contract(root))
+            channel.write_text('[toolchain]\nchannel = "1.100.0"\n', encoding="utf-8")
+            self.assertFalse(gate.toolchain_contract(root))
+            channel.write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
+            docker.write_text("FROM rust:1.100.0-slim AS builder\n", encoding="utf-8")
+            self.assertFalse(gate.toolchain_contract(root))
+            docker.write_text("FROM rust:1.100.1-slim AS builder\n", encoding="utf-8")
             member.write_text('[package]\nrust-version = "1.85"\n', encoding="utf-8")
             self.assertFalse(gate.toolchain_contract(root))
 
+    def test_new_stable_requires_a_minimum_version_update(self):
+        with (patch.object(gate, "msrv", return_value="1.100.1"),
+              patch.dict(gate.os.environ, {}, clear=True),
+              patch.object(gate.subprocess, "check_output", side_effect=["rustc 1.100.1", "rustc 1.100.2"]),
+              patch.object(gate.subprocess, "run") as build):
+            self.assertEqual(gate.toolchain_builds(), {"1.100.1": True, "stable": False})
+            build.assert_called_once()
+
     def test_missing_ci_job_cannot_validate_toolchain(self):
-        with (patch.object(gate, "msrv", return_value="1.89"),
+        with (patch.object(gate, "msrv", return_value="1.100.1"),
               patch.dict(gate.os.environ, {"GITHUB_ACTIONS": "true"}, clear=True)):
-            self.assertEqual(gate.toolchain_builds(), {"1.89": False, "stable": False})
+            self.assertEqual(gate.toolchain_builds(), {"1.100.1": False, "stable": False})
             gate.os.environ.update(MSRV_BUILD="success", STABLE_BUILD="skipped")
-            self.assertEqual(gate.toolchain_builds(), {"1.89": True, "stable": False})
+            self.assertEqual(gate.toolchain_builds(), {"1.100.1": True, "stable": False})
             gate.os.environ["STABLE_BUILD"] = "success"
-            self.assertEqual(gate.toolchain_builds(), {"1.89": True, "stable": True})
+            self.assertEqual(gate.toolchain_builds(), {"1.100.1": True, "stable": True})
 
     def test_false_green(self):
         for text in ("running 0 tests", "test x::foo ... ignored", "test x::foo ... FAILED",

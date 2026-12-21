@@ -67,6 +67,12 @@ def toolchain_contract(root=Path(".")):
     readme = (root / "README.md").read_text(encoding="utf-8")
     if re.findall(r"With Rust ([\d.]+) or newer", readme) != [version]:
         return False
+    toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    if toolchain["toolchain"]["channel"] != version:
+        return False
+    builder = (root / "Dockerfile").read_text(encoding="utf-8").splitlines()[0]
+    if builder != f"FROM rust:{version}-slim AS builder":
+        return False
     for member in workspace["members"]:
         manifest = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
         if manifest["package"].get("rust-version") != {"workspace": True}:
@@ -191,9 +197,13 @@ def toolchain_builds():
                 "stable": os.environ.get("STABLE_BUILD") == "success"}
     builds = {}
     for channel in (version, "stable"):
-        compiler = channel + ".0" if channel.count(".") == 1 else channel
         try:
-            subprocess.run(["cargo", "+"+compiler, "build", "--locked", "--workspace"],
+            compiler = subprocess.check_output(["rustc", "+"+channel, "-V"], text=True, timeout=60)
+            if compiler.split()[1] != version:
+                print(f"Expected Rust {version}, got {compiler.strip()} for {channel}", flush=True)
+                builds[channel] = False
+                continue
+            subprocess.run(["cargo", "+"+channel, "build", "--locked", "--workspace"],
                            timeout=1200, check=True)
             builds[channel] = True
         except (OSError, subprocess.SubprocessError) as error:

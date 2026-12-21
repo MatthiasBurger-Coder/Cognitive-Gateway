@@ -28,11 +28,11 @@ and [arc42 runtime view](arc42/06-runtime-view.md#63-semantic-interpretation-flo
 ## Reproduce
 
 ```bash
-cargo +1.99.1 test -p gateway-application --test completeness --test interpretation --test session_contracts --test session_runtime --locked
+cargo test -p gateway-application --test completeness --test interpretation --test session_contracts --test session_runtime --locked
 bash tests/scripts/check-architecture.sh
 python3 -m unittest discover -s tests/architecture -p 'test_*.py'
 python3 -m unittest discover -s tests/contracts -p 'test_*.py'
-RUSTUP_TOOLCHAIN=1.99.1 python3 tests/scripts/cognitive-test-host.py bash tests/scripts/qualify-shared-sessions.sh target/issue-275/ci-final
+python3 tests/scripts/cognitive-test-host.py bash tests/scripts/qualify-shared-sessions.sh target/issue-275/ci-final
 ```
 
 ## Retained qualification

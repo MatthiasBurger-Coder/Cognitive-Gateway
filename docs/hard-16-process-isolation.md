@@ -63,7 +63,7 @@ for trusted code remain an operator responsibility.
 
 ## Regression evidence
 
-Run on the intended Linux host with Rust 1.99.1.
+Run on the intended Linux host with the workspace toolchain.
 
 ```sh
 cargo test --locked -p gateway-daemon --lib --test mcp_client --test worker_fabric --test offline_learning --test conformance_connector --test github_connector -- --test-threads=2
