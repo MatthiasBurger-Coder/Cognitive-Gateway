@@ -24,6 +24,7 @@ fn credential(environment: &[(&str, &str)]) -> ResolvedCredential {
 #[test]
 fn credential_binding_accepts_secret_keys_without_debug_or_serialization() {
     let config = StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::TrustedHost,
         executable: "/bin/true".into(),
         arguments: vec![],
         directory: "/tmp".into(),
@@ -45,6 +46,7 @@ fn credential_binding_accepts_secret_keys_without_debug_or_serialization() {
 #[test]
 fn credential_binding_rejects_broad_keys_empty_values_and_operator_override() {
     let base = || StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::TrustedHost,
         executable: "/bin/true".into(),
         arguments: vec![],
         directory: "/tmp".into(),
@@ -129,6 +131,7 @@ fn credentialed_factory_denies_unlisted_tool_and_wrong_server() {
     let resolver = std::sync::Arc::new(ReloadableCredentialResolver::new());
     resolver.replace(&profile, credential(&[]));
     let config = StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::TrustedHost,
         executable: "/bin/true".into(),
         arguments: vec![],
         directory: "/tmp".into(),
@@ -173,6 +176,7 @@ fn factory_rejects_unprofiled_auth_environment() {
     environment.insert("GH_TOKEN".to_owned(), "unscoped-secret".to_owned());
     let factory = CredentialedStdioFactory::new(
         StdioConfig {
+            policy: crate::sandbox::ProcessPolicy::TrustedHost,
             executable: "/bin/true".into(),
             arguments: vec![],
             directory: "/tmp".into(),
@@ -197,6 +201,7 @@ fn factory_rejects_unprofiled_auth_environment() {
         Error::Configuration
     );
     let direct = StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::TrustedHost,
         executable: "/bin/true".into(),
         arguments: vec![],
         directory: "/tmp".into(),
@@ -235,6 +240,7 @@ fn resolver_authentication_failure_is_typed_without_provider_text() {
     let profile = CredentialProfileRef::new(NonEmptyText::new("profile.github").unwrap());
     let factory = CredentialedStdioFactory::new(
         StdioConfig {
+            policy: crate::sandbox::ProcessPolicy::TrustedHost,
             executable: "/bin/true".into(),
             arguments: vec![],
             directory: "/tmp".into(),
@@ -272,6 +278,7 @@ fn actual_connection_rotation_replaces_active_scope_and_secret_detection_without
     let resolver = Arc::new(ReloadableCredentialResolver::default());
     let factory = CredentialedStdioFactory::new(
         StdioConfig {
+            policy: crate::sandbox::ProcessPolicy::TrustedHost,
             executable: "/bin/cat".into(),
             arguments: vec![],
             directory: "/tmp".into(),

@@ -46,6 +46,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install offline process isolation backend
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap libseccomp2
       - name: Install contract validation and gate regression dependencies
         run: python3 -m pip install -r tests/contracts/requirements.txt coverage==7.15.2
       - uses: taiki-e/install-action@v2

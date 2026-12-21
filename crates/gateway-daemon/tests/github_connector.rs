@@ -228,6 +228,7 @@ fn configured_host(
     );
     let factory = CredentialedStdioFactory::new(
         StdioConfig {
+            policy: gateway_daemon::sandbox::ProcessPolicy::TrustedHost,
             executable: PathBuf::from(env!("CARGO_BIN_EXE_cg-github-mcp")),
             arguments: vec![
                 "stdio".into(),

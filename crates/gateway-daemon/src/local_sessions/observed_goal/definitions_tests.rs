@@ -195,6 +195,7 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         quotes,
         verifier,
         stdio: StdioAdmission {
+            policy: crate::sandbox::ProcessPolicy::TrustedHost,
             executable: PathBuf::from("/usr/bin/python3"),
             arguments: vec![],
             directory: root.clone(),
@@ -495,6 +496,15 @@ fn registration_rejects_incomplete_duplicate_foreign_and_unowned_read_definition
 #[test]
 fn bounded_stdio_and_wire_limits_reject_unbounded_or_ambient_execution() {
     let (root, runtime, _, _) = registered_metadata_fixture();
+    let mut legacy_stdio = serde_json::to_value(&runtime.stdio).unwrap();
+    legacy_stdio.as_object_mut().unwrap().remove("policy");
+    let default: StdioAdmission = serde_json::from_value(legacy_stdio.clone()).unwrap();
+    assert!(matches!(
+        default.policy,
+        crate::sandbox::ProcessPolicy::Offline
+    ));
+    legacy_stdio["policy"] = serde_json::json!("automatic");
+    assert!(serde_json::from_value::<StdioAdmission>(legacy_stdio).is_err());
     let mut profile = runtime.limits.clone();
     let legacy = profile.build().unwrap();
     assert_eq!(

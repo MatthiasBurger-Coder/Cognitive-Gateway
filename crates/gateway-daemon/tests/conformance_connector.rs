@@ -249,6 +249,7 @@ fn host(
         )
     };
     let factory = StdioConfig {
+        policy: gateway_daemon::sandbox::ProcessPolicy::TrustedHost,
         executable,
         arguments,
         directory: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
