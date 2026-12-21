@@ -31,6 +31,43 @@ quantized model. The reference artifact is approximately 5.2 GB; budget addition
 RAM for model context and serving. GPU access is absent from the base deployment,
 and CPU inference explicitly requests zero GPU layers.
 
+### Provision access before starting
+
+Use a fresh 32-byte random credential encoded as 64 lowercase hex characters.
+Keep it outside the checkout and all build contexts. For rootful Linux Compose,
+create the file once as root on the Docker host. Never overwrite an existing
+credential during a routine startup.
+
+```bash
+install -d -m 0700 /etc/cognitive-gateway
+(umask 077; set -C; openssl rand -hex 32 > /etc/cognitive-gateway/model.token)
+```
+
+Compose mounts this file read-only into the model service and optional Gateway.
+Set `CG_MODEL_TOKEN_FILE` to override the source. Docker file-backed secrets
+preserve host UID and mode. Use the process owner's UID and 0400 or 0600.
+For rootless deployments verify the mapping inside both containers. Private
+ancestors must be trusted, with no symlinks. Rotate by replacing the file
+and recreating both containers. Missing or invalid server credentials stop
+startup. Keep the token out of command arguments, configuration output and logs.
+
+For a host client use an owner-only copy and set `CG_MODEL_TOKEN_FILE` to
+its absolute path. Both Rust transports pin `CG_MODEL_TRUSTED_ORIGIN` to
+`http://127.0.0.1:8091` by default. Change the pin and client endpoint
+together for a different loopback port or approved HTTPS origin. A local
+token disables proxy use. Do not configure a hosted credential for local
+invocations. The Compose proposal client uses the explicit private origin
+`http://model-service:8091`. Canonical OnDevice calls still require loopback.
+Windows clients without validated file ACL support fail closed.
+
+The standalone server listens on 127.0.0.1. Only set
+`CG_MODEL_PRIVATE_NETWORK=1` in a dedicated container network. Compose
+publishes the host port on loopback. Only the service joins both the client
+network and Ollama backend network. Keep the backend private. For remote
+clients terminate TLS at a trusted proxy and restrict its upstream path.
+
+### Start and qualify
+
 ```bash
 operations/local-model/service.sh start
 operations/local-model/models.sh install /models/qwen3-8b-q4.json
@@ -436,3 +473,42 @@ objects, threads and curl per active request. A byte cap does not bound
 total RSS to the same number. Parsing is synchronous and cancellation is
 checked between operations. Size deployments against representative
 proposals before increasing limits.
+
+
+## HARD-17 admission and recovery
+
+Both POST routes require an Authorization bearer header before body processing.
+`CG_MODEL_ROUTES` grants this service credential a comma-separated subset of
+`infer,invoke`. The two GET probes disclose no model identity. A malformed
+request returns 400, invalid authentication 401, a forbidden route 403,
+an invalid body size 413, saturation or throttling 429, service or storage
+failures 503 and an expired work budget 504. Log status counts without payloads.
+
+Set `CG_MODEL_CONCURRENCY` (1–64, default 1), `CG_MODEL_QUEUE` (0–128,
+default 0) and `CG_MODEL_REQUESTS_PER_MINUTE` (1–60000, default 60).
+The token bucket starts full. Two additional connections can read requests
+and two more are reserved for complete probe headers. Header/body and write
+budgets are five seconds each. `CG_MODEL_TIMEOUT` bounds model work including
+queue wait. The service rechecks the registry snapshot before publishing.
+
+A dispatched generation leaves a private marker under
+`<registry>.inflight/job-*` until a complete runtime response is observed.
+An uncertain outcome quarantines capacity and readiness reports 503. The
+service never interprets a disconnect or a new connection as proof of
+termination. Run one service process per registry. To recover, stop admission
+and all registry operators, stop the service and its dedicated runtime,
+confirm the affected jobs have terminated, then archive only the reconciled
+markers outside the inflight directory. Restart both and verify readiness
+and a qualified request. A service-only restart preserves outstanding markers.
+
+This release changes the implementation hash. Install and qualify fresh
+candidate IDs before promotion. Preserve the previous image/registry pair
+and roll back to deterministic fallback if admission or qualification fails.
+Do not restore anonymous service access.
+
+For the isolated cancellation test build the service image, then set
+`K2_IMAGE` to its local tag when running
+`bash tests/scripts/qualify-ollama-cancellation.sh`. This requires the K0
+artifacts in `docs/incident-resolutions/RCA-365.md`. The second pass uses
+a synthetic registry inside tmpfs and an instrumented CPU runtime.
+It exercises transport cancellation, never production qualification.

@@ -2,11 +2,13 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'services/local-model'))
 spec = importlib.util.spec_from_file_location('model_service', ROOT / 'services/local-model/service.py')
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
@@ -251,7 +253,8 @@ class HttpBoundaryTests(unittest.TestCase):
         import urllib.error
         with tempfile.TemporaryDirectory() as temporary:
             with patch.dict('os.environ', {'CG_MODEL_REGISTRY': str(Path(temporary) / 'registry.json')}):
-                server = s.ThreadingHTTPServer(('127.0.0.1', 0), s.Handler)
+                with patch.object(s.ingress, 'credential', return_value=b'Bearer fixture'):
+                    server = s.ingress.Server(('127.0.0.1', 0), s.Handler)
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 endpoint = 'http://127.0.0.1:' + str(server.server_address[1])
@@ -262,7 +265,7 @@ class HttpBoundaryTests(unittest.TestCase):
                                              ('/v1/infer', b'{"role":"semantic-interpreter"}', 'active_model_missing'),
                                              ('/v1/infer', b'bad-json', 'request_invalid'),
                                              ('/missing', None, 'route_missing')]:
-                        request = urllib.request.Request(endpoint + path, data=data)
+                        request = urllib.request.Request(endpoint + path, data=data, headers={'Authorization': 'Bearer fixture'})
                         with self.assertRaises(urllib.error.HTTPError) as caught:
                             urllib.request.urlopen(request)
                         with caught.exception as response:

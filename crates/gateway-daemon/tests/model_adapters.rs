@@ -1050,3 +1050,94 @@ fn host_task_directive_is_versioned_and_bound_to_transport() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn local_bearer_is_sent_only_to_the_bound_origin() {
+    use gateway_application::local_inference::{LocalInferencePort, LocalInferenceRequest};
+    use gateway_daemon::local_inference::HttpLocalInferenceAdapter;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        os::unix::fs::OpenOptionsExt,
+    };
+
+    let kind = AdapterKind::LocalServiceV1;
+    if let Ok(endpoint) = std::env::var("CG_TEST_LOCAL_AUTH_ORIGIN") {
+        let adapter = HttpModelAdapter::new(kind, endpoint.clone(), None).unwrap();
+        let f = fixture(kind, |_, _| {});
+        assert!(call(&adapter, &f, &context(), 4096).output.is_ok());
+        assert!(HttpModelAdapter::new(kind, format!("{endpoint}/other"), None).is_err());
+        let client = HttpLocalInferenceAdapter::new(endpoint, 3).unwrap();
+        let request = LocalInferenceRequest {
+            schema_version: "1.0".into(),
+            role: "test".into(),
+            input_contract: "input".into(),
+            output_contract: "output".into(),
+            prompt: "test".into(),
+            output_schema: json!({}),
+        };
+        // Deliberate denial on the legacy route, after checking the actual header.
+        assert!(client.infer(&request).is_err());
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("cg365-adapters-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("token");
+    let token = "b".repeat(64);
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap()
+        .write_all(token.as_bytes())
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "local_bearer_is_sent_only_to_the_bound_origin"])
+        .env("CG_TEST_LOCAL_AUTH_ORIGIN", &endpoint)
+        .env("CG_MODEL_TRUSTED_ORIGIN", &endpoint)
+        .env("CG_MODEL_TOKEN_FILE", &path)
+        .spawn()
+        .unwrap();
+    for route in ["invoke", "infer"] {
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut stream = loop {
+            if let Ok((s, _)) = listener.accept() {
+                break s;
+            }
+            assert!(Instant::now() < until && child.try_wait().unwrap().is_none());
+            thread::sleep(Duration::from_millis(5));
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut input = BufReader::new(&stream);
+        let headers: Vec<_> = std::io::Read::by_ref(&mut input)
+            .lines()
+            .map(Result::unwrap)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert!(headers[0].starts_with(&format!("POST /v1/{route} ")));
+        assert!(headers.contains(&format!("Authorization: Bearer {token}")));
+        let len: usize = headers
+            .iter()
+            .find_map(|s| s.strip_prefix("Content-Length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut data = vec![0; len];
+        std::io::Read::read_exact(&mut input, &mut data).unwrap();
+        assert!(!String::from_utf8_lossy(&data).contains(&token));
+        let code = if route == "invoke" { 200 } else { 403 };
+        let body = success(kind).to_string();
+        write!(stream,"HTTP/1.1 {code} response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    }
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

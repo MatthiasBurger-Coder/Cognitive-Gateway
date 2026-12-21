@@ -5,7 +5,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ingress
 import json
 import os
 from pathlib import Path
@@ -65,14 +65,17 @@ class Runtime:
         data = None if payload is None else json.dumps(payload).encode()
         request = urllib.request.Request(self.endpoint + path, data=data, headers={'Content-Type': 'application/json'})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = response.read(MAX_BYTES + 1)
-                if len(body) > MAX_BYTES:
-                    raise ModelError('runtime_response_too_large')
-                value = json.loads(body)
-                if not isinstance(value, dict) or 'error' in value:
-                    raise ModelError('runtime_response_invalid')
-                return value
+            if getattr(self, 'guard', None):
+                body = self.guard.call(self.endpoint, path, data, MAX_BYTES)
+            else:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    body = response.read(MAX_BYTES + 1)
+            if len(body) > MAX_BYTES:
+                raise ModelError('runtime_response_too_large')
+            value = json.loads(body)
+            if not isinstance(value, dict) or 'error' in value:
+                raise ModelError('runtime_response_invalid')
+            return value
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise ModelError('runtime_unavailable') from error
         except (ValueError, UnicodeError) as error:
@@ -159,7 +162,19 @@ class Registry:
                 fcntl.flock(operations, fcntl.LOCK_EX)
             lock = stack.enter_context(self.path.with_suffix('.lock').open('a'))
             self.lock = lock
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if getattr(self.runtime, 'guard', None):
+                until = time.monotonic() + min(1, self.runtime.guard.check())
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        self.runtime.guard.check()
+                        if time.monotonic() >= until:
+                            raise ingress.Failure(503, 'registry_busy')
+                        time.sleep(0.01)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX)
             self.state = load(self.path) if self.path.exists() else {'schema_version': '1.0', 'profiles': {}, 'aliases': {}, 'history': {}, 'audit': []}
             yield self
 
@@ -363,52 +378,38 @@ class Registry:
         return self.runtime.generate(profile, request, suite['system'])
 
 
-class Handler(BaseHTTPRequestHandler):
-    def respond(self, status, body):
-        data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+class Handler(ingress.Handler):
+    maximum = MAX_BYTES
 
-    def do_GET(self):
-        if self.path == '/health':
-            self.respond(200, {'status': 'live', 'schema_version': '1.0'})
-        elif self.path == '/ready':
-            self.apply(lambda registry: {'status': 'ready', 'model_id': registry.active(os.environ.get('CG_MODEL_ROLE', 'semantic-interpreter'))['model_id']})
-        else:
-            self.respond(404, {'error': 'route_missing'})
-
-    def apply(self, operation):
+    def operation(self, request):
+        registry = Registry()
+        registry.runtime.guard = self.guard
+        with registry.locked():
+            # Each locked() reads an independent snapshot. All administrative
+            # mutations append audit entries, including promote + rollback.
+            snapshot = digest(registry.state)
         try:
-            with Registry().locked() as registry:
-                self.respond(200, operation(registry))
+            if request is None:
+                if self.server.capacity.quarantined:
+                    raise ingress.Failure(503, 'runtime_quarantined')
+                registry.active(os.environ.get('CG_MODEL_ROLE', 'semantic-interpreter'))
+                result = {'status': 'ready'}
+            elif self.path == '/v1/invoke':
+                from canonical import invoke
+                if not isinstance(request.get('model_id'), str):
+                    raise ModelError('request_invalid')
+                result = invoke(registry, request, ModelError)
+            else:
+                if not isinstance(request.get('role'), str):
+                    raise ModelError('request_invalid')
+                result = registry.infer(request)
         except ModelError as error:
-            self.respond(503, {'schema_version': '1.0', 'error': error.code, 'fallback': 'deterministic-core'})
-        except (ValueError, KeyError, TypeError, OSError) as error:
-            self.respond(400, {'error': 'request_invalid'})
-
-    def do_POST(self):
-        if self.path not in ('/v1/infer', '/v1/invoke'):
-            self.respond(404, {'error': 'route_missing'})
-            return
-        try:
-            length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= MAX_BYTES:
-                raise ValueError()
-            self.connection.settimeout(5)
-            request = json.loads(self.rfile.read(length))
-            if not isinstance(request, dict):
-                raise ValueError()
-        except (ValueError, TimeoutError):
-            self.respond(400, {'error': 'request_invalid'})
-            return
-        if self.path == '/v1/invoke':
-            from canonical import invoke
-            self.apply(lambda registry: invoke(registry, request, ModelError))
-        else:
-            self.apply(lambda registry: registry.infer(request))
+            status = 400 if error.code in ('request_invalid', 'contract_unsupported') else 503
+            raise ingress.Failure(status, error.code) from error
+        with registry.locked():
+            if digest(registry.state) != snapshot:
+                raise ingress.Failure(503, 'registry_changed')
+        return result
 
 
 def main():
@@ -417,7 +418,12 @@ def main():
     parser.add_argument('target', nargs='?')
     args = parser.parse_args()
     if args.operation == 'serve':
-        ThreadingHTTPServer(('0.0.0.0', 8091), Handler).serve_forever()
+        host = '0.0.0.0' if os.environ.get('CG_MODEL_PRIVATE_NETWORK') == '1' else '127.0.0.1'
+        try:
+            with ingress.Server((host, 8091), Handler) as server:
+                server.serve_forever()
+        except (ValueError, OSError):
+            raise SystemExit('model service configuration unavailable') from None
         return
     try:
         with Registry().locked(operation=True) as registry:

@@ -1,0 +1,33 @@
+a09d000f66a150734816fd053f6a47bd41c3455f8339c5e3140d27c015ed0552  ollama
+K2 image=sha256:19b980d29d5b4ae74683067aeed9c642d7e214718835d3e3d3c4570d3608d459
+model http status=503
+infer control pid 22 seq 1 first_ns 32041153650438 trigger_ns 0 end_ns 32076517616621 tokens 256 reason 1
+model capacity quarantined
+infer disconnect pid 22 seq 2 first_ns 32076740422601 trigger_ns 32077243007866 end_ns 32077639873729 tokens 9 reason 2
+model http status=503
+model http status=200
+infer recovered after reconciliation 3 tokens 7
+model capacity quarantined
+model http status=504
+infer deadline pid 22 seq 4 first_ns 32079463912200 trigger_ns 32081280196207 end_ns 32081713760456 tokens 19 reason 2
+model http status=503
+model http status=200
+infer recovered after reconciliation 5 tokens 7
+model http status=503
+invoke control pid 22 seq 6 first_ns 32083235345086 trigger_ns 0 end_ns 32116414001015 tokens 256 reason 1
+model capacity quarantined
+invoke disconnect pid 22 seq 7 first_ns 32116637024498 trigger_ns 32117141185341 end_ns 32117218182470 tokens 6 reason 2
+model http status=503
+model http status=200
+invoke recovered after reconciliation 8 tokens 10
+model capacity quarantined
+model http status=504
+invoke deadline pid 22 seq 9 first_ns 32119640651671 trigger_ns 32121438519679 end_ns 32121526389816 tokens 17 reason 2
+model http status=503
+model http status=200
+invoke recovered after reconciliation 10 tokens 10
+model http status=200
+model http status=503
+K3 PASS ready=200 promote rollback disable stale=503 pid 22 first_ns 32123334201680 changed_ns 32124161086426 end_ns 32155834947798 tokens 249
+time=2026-12-21T18:08:05.256Z level=DEBUG source=sched.go:485 msg="finished setting up" runner.name=registry.ollama.ai/library/qwen3:1.7b runner.inference=cpu runner.devices=1 runner.size="1.4 GiB" runner.vram="0 B" runner.parallel=1 runner.pid=22 runner.model=/models/blobs/sha256-3d0b790534fe4b79525fc3692950408dca41171676ed7e21db57af5c65ef6ab6 runner.num_ctx=2048
+K2 PASS (diagnostic CPU runner, synthetic registry)

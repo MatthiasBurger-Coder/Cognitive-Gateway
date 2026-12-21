@@ -52,8 +52,8 @@ class OperatorTests(unittest.TestCase):
             with patch.object(s,'Registry',return_value=registry),patch('sys.argv',['service',op,'candidate']),contextlib.redirect_stdout(io.StringIO()):
                 s.main()
         self.assertTrue(registry.qualify.called)
-        with patch.object(s,'ThreadingHTTPServer') as server,patch('sys.argv',['service','serve']):
-            s.main();server.return_value.serve_forever.assert_called_once()
+        with patch.object(s.ingress,'Server') as server,patch('sys.argv',['service','serve']):
+            s.main();server.return_value.__enter__.return_value.serve_forever.assert_called_once()
         for error in [s.ModelError('qualification_required'),ValueError('sensitive detail')]:
             registry.qualify.side_effect=error
             output=io.StringIO()
