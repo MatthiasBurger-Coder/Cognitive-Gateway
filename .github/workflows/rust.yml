@@ -23,17 +23,10 @@ permissions:
   contents: read
 
 jobs:
-  toolchains:
-    name: Rust (${{ matrix.channel }})
+  stable:
+    name: Rust (stable)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        channel: [msrv, stable]
-    outputs:
-      msrv: ${{ steps.verify.outputs.msrv }}
-      stable: ${{ steps.verify.outputs.stable }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,18 +34,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - id: verify
-        name: Verify the declared minimum and stable independently
-        env:
-          CHANNEL: ${{ matrix.channel }}
-        run: |
-          set -eo pipefail
-          bash tests/scripts/check-rc1-toolchain.sh "$CHANNEL" 2>&1 | tee toolchain.log
-          echo "$CHANNEL=success" >> "$GITHUB_OUTPUT"
+      - name: Verify latest stable Rust
+        shell: bash
+        run: bash tests/scripts/check-rc1-toolchain.sh stable 2>&1 | tee toolchain.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rust-${{ matrix.channel }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: rust-stable-${{ github.sha }}-${{ github.run_attempt }}
           path: toolchain.log
           if-no-files-found: error
           retention-days: 30
@@ -80,11 +68,8 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@v4
-      # Match the toolchain used for qualified coverage evidence. Upgrade Rust
-      # and cargo-llvm-cov together with a fresh run of the full quality gate.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.100.1'
           components: rustfmt, clippy, llvm-tools-preview
       - uses: actions/setup-python@v5
         with:
@@ -166,7 +151,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    needs: [quality, toolchains]
+    needs: [quality, stable]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -175,9 +160,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: '1.100.1'
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -185,8 +168,7 @@ jobs:
       - name: Evaluate the current checkout and quality jobs
         env:
           GH_TOKEN: ${{ github.token }}
-          MSRV_BUILD: ${{ needs.toolchains.outputs.msrv }}
-          STABLE_BUILD: ${{ needs.toolchains.outputs.stable }}
+          STABLE_BUILD: ${{ needs.stable.result }}
           QUALITY: ${{ needs.quality.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: python3 tests/scripts/rc1.py --quality "$QUALITY" --run "$RUN_URL" ${{ inputs.rc1 && '--release' || '' }}

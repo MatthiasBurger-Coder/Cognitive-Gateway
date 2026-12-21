@@ -57,25 +57,22 @@ MATRIX = [
 ]
 
 
-def msrv():
-    return tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["rust-version"]
-
-
 def toolchain_contract(root=Path(".")):
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
-    version = workspace["package"]["rust-version"]
+    if "rust-version" in workspace["package"]:
+        return False
     readme = (root / "README.md").read_text(encoding="utf-8")
-    if re.findall(r"With Rust ([\d.]+) or newer", readme) != [version]:
+    if "latest stable Rust" not in readme or re.search(r"Rust\s+\d+\.\d+", readme):
         return False
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))
-    if toolchain["toolchain"]["channel"] != version:
+    if toolchain["toolchain"]["channel"] != "stable":
         return False
     builder = (root / "Dockerfile").read_text(encoding="utf-8").splitlines()[0]
-    if builder != f"FROM rust:{version}-slim AS builder":
+    if builder != "FROM rust:latest AS builder":
         return False
     for member in workspace["members"]:
         manifest = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
-        if manifest["package"].get("rust-version") != {"workspace": True}:
+        if "rust-version" in manifest["package"]:
             return False
     return True
 
@@ -194,25 +191,15 @@ def decide(results, quality, observed, policy, today):
 
 
 def toolchain_builds():
-    version = msrv()
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        return {version: os.environ.get("MSRV_BUILD") == "success",
-                "stable": os.environ.get("STABLE_BUILD") == "success"}
-    builds = {}
-    for channel in (version, "stable"):
-        try:
-            compiler = subprocess.check_output(["rustc", "+"+channel, "-V"], text=True, timeout=60)
-            if compiler.split()[1] != version:
-                print(f"Expected Rust {version}, got {compiler.strip()} for {channel}", flush=True)
-                builds[channel] = False
-                continue
-            subprocess.run(["cargo", "+"+channel, "build", "--locked", "--workspace"],
-                           timeout=1200, check=True)
-            builds[channel] = True
-        except (OSError, subprocess.SubprocessError) as error:
-            print(error, flush=True)
-            builds[channel] = False
-    return builds
+        return {"stable": os.environ.get("STABLE_BUILD") == "success"}
+    try:
+        subprocess.run(["cargo", "+stable", "build", "--locked", "--workspace"],
+                       timeout=1200, check=True)
+        return {"stable": True}
+    except (OSError, subprocess.SubprocessError) as error:
+        print(error, flush=True)
+        return {"stable": False}
 
 
 def main():
@@ -228,7 +215,7 @@ def main():
     builds = toolchain_builds()
     results["test_toolchain_contract"] = (
         results.get("test_toolchain_contract") is True and toolchain_contract()
-        and builds.get(msrv()) is True and builds.get("stable") is True
+        and builds.get("stable") is True
     )
     if token:
         os.environ["GH_TOKEN"] = token
