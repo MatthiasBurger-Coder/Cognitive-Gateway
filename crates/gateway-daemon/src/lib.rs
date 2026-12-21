@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod bounded_json;
 mod codex_canonical;
 mod trusted_file;
 

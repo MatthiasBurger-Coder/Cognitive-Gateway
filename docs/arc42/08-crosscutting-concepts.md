@@ -254,3 +254,13 @@ The application verifies the receipt, decision tag, principal, action and
 expiry. Admission and revocation remain live through connector dispatch.
 The database role, key table and rollback controls are part of the trust
 boundary. See [recovery requirements](../shared-session-implementation.md#consent-upgrade-and-recovery-309).
+
+### MCP stdio frame budgets (HARD-10, #316)
+
+Following ADR-020 and ADR-022, the launching host selects limits per trusted
+profile. The peer cannot negotiate a larger budget. For the current newline
+JSON transport one frame is one entire message. Apply the smaller of the
+directional and total message caps across all reads or serialization writes.
+Compression and multi-frame messages are unsupported. Preserve local server
+accounting including LF and connector client accounting excluding LF.
+A new framing version must define its accounting before admission.

@@ -8,18 +8,26 @@ use std::time::Instant;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeLimits {
+    #[serde(alias = "max_inbound_frame_bytes")]
     pub input_bytes: usize,
+    #[serde(alias = "max_outbound_frame_bytes")]
     pub output_bytes: usize,
+    #[serde(default = "default_message_bytes")]
+    pub max_message_bytes: usize,
     pub requests: usize,
     pub request_timeout_ms: u64,
     pub idle_timeout_ms: u64,
     pub write_timeout_ms: u64,
+}
+fn default_message_bytes() -> usize {
+    MAX_FRAME_BYTES
 }
 impl Default for RuntimeLimits {
     fn default() -> Self {
         Self {
             input_bytes: MAX_FRAME_BYTES,
             output_bytes: MAX_FRAME_BYTES,
+            max_message_bytes: MAX_FRAME_BYTES,
             requests: MAX_REQUESTS,
             request_timeout_ms: 30_000,
             idle_timeout_ms: 300_000,
@@ -28,9 +36,17 @@ impl Default for RuntimeLimits {
     }
 }
 impl RuntimeLimits {
+    pub fn inbound_bytes(&self) -> usize {
+        self.input_bytes.min(self.max_message_bytes)
+    }
+    pub fn outbound_bytes(&self) -> usize {
+        self.output_bytes.min(self.max_message_bytes)
+    }
+
     pub fn validate(&self) -> Result<(), TransportError> {
         if !(1024..=MAX_FRAME_BYTES).contains(&self.input_bytes)
             || !(1024..=MAX_FRAME_BYTES).contains(&self.output_bytes)
+            || !(1024..=MAX_FRAME_BYTES).contains(&self.max_message_bytes)
             || !(1..=MAX_REQUESTS).contains(&self.requests)
             || [
                 self.request_timeout_ms,
@@ -105,30 +121,8 @@ pub fn failure_class(response: &Value) -> FailureClass {
         None => FailureClass::None,
     }
 }
-/// Stop serialization as soon as a byte limit would be exceeded.
 pub(super) fn bounded_json(value: &Value, max: usize) -> Result<Vec<u8>, TransportError> {
-    struct Buffer {
-        bytes: Vec<u8>,
-        max: usize,
-    }
-    impl std::io::Write for Buffer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if self.bytes.len().saturating_add(bytes.len()) > self.max {
-                return Err(std::io::ErrorKind::FileTooLarge.into());
-            }
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut output = Buffer {
-        bytes: Vec::new(),
-        max,
-    };
-    serde_json::to_writer(&mut output, value).map_err(|_| TransportError::Limit)?;
-    Ok(output.bytes)
+    crate::bounded_json::encode(value, max).map_err(|_| TransportError::Limit)
 }
 pub(super) fn diagnostic(id: Value, code: &'static str, correlation: &str) -> Value {
     let mut error = rpc_error(id, -32000, "Local runtime rejected request");
@@ -173,17 +167,17 @@ impl Server {
             }
             response["error"]["data"]["correlation_id"] = json!(correlation);
         }
-        let (bytes, class) = match bounded_json(&response, self.limits.output_bytes - 1) {
+        let (bytes, class) = match bounded_json(&response, self.limits.outbound_bytes() - 1) {
             Ok(bytes) => (bytes, failure_class(&response)),
             Err(_) => {
                 self.metrics.rejected += 1;
                 let mut fallback =
                     diagnostic(response["id"].clone(), "CG_LIMIT_EXCEEDED", correlation);
-                let bytes = match bounded_json(&fallback, self.limits.output_bytes - 1) {
+                let bytes = match bounded_json(&fallback, self.limits.outbound_bytes() - 1) {
                     Ok(bytes) => bytes,
                     Err(_) => {
                         fallback["id"] = Value::Null;
-                        bounded_json(&fallback, self.limits.output_bytes - 1)?
+                        bounded_json(&fallback, self.limits.outbound_bytes() - 1)?
                     }
                 };
                 (bytes, FailureClass::Runtime)
@@ -224,7 +218,7 @@ impl Server {
             let Some(frame) = transport.receive(read_timeout)? else {
                 break;
             };
-            if frame.len().saturating_add(1) > self.limits.input_bytes {
+            if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
                 return Err(TransportError::Limit);
             }
             sequence += 1;
@@ -337,7 +331,7 @@ impl Server {
                         if sequence > self.limits.requests as u64 {
                             return Err(TransportError::Limit);
                         }
-                        if frame.len().saturating_add(1) > self.limits.input_bytes {
+                        if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
                             context.cancel();
                             return Err(TransportError::Limit);
                         }

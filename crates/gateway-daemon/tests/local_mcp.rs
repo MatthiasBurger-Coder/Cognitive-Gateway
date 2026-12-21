@@ -260,3 +260,35 @@ fn runtime_configuration_and_diagnostics_are_bounded() {
         Some(2)
     );
 }
+
+#[test]
+fn asymmetric_stdio_limits_include_lf_and_reject_compression() {
+    let path = std::env::temp_dir().join(format!("cg-directional-{}.json", std::process::id()));
+    let mut args = BINDING.to_vec();
+    args.extend(["--runtime-limits", path.to_str().unwrap()]);
+    let mut config = serde_json::json!({"max_inbound_frame_bytes":1024,"max_outbound_frame_bytes":4096,
+        "max_message_bytes":2048,"requests":20,"request_timeout_ms":1000,"idle_timeout_ms":1000,"write_timeout_ms":1000});
+    for rx in [1024, 4096] {
+        config["max_inbound_frame_bytes"] = rx.into();
+        std::fs::write(&path, config.to_string()).unwrap();
+        let mut frame = b"{}".to_vec();
+        frame.resize(rx.min(2048) - 1, b' ');
+        frame.push(b'\n');
+        assert!(run(&args, &frame).status.success());
+        frame.insert(2, b' ');
+        let result = run(&args, &frame);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&b"SECRET".repeat(8192)).unwrap();
+    let mut compressed = encoder.finish().unwrap();
+    assert!(compressed.len() < 2048);
+    compressed.push(b'\n');
+    let result = run(&args, &compressed);
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("SECRET"));
+    let response: Value =
+        serde_json::from_slice(result.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(response["error"]["code"], -32700);
+    std::fs::remove_file(path).unwrap();
+}

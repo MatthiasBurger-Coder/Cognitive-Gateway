@@ -5,6 +5,16 @@ use super::{
 use serde_json::json;
 use std::collections::BTreeSet;
 
+fn encode(value: &impl serde::Serialize, max: usize) -> Result<Vec<u8>, Error> {
+    crate::bounded_json::encode(value, max).map_err(|error| {
+        if error.is_io() {
+            Error::Limit
+        } else {
+            Error::Protocol
+        }
+    })
+}
+
 pub(super) struct Session {
     pub state: SessionState,
     pub inventory: Option<ProtocolInventory>,
@@ -122,10 +132,7 @@ impl Session {
     }
     fn send(&mut self, value: Value, context: &CallContext) -> Result<(), Error> {
         context.check()?;
-        let bytes = serde_json::to_vec(&value).map_err(|_| Error::Protocol)?;
-        if bytes.len() > self.limits.frame_bytes {
-            return Err(Error::Limit);
-        }
+        let bytes = encode(&value, self.limits.outbound_bytes())?;
         let transport = self.transport.as_mut().ok_or(Error::InvalidState)?;
         self.send_attempts = self.send_attempts.checked_add(1).ok_or(Error::Limit)?;
         transport.send(&bytes, context)
@@ -140,12 +147,22 @@ impl Session {
         context.check()?;
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or(Error::Limit)?;
-        let bytes =
-            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-                .map_err(|_| Error::Protocol)?;
-        if bytes.len() > self.limits.frame_bytes {
-            return Err(Error::Limit);
+        #[derive(serde::Serialize)]
+        struct Request<'a> {
+            jsonrpc: &'static str,
+            id: u64,
+            method: &'a str,
+            params: &'a Value,
         }
+        let bytes = encode(
+            &Request {
+                jsonrpc: "2.0",
+                id,
+                method,
+                params: &params,
+            },
+            self.limits.outbound_bytes(),
+        )?;
         context.check()?;
         let transport = self.transport.as_mut().ok_or(Error::InvalidState)?;
         // Mark before write: partial writes can leave the effect outcome unknown.
@@ -185,7 +202,7 @@ impl Session {
             // Once received, process it under the live operation context so a
             // just-expired poll cannot consume and discard an invalidation.
             context.check()?;
-            if frame.len() > self.limits.frame_bytes {
+            if frame.len() > self.limits.inbound_bytes() {
                 return Err(Error::Limit);
             }
             let value = json::decode(&frame).map_err(|_| Error::Protocol)?;

@@ -125,14 +125,14 @@ fn frame_event_id_and_write_limits_are_explicit() {
     s.next_id = u64::MAX;
     assert_eq!(s.rpc("ping", json!({}), &context()), Err(Error::Limit));
     let (mut s, _) = session(vec![]);
-    s.limits.frame_bytes = 1;
+    s.limits.max_outbound_frame_bytes = 1;
     assert_eq!(s.rpc("ping", json!({}), &context()), Err(Error::Limit));
     assert!(!s.sent);
     assert_eq!(s.send(json!({}), &context()), Err(Error::Limit));
     let (mut s, _) = session(vec![
         json!({"jsonrpc":"2.0","id":1,"result":{"large":"x".repeat(500)}}),
     ]);
-    s.limits.frame_bytes = 100;
+    s.limits.max_inbound_frame_bytes = 100;
     assert_eq!(s.rpc("ping", json!({}), &context()), Err(Error::Limit));
     let (mut s, _) = session(vec![]);
     s.transport = None;
@@ -211,4 +211,29 @@ fn discovery_rejects_invalid_pages_and_cursor_cycles_atomically() {
     ]);
     s.capabilities = json!({"tools":{}});
     assert_eq!(s.discover(&context()), Err(Error::Limit));
+}
+
+#[test]
+fn message_cap_bounds_encoded_bytes_and_custom_transport_replies() {
+    let reply = json!({"jsonrpc":"2.0","id":1,"result":{"text":"x".repeat(256)}});
+    let size = reply.to_string().len();
+    let (mut s, output) = session(vec![reply.clone()]);
+    s.limits.max_message_bytes = size;
+    s.limits.max_outbound_frame_bytes = 64;
+    assert!(s.rpc("ping", json!({}), &context()).is_ok());
+    assert_eq!(output.lock().unwrap().len(), 1);
+    let (mut s, _) = session(vec![reply]);
+    s.limits.max_message_bytes = size - 1;
+    assert_eq!(s.rpc("ping", json!({}), &context()), Err(Error::Limit));
+
+    let (mut s, output) = session(vec![]);
+    s.limits.max_message_bytes = 4;
+    s.send(json!("\n"), &context()).unwrap();
+    assert_eq!(s.send(json!("\nx"), &context()), Err(Error::Limit));
+    assert_eq!(
+        s.rpc("ping", json!({"large":"x".repeat(65536)}), &context()),
+        Err(Error::Limit)
+    );
+    assert_eq!(s.send_attempts, 1);
+    assert_eq!(output.lock().unwrap().len(), 1);
 }

@@ -18,7 +18,9 @@ fn buffered_transport(pending: &[u8]) -> StdioTransport {
         child,
         executor,
         pending: pending.to_vec(),
-        max_frame: 1024,
+        inbound_overflow: false,
+        max_inbound_frame_bytes: 1024,
+        max_outbound_frame_bytes: 1024,
         shutdown: Duration::from_millis(20),
     }
 }
@@ -97,7 +99,8 @@ fn an_unqualified_custom_transport_cannot_silently_skip_inventory_polling() {
 #[test]
 fn complete_oversized_frames_and_oversized_writes_are_denied_before_io() {
     let mut transport = buffered_transport(b"oversized\nok\n");
-    transport.max_frame = 4;
+    transport.max_inbound_frame_bytes = 4;
+    transport.max_outbound_frame_bytes = 8;
     assert_eq!(
         transport.receive_with_wait_deadline(&active_context(), Instant::now()),
         Err(Error::Limit)
@@ -112,4 +115,19 @@ fn complete_oversized_frames_and_oversized_writes_are_denied_before_io() {
         transport.receive_with_wait_deadline(&active_context(), Instant::now()),
         Ok(b"ok".to_vec())
     );
+}
+
+#[test]
+fn fragmented_echo_obeys_independent_caps() {
+    let mut transport = buffered_transport(b"ab");
+    transport.max_inbound_frame_bytes = 4;
+    transport.max_outbound_frame_bytes = 2;
+    transport.send(b"cd", &active_context()).unwrap();
+    assert_eq!(transport.receive(&active_context()).unwrap(), b"abcd");
+    assert_eq!(transport.send(b"abc", &active_context()), Err(Error::Limit));
+    transport.pending = b"abc".to_vec();
+    transport.send(b"de", &active_context()).unwrap();
+    assert_eq!(transport.receive(&active_context()), Err(Error::Limit));
+    assert!(transport.pending.len() <= 4);
+    assert_eq!(transport.receive(&active_context()), Err(Error::Limit));
 }

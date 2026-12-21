@@ -72,10 +72,11 @@ fn main() {
     ) else {
         fail();
     };
-    let mut transport = StdioTransport::new(
+    let mut transport = StdioTransport::with_limits(
         std::io::stdin(),
         std::io::stdout(),
-        limits.input_bytes.max(limits.output_bytes),
+        limits.inbound_bytes(),
+        limits.outbound_bytes(),
     );
     let mut server = if args.len() == 20 {
         let mut admission_values = Vec::new();
