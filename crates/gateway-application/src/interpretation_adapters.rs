@@ -188,7 +188,13 @@ impl<H: SemanticProposalHost, R: InterpretationLookup, P: InterpretationLookup>
                 Err(error) => {
                     result.attempts.push((
                         source,
-                        if error == LocalInferenceError::Unavailable {
+                        if matches!(
+                            error,
+                            LocalInferenceError::Unavailable
+                                | LocalInferenceError::Timeout
+                                | LocalInferenceError::Busy
+                                | LocalInferenceError::Cancelled
+                        ) {
                             AttemptStatus::Unavailable
                         } else {
                             AttemptStatus::Invalid

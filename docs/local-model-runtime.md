@@ -392,3 +392,47 @@ Keep endpoint credentials out of URLs. Userinfo, queries and fragments are
 rejected. The endpoint, proxy and trust bundle are operator-controlled.
 A proxy can read plaintext HTTP traffic. Use HTTPS for sensitive data and
 protect bundle files and the executable from modification.
+
+## Response limits and threat model (HARD-05)
+
+A compromised service can omit lengths, stream indefinitely, stall or send
+compressed data that expands in memory. Keep curl content decoding disabled.
+Bound the encoded body before gzip decoding and independently bound decoded
+JSON before parsing. Accept identity or gzip only. Retain the existing 2 MiB
+default for each stage. Limit simultaneous requests per gateway process and
+reject excess work immediately so stalled peers cannot build a wait queue.
+
+Set these positive integers for `from_environment()`. Invalid values fail
+construction with `InvalidRequest`. Direct `new` callers supply the total
+deadline and use the other defaults.
+
+| Variable | Default | Maximum |
+| --- | ---: | ---: |
+| CG_LOCAL_INFERENCE_CONNECT_TIMEOUT | 10 s | 3600 s |
+| CG_LOCAL_INFERENCE_READ_TIMEOUT | 180 s | 3600 s |
+| CG_LOCAL_INFERENCE_TIMEOUT | 180 s | 3600 s |
+| CG_LOCAL_INFERENCE_MAX_ENCODED_BYTES | 2097152 | 16777216 |
+| CG_LOCAL_INFERENCE_MAX_DECODED_BYTES | 2097152 | 16777216 |
+| CG_LOCAL_INFERENCE_MAX_CONCURRENT | 4 | 32 |
+
+The read timer starts at process launch and resets on each stdout chunk,
+including headers. Allow for cold model startup. The total deadline still
+applies during continuous output. The gateway discards stderr, caps headers
+at 32 KiB and counts the body after HTTP transfer framing. Require HTTP 200
+with one `application/json` content type. Parameters such as charset are
+allowed. Missing or ambiguous types, unsupported content encodings and
+interim responses fail closed.
+
+Timeouts now return `Timeout`. Excess calls return `Busy`. A caller using
+`infer_cancellable` can set its atomic flag to receive `Cancelled`. The
+supervisor checks every 25 ms during stalled I/O, kills and reaps curl,
+and releases the slot. The ordinary port uses deadlines only. Oversize
+returns `ResponseTooLarge` and unsupported types return `UnsupportedResponse`.
+Update exhaustive matches on `LocalInferenceError` when upgrading.
+
+Use consistent settings across adapters. Each compares the process-wide
+active count with its configured limit. Budget for both buffers, JSON
+objects, threads and curl per active request. A byte cap does not bound
+total RSS to the same number. Parsing is synchronous and cancellation is
+checked between operations. Size deployments against representative
+proposals before increasing limits.
