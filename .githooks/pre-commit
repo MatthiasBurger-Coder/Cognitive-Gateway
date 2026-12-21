@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+case "$(uname -s)" in
+    MINGW*|MSYS*) exec py -3 tests/scripts/check-format.py ;;
+    *) exec python3 tests/scripts/check-format.py ;;
+esac
