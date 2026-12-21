@@ -368,3 +368,146 @@ fn same_kind_entries_sort_by_name_and_metadata_is_bound_to_digest() {
         );
     }
 }
+
+#[test]
+fn authenticated_manifest_evidence_rejects_rewrites_replay_and_retired_keys() {
+    use evidence::{InvalidEvidence, ManifestAuthority};
+    let old = ("old", &[7; 32]);
+    let new = ("new", &[9; 32]);
+    let original = [old];
+    let overlap = [new, old];
+    let current = [new];
+    let issuer = ManifestAuthority::new("release", &original).unwrap();
+    let rotation = ManifestAuthority::new("release", &overlap).unwrap();
+    let verifier = ManifestAuthority::new("release", &current).unwrap();
+    let m = ConnectorManifest::from_json(EXAMPLE).unwrap();
+    let proof = issuer.attest(&m);
+    // Independent Python hashlib/hmac vector over compact, sorted JSON.
+    assert_eq!(
+        issuer.identity(&m),
+        "4d77ccb9b87d84305032bdb58920fc28c4d007fc150e4759557abc0e59a2f593"
+    );
+    let fields: Value = serde_json::from_slice(&proof).unwrap();
+    assert_eq!(
+        fields["tag"],
+        json!([
+            184, 21, 66, 97, 185, 107, 95, 31, 91, 190, 146, 216, 231, 154, 35, 33, 216, 87, 0,
+            158, 72, 82, 29, 32, 219, 191, 45, 87, 117, 118, 90, 177
+        ])
+    );
+    let mut reordered: Value = serde_json::from_slice(EXAMPLE).unwrap();
+    reordered["manifest"]["inventory"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let escaped = reordered
+        .to_string()
+        .replace("example.records", r"\u0065xample.records");
+    assert_eq!(rotation.verify(escaped.as_bytes(), &proof), Ok(m.clone()));
+    assert_eq!(rotation.attest(&m), verifier.attest(&m));
+    assert_eq!(
+        verifier.verify(EXAMPLE, &rotation.attest(&m)),
+        Ok(m.clone())
+    );
+    assert_eq!(verifier.verify(EXAMPLE, &proof), Err(InvalidEvidence));
+    for authority in [
+        ManifestAuthority::new("preview", &original).unwrap(),
+        ManifestAuthority::new("release", &[("old", &[9; 32])]).unwrap(),
+    ] {
+        assert_eq!(authority.verify(EXAMPLE, &proof), Err(InvalidEvidence));
+    }
+    let mut d = definition();
+    d["version"]["patch"] = json!(2);
+    let changed = build(&d).unwrap();
+    let mut forged = fields.clone();
+    forged["identity"] = json!(issuer.identity(&changed));
+    assert_eq!(
+        issuer.verify(&changed.canonical_json(), forged.to_string().as_bytes()),
+        Err(InvalidEvidence)
+    );
+    for (field, value) in [
+        ("version", json!(2)),
+        ("key_id", json!("new")),
+        ("identity", json!(m.digest())),
+        ("extra", json!(0)),
+    ] {
+        let mut bad = fields.clone();
+        bad[field] = value;
+        assert_eq!(
+            rotation.verify(EXAMPLE, bad.to_string().as_bytes()),
+            Err(InvalidEvidence)
+        );
+    }
+    let positional = json!([1, "old", fields["identity"], fields["tag"]]);
+    assert_eq!(
+        issuer.verify(EXAMPLE, positional.to_string().as_bytes()),
+        Err(InvalidEvidence)
+    );
+    let mut bad = fields;
+    bad["tag"][0] = json!(0);
+    assert_eq!(
+        issuer.verify(EXAMPLE, bad.to_string().as_bytes()),
+        Err(InvalidEvidence)
+    );
+    for invalid in [EXAMPLE, m.digest().as_bytes(), b"", &[b' '; 1025]] {
+        assert_eq!(issuer.verify(EXAMPLE, invalid), Err(InvalidEvidence));
+    }
+    assert!(ManifestAuthority::new("release", &[]).is_err());
+    assert!(ManifestAuthority::new("release", &[old, old]).is_err());
+    assert!(ManifestAuthority::new("", &original).is_err());
+}
+
+#[test]
+fn evidence_profile_rejects_noncanonical_numbers_and_unicode_outside_ascii() {
+    let source = String::from_utf8(EXAMPLE.to_vec()).unwrap();
+    for token in ["-0", "0.0", "0e0", "00", "4294967296"] {
+        let input = source.replacen("\"patch\": 0", &format!("\"patch\": {token}"), 1);
+        assert_eq!(
+            ConnectorManifest::from_json(input.as_bytes()),
+            Err(ManifestError::Encoding)
+        );
+    }
+    for text in ["é", r"e\u0301", r"\ud800"] {
+        let input = source.replace("example.records", text);
+        assert!(ConnectorManifest::from_json(input.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn positional_arrays_cannot_substitute_for_manifest_objects() {
+    let mut envelope: Value = serde_json::from_slice(EXAMPLE).unwrap();
+    let positional = json!([envelope["manifest"], envelope["digest"]]);
+    envelope["manifest"]["version"] = json!([1, 0, 0]);
+    assert_eq!(build(&envelope["manifest"]), Err(ManifestError::Encoding));
+    for input in [positional, envelope] {
+        assert_eq!(
+            ConnectorManifest::from_json(input.to_string().as_bytes()),
+            Err(ManifestError::Encoding)
+        );
+    }
+}
+
+#[test]
+fn proof_requires_unambiguous_metadata_and_bounded_trust_configuration() {
+    use evidence::{InvalidEvidence, ManifestAuthority};
+    let key = &[3; 32];
+    let keys = [("one", key), ("two", key)];
+    let authority = ManifestAuthority::new("prod", &keys).unwrap();
+    let manifest = ConnectorManifest::from_json(EXAMPLE).unwrap();
+    let proof = String::from_utf8(authority.attest(&manifest)).unwrap();
+    // Renaming a key must change the MAC even if both IDs resolve to the same bytes.
+    for invalid in [
+        proof.replace("one", "two"),
+        proof.replacen('{', r#"{"version":1,"#, 1),
+        format!("{proof:1025}"),
+    ] {
+        assert_eq!(
+            authority.verify(EXAMPLE, invalid.as_bytes()),
+            Err(InvalidEvidence)
+        );
+    }
+    let many = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|id| (id, key));
+    assert!(ManifestAuthority::new("prod", &many[..8]).is_ok());
+    assert!(ManifestAuthority::new("prod", &many).is_err());
+    assert!(ManifestAuthority::new("prod", &[("bad id", key)]).is_err());
+}
