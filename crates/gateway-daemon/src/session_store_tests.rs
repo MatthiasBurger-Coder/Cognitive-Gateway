@@ -473,7 +473,7 @@ fn postgres_commit_ambiguity_and_checksum_damage_are_explicit() {
     let cp = checkpoint(&repo, "ambiguous");
     repo.create(&CommandId::new("ambiguous").unwrap(), cp)
         .unwrap();
-    let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+    let connection = std::env::var("CG_TEST_ADMIN_DATABASE").unwrap();
     let mut database = postgres::Client::connect(&connection, postgres::NoTls).unwrap();
     let name = format!(
         "cg_failure_{}",

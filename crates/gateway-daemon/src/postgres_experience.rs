@@ -97,8 +97,7 @@ impl PostgresExperienceStore {
         if retention.max_rows_per_scope < 1 || retention.max_age_seconds < 1 {
             return Err(PostgresExperienceError::InvalidRetention);
         }
-        let mut client = pool.get().map_err(|_| PostgresExperienceError::Storage)?;
-        client.batch_execute(include_str!("../migrations/001_verified_executions.sql"))?;
+        pool.get().map_err(|_| PostgresExperienceError::Storage)?;
         Ok(Self { pool, retention })
     }
 

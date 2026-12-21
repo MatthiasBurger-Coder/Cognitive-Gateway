@@ -29,7 +29,7 @@ fn at() -> UnixTimestamp {
 fn config() -> postgres::Config {
     let path = std::env::var("CG_POSTGRES_ENV_FILE").unwrap_or_else(|_| {
         format!(
-            "{}/.config/cognitive-gateway/postgres.env",
+            "{}/.config/cognitive-gateway/postgres-runtime.env",
             std::env::var("HOME").unwrap()
         )
     });
@@ -45,7 +45,7 @@ fn config() -> postgres::Config {
         .ssl_mode(postgres::config::SslMode::Disable)
         .host("127.0.0.1")
         .port(setting("CG_POSTGRES_PORT").map_or(55432, |s| s.parse().unwrap()))
-        .user("cognitive_gateway")
+        .user("cg_runtime")
         .dbname("cognitive_gateway")
         .password(setting("CG_POSTGRES_PASSWORD").expect("database password"));
     config
@@ -172,7 +172,7 @@ fn postgres_round_trip_revalidates_and_preserves_negative_evidence() {
     assert_eq!(credential_experience.count(&credential_scope).unwrap(), 0);
 
     let connection_string = format!(
-        "host=127.0.0.1 sslmode=disable port={} user=cognitive_gateway dbname=cognitive_gateway password={}",
+        "host=127.0.0.1 sslmode=disable port={} user=cg_runtime dbname=cognitive_gateway password={}",
         config.get_ports()[0],
         String::from_utf8_lossy(config.get_password().unwrap())
     );

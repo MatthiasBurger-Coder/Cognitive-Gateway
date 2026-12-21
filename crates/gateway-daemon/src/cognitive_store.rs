@@ -20,16 +20,7 @@ pub enum StoreError {
 impl CognitiveStore {
     pub fn connect(connection: &str, scope: ContextScopeId) -> Result<Self, StoreError> {
         let pool = Database::parse(connection).map_err(|_| StoreError::Storage)?;
-        let mut client = pool.get().map_err(|_| StoreError::Storage)?;
-        client
-            .batch_execute(
-                "CREATE TABLE IF NOT EXISTS cg_cognitive_journals (
-            scope TEXT NOT NULL, kind TEXT NOT NULL,
-            revision BIGINT NOT NULL CHECK (revision >= 0),
-            payload TEXT NOT NULL CHECK (octet_length(payload) <= 33554432),
-            digest TEXT NOT NULL, PRIMARY KEY(scope, kind))",
-            )
-            .map_err(|_| StoreError::Storage)?;
+        pool.get().map_err(|_| StoreError::Storage)?;
         Ok(Self { pool, scope })
     }
     pub(crate) fn consent_authority(
@@ -37,13 +28,6 @@ impl CognitiveStore {
     ) -> Result<gateway_application::sessions::ConsentAuthority, StoreError> {
         let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
         let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
-        // Serialize first-time table creation across concurrent session hosts.
-        tx.batch_execute(
-            "SELECT pg_advisory_xact_lock(hashtext('cg_consent_keys'));
-            CREATE TABLE IF NOT EXISTS cg_consent_keys (
-                scope TEXT PRIMARY KEY, secret BYTEA NOT NULL CHECK (octet_length(secret) = 32))",
-        )
-        .map_err(|_| StoreError::Storage)?;
         // Keep the scope key outside the serialized journal and its digest.
         tx.execute(
             "INSERT INTO cg_consent_keys(scope, secret) VALUES ($1,

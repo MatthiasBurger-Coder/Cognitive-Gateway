@@ -10,7 +10,7 @@ Create a private random-password file only if absent; validate and start Postgre
 CG_POSTGRES_ENV_FILE overrides ~/.config/cognitive-gateway/postgres.env (XDG_CONFIG_HOME honored).
 Requires Bash, Docker Compose and GNU stat; OpenSSL is required on first start.
 Effects: creates credential directories/file, enforces file mode 600, starts the
-persistent Compose service and waits for health. Existing credentials/data are retained.
+persistent Compose service, waits for health and migrates the database. Existing credentials/data are retained.
 Exit 0: ready/help; 1: dependency/configuration/service failure; 2: usage error.
 HELP
   exit 0
@@ -48,4 +48,36 @@ fi
 
 "$repo_root/operations/postgres/compose.sh" config --quiet
 "$repo_root/operations/postgres/compose.sh" up -d --wait postgres
-echo 'PostgreSQL is healthy. The named Docker volume retains its data across container recreation.'
+runtime_file="${env_file%.env}-runtime.env"
+port="$(sed -n 's/^CG_POSTGRES_PORT=//p' "$env_file")"
+port="${port:-55432}"
+[[ "$port" =~ ^[0-9]+$ ]] || exit 1
+if [[ ! -e "$runtime_file" ]]; then
+  runtime_password="$(openssl rand -hex 32)"
+  (
+    umask 077
+    set -C
+    printf 'CG_POSTGRES_PASSWORD=%s\nCG_POSTGRES_PORT=%s\n' "$runtime_password" "$port" > "$runtime_file"
+  )
+fi
+chmod 600 "$runtime_file"
+runtime_password="$(sed -n 's/^CG_POSTGRES_PASSWORD=//p' "$runtime_file")"
+[[ "$runtime_password" =~ ^[0-9a-f]{64}$ ]] || exit 1
+if ! grep -qx "CG_POSTGRES_PORT=$port" "$runtime_file"; then
+  echo "Update CG_POSTGRES_PORT in $runtime_file to match $env_file." >&2
+  exit 1
+fi
+
+# Keep the password out of command arguments and Compose output.
+{
+  echo "\\set runtime_password '$runtime_password'"
+  bash "$repo_root/operations/postgres/migration.sh"
+} | "$repo_root/operations/postgres/compose.sh" exec -T postgres \
+  psql -Xq -v ON_ERROR_STOP=1 -U cognitive_gateway -d cognitive_gateway
+# Detect a lost or mismatched runtime file without rotating an existing login.
+printf '%s\n' "$runtime_password" | "$repo_root/operations/postgres/compose.sh" exec -T postgres sh -ec '
+  read -r PGPASSWORD
+  export PGPASSWORD
+  exec psql -Xqw -h 127.0.0.1 -U cg_runtime -d cognitive_gateway -c "SELECT version FROM public.cg_schema_version"
+'
+echo "PostgreSQL migrated. Runtime configuration: $runtime_file"

@@ -90,7 +90,7 @@ When source alternatives are registered, the action requires one chosen source;
 unanswered selection produces the persisted structured input question.
 
 The credential file contains a PostgreSQL connection string, for example
-`host=127.0.0.1 sslmode=disable port=55432 user=cognitive_gateway dbname=cognitive_gateway password=...`.
+`host=127.0.0.1 sslmode=disable port=55432 user=cg_runtime dbname=cognitive_gateway password=...`.
 Keep that file outside the checkout with owner-only permissions; only the trusted
 storage adapter reads it. The worker environment remains free of provider keys
 and client authentication state. Start PostgreSQL as described in
@@ -295,8 +295,8 @@ journal unreadable by the new host. Archive those scopes with the old
 reader for audit. Start new sessions in a fresh admitted scope and obtain
 fresh approvals. Do not copy, delete or re-sign grants to resume a run.
 
-The session store uses PostgreSQL's gen_random_uuid() and creates
-`cg_consent_keys` on first use. Restrict its SELECT and INSERT privileges to
+[Migration 003](hard-07-migrations.md) provisions `cg_consent_keys`.
+The session store uses PostgreSQL's gen_random_uuid() to insert the first key per scope. Restrict its SELECT and INSERT privileges to
 the trusted session service and protect backups as credentials. Keep this
 table and `cg_cognitive_journals` together in a consistent backup. Stop
 hosts before restoring both, then restart all hosts. A missing or replaced

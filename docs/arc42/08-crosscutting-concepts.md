@@ -288,3 +288,10 @@ The trusted daemon selects the endpoint and owns the pool. Scope and
 consent remain transaction-level checks. A lease holds one client through
 commit and a replacement connection receives the same transport and timeout
 policy. See the [decision and threat model](../hard-06-database.md).
+
+## PostgreSQL migration ownership (HARD-07, #313)
+
+The [deployment job](../hard-07-migrations.md) serializes schema changes
+in one transaction before replicas start. Runtime uses the restricted
+`cg_runtime` login and checks schema version 3 at each checkout. Journal,
+consent, memory and experience paths perform data operations only.

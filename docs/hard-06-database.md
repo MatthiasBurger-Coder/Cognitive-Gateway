@@ -14,7 +14,7 @@ with session memory and experience so one host has one connection budget.
 ## Operator configuration and migration
 
 Keep credentials in the protected session store file. Use a connection
-string such as `host=db.internal port=5432 dbname=cognitive_gateway user=cognitive_gateway sslmode=require`
+string such as `host=db.internal port=5432 dbname=cognitive_gateway user=cg_runtime sslmode=require`
 with the appropriate password. The driver accepts `require` and the gateway
 enforces verify-full semantics. Omitting sslmode has the same result.
 Use a host matching the certificate SAN. IP literals need IP SANs.

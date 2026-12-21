@@ -142,3 +142,23 @@ fn verified_pool_lifecycle() {
         .get(0);
     assert_eq!(timeout, "5s");
 }
+
+#[test]
+#[ignore = "requires an exclusive disposable cognitive-test-host"]
+fn runtime_rechecks_schema_and_rejects_migration_login() {
+    let admin = env::var("CG_TEST_ADMIN_DATABASE").unwrap();
+    let pool = Database::parse(&env::var("CG_COGNITIVE_TEST_DATABASE").unwrap()).unwrap();
+    let owner = Database::parse(&admin).unwrap();
+    assert_eq!(owner.get().err(), Some(DatabaseError::Schema));
+    pool.get().unwrap();
+    let mut setup = Client::connect(&admin, NoTls).unwrap();
+    for change in [
+        "UPDATE cg_schema_version SET version=2",
+        "UPDATE cg_schema_version SET version=4",
+        "DELETE FROM cg_schema_version",
+        "DROP TABLE cg_schema_version",
+    ] {
+        setup.batch_execute(change).unwrap();
+        assert_eq!(pool.get().err(), Some(DatabaseError::Schema));
+    }
+}
