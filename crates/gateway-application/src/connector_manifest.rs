@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod evidence;
+
 pub const MANIFEST_VERSION: &str = "1.0";
 pub const MAX_MANIFEST_BYTES: usize = 262_144;
 
@@ -146,9 +148,10 @@ fn digest(value: &str) -> bool {
 }
 
 fn canonical<T: Serialize>(value: &T) -> Vec<u8> {
-    // Value maps use lexical key order; v1 contains only ASCII strings and integers.
-    serde_json::to_vec(&serde_json::to_value(value).expect("manifest serialization"))
-        .expect("manifest encoding")
+    // Keep v1 independent of serde_json's preserve_order feature.
+    let mut json = serde_json::to_value(value).expect("manifest serialization");
+    json.sort_all_objects();
+    serde_json::to_vec(&json).expect("manifest encoding")
 }
 
 fn definition_digest(value: &ConnectorManifestDefinition) -> String {
@@ -225,14 +228,40 @@ impl ConnectorManifestDefinition {
     }
 }
 
+// Serde also accepts structs as positional arrays. In v1 only inventory
+// is an array, and each of its entries must itself be a named object.
+fn valid_shape(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => fields.iter().all(|(name, child)| {
+            if name == "inventory" {
+                child
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(valid_shape))
+            } else {
+                valid_shape(child)
+            }
+        }),
+        serde_json::Value::Array(_) => false,
+        _ => true,
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ManifestError> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError::Encoding);
+    }
+    // Decode directly first so duplicate keys cannot collapse into a Value.
+    let parsed = serde_json::from_slice(bytes).map_err(|_| ManifestError::Encoding)?;
+    if !valid_shape(&serde_json::from_slice(bytes).map_err(|_| ManifestError::Encoding)?) {
+        return Err(ManifestError::Encoding);
+    }
+    Ok(parsed)
+}
+
 impl ConnectorManifest {
     /// Parse an untrusted content-addressed envelope; duplicate JSON keys fail.
     pub fn from_json(bytes: &[u8]) -> Result<Self, ManifestError> {
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::Encoding);
-        }
-        let mut envelope: Envelope =
-            serde_json::from_slice(bytes).map_err(|_| ManifestError::Encoding)?;
+        let mut envelope: Envelope = parse(bytes)?;
         envelope.manifest.validate()?;
         if !digest(&envelope.digest) || envelope.digest != definition_digest(&envelope.manifest) {
             return Err(ManifestError::DigestMismatch);
@@ -242,11 +271,7 @@ impl ConnectorManifest {
 
     /// Author a snapshot from a strict definition. Hashing grants no trust or access.
     pub fn from_definition_json(bytes: &[u8]) -> Result<Self, ManifestError> {
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::Encoding);
-        }
-        let mut manifest: ConnectorManifestDefinition =
-            serde_json::from_slice(bytes).map_err(|_| ManifestError::Encoding)?;
+        let mut manifest: ConnectorManifestDefinition = parse(bytes)?;
         manifest.validate()?;
         Ok(Self(Envelope {
             digest: definition_digest(&manifest),

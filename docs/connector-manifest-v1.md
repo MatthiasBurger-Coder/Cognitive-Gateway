@@ -204,3 +204,40 @@ application authorization or parent EPIC-07 completion is claimed.
 
 Port revision 2 adds mandatory [canonical result metadata](connector-result-v1.md);
 port-1 manifests and derived inventory digests require explicit regeneration.
+
+## Authenticated evidence
+
+[ADR-027](adr/ADR-027-manifest-evidence.md) defines the #314 boundary.
+A bare v1 envelope remains valid for identity and compatibility. Anyone
+can recompute its digest. For origin verification use
+`connector_manifest::evidence::ManifestAuthority::verify(envelope, proof)`.
+It requires both documents. No automatic upgrade or unsigned fallback exists.
+
+Use the canonical rules above for both arrays below. Decode JSON escapes
+before validation. Escaped ASCII is equivalent to literal ASCII. Reject
+non-ASCII strings, unpaired surrogates, fractional and exponent notation,
+negative zero and numbers outside u32. Only inventory has set semantics.
+Positional arrays cannot substitute for objects. Array positions in the following transcripts are significant.
+
+- Evidence identity is lowercase hex SHA-256 of
+  `["cg.manifest.identity",1,domain,definition]`.
+- The tag is HMAC-SHA-256 of
+  `["cg.manifest.hmac",1,domain,key_id,identity]`.
+- The detached JSON object has exactly `version` (1), `key_id`, `identity`
+  and `tag` (array of 32 unsigned bytes). Limit input to 1024 bytes.
+  Domain and key IDs follow the manifest identifier grammar.
+
+The trusted host supplies the expected domain and one to eight distinct
+key IDs paired with independently generated 32-byte secrets from its secret
+store. Keep keys out of manifests, prompts, logs and Git. Use separate keys
+per environment and purpose. Validate legacy sources against trusted pins
+before calling `attest`. Never sign input solely because its digest matches.
+For rotation, install the new key on verifiers, move it to the first position
+on issuers, re-attest approved manifests, then remove the retired key from
+all hosts. Revoke compromised keys immediately. Check connector, revision
+and current authorization after verification to prevent rollback or misuse.
+This application API does not change installed connector admission.
+
+Run `cargo test --locked -p gateway-application --test connector_manifest`.
+The HARD-16 matrix requires the authenticated rewrite, replay and rotation
+regression. Release review remains outstanding.
