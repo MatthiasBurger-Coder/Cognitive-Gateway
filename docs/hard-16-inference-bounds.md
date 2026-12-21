@@ -46,3 +46,13 @@ Benchmark representative workloads before raising concurrency or byte caps.
 
 Live provider qualification, hosted CI, PR review, merge and human product,
 architecture and QA/security approvals remain open.
+
+## Integration follow-up
+
+[PR #464](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/464)
+merged before the [foundation job](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/50704616377/job/156461171463)
+reported a missing daemon dependency declaration in the architecture guard.
+The follow-up records the daemon-only gzip dependency in arc42 §5 and tests
+rejection in every inner crate. Both `bash tests/scripts/check-architecture.sh`
+and `python3 -m unittest discover -s tests/architecture -p test_dependencies.py`
+passed locally.

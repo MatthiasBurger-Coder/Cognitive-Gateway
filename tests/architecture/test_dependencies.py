@@ -31,6 +31,17 @@ class DependencyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     guard.check(invalid)
 
+    def test_inference_decompression_stays_in_daemon(self):
+        for package in self.metadata["packages"]:
+            with self.subTest(crate=package["name"]):
+                package["dependencies"] = [{"name": "flate2", "source": "registry+crates.io"}]
+                if package["name"] == "gateway-daemon":
+                    guard.check(self.metadata)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Forbidden dependency"):
+                        guard.check(self.metadata)
+                package["dependencies"] = []
+
     def test_cgsl_application_edge_is_dev_only(self):
         application = next(p for p in self.metadata["packages"] if p["name"] == "gateway-application")
         for kind in [None, "build", "dev"]:
