@@ -99,9 +99,7 @@ fn repository() -> Option<PostgresSessionStore> {
             .as_nanos()
     ))
     .unwrap();
-    Some(PostgresSessionStore::new(
-        CognitiveStore::connect(&connection, scope).unwrap(),
-    ))
+    Some(PostgresSessionStore::new(CognitiveStore::connect(&connection, scope).unwrap()).unwrap())
 }
 fn append(current: &FencedSession) -> JournalAppend {
     let mut next = current.checkpoint.clone();
@@ -344,7 +342,7 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
             );
             if decision == "consume-withdraw" {
                 let mut transition = append(&pending);
-                transition.next.accepted_consent = Some(*grant);
+                transition.next.accepted_consent = Some(grant.evidence().clone());
                 transition.next.pending = None;
                 transition.next.snapshot.pending = None;
                 transition.next.snapshot.state = SessionState::Runnable;
@@ -365,7 +363,7 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
             );
         } else {
             let denied = repo
-                .run(|journal| Ok(ConsentRecordRef(journal.grants[0].reference.clone())))
+                .run(|journal| Ok(journal.grants[0].reference.clone()))
                 .unwrap();
             assert_eq!(
                 repo.consent(&owner(), &denied).unwrap(),
@@ -700,8 +698,10 @@ fn postgres_reopens_semantic_interaction_and_preserves_a_consumed_budget() {
     pause.next.pending = Some(PendingInteraction::Semantic(Box::new(questions)));
     let paused = repo.append(&owner(), pause).unwrap();
     let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
-    let reopen =
-        || PostgresSessionStore::new(CognitiveStore::connect(&connection, scope.clone()).unwrap());
+    let reopen = || {
+        PostgresSessionStore::new(CognitiveStore::connect(&connection, scope.clone()).unwrap())
+            .unwrap()
+    };
     drop(repo);
     let repo = reopen();
     let session = &paused.checkpoint.snapshot.session;
@@ -800,7 +800,8 @@ fn scope_dispatch_backpressure_leaves_the_refused_claim_retryable() {
     let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
     let peer = PostgresSessionStore::new(
         CognitiveStore::connect(&connection, repo.store.scope().clone()).unwrap(),
-    );
+    )
+    .unwrap();
     let (left, right) = std::thread::scope(|threads| {
         let first = threads.spawn(|| repo.append(&owner(), claim(&sessions[7])));
         let second = threads.spawn(|| peer.append(&owner(), claim(&sessions[8])));
@@ -830,5 +831,110 @@ fn scope_dispatch_backpressure_leaves_the_refused_claim_retryable() {
             .budget
             .actions,
         1
+    );
+}
+
+#[test]
+fn postgres_consent_reauthenticates_after_restart_and_rejects_journal_substitution() {
+    let Some(repo) = repository() else { return };
+    let cp = checkpoint(&repo, "signed");
+    let current = repo.create(&CommandId::new("signed").unwrap(), cp).unwrap();
+    let pending = repo.append(&owner(), pause(&current)).unwrap();
+    let id = &pending.checkpoint.snapshot.session;
+    assert_eq!(
+        repo.issue(
+            &owner(),
+            id,
+            &PrincipalId::new("foreign").unwrap(),
+            "approve",
+            100,
+            None
+        ),
+        Err(SessionError::AuthorityDenied)
+    );
+    let reference = ConsentRecordRef(
+        repo.issue(&owner(), id, &owner().principal, "approve", 100, None)
+            .unwrap()
+            .unwrap(),
+    );
+    let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+    let scope = repo.store.scope().clone();
+    let reopen = || {
+        PostgresSessionStore::new(CognitiveStore::connect(&connection, scope.clone()).unwrap())
+            .unwrap()
+    };
+    let peer = reopen();
+    let ConsentStatus::Granted(grant) = peer.consent(&owner(), &reference).unwrap() else {
+        panic!("grant")
+    };
+    let approval = |evidence| {
+        let mut transition = append(&pending);
+        transition.next.accepted_consent = Some(evidence);
+        transition.next.pending = None;
+        transition.next.snapshot.pending = None;
+        transition.next.snapshot.state = SessionState::Runnable;
+        transition
+    };
+    let foreign = ConsentAuthority::new([42; 32])
+        .sign(
+            grant.binding().clone(),
+            owner().principal,
+            GrantState::Granted,
+        )
+        .unwrap();
+    assert_eq!(foreign.record(), grant.record());
+    assert_eq!(
+        repo.append(&owner(), approval(foreign)),
+        Err(SessionError::AuthorityDenied)
+    );
+    repo.append(&owner(), approval(grant.evidence().clone()))
+        .unwrap();
+    assert_eq!(
+        repo.append(&owner(), approval(grant.evidence().clone())),
+        Err(SessionError::StaleRevision)
+    );
+    assert_eq!(
+        peer.run(|j| {
+            j.grants.clear();
+            Ok(())
+        }),
+        Err(SessionError::StorageUnavailable)
+    );
+    assert_eq!(
+        peer.run(|j| {
+            j.sessions[0]
+                .checkpoint
+                .accepted_consent
+                .as_mut()
+                .unwrap()
+                .tag[0] ^= 1;
+            Ok(())
+        }),
+        Err(SessionError::AuthorityDenied)
+    );
+    repo.issue(&owner(), id, &owner().principal, "withdraw", 100, None)
+        .unwrap();
+    assert_eq!(
+        peer.consent(&owner(), &reference).unwrap(),
+        ConsentStatus::Withdrawn
+    );
+    assert_eq!(
+        reopen().consent(&owner(), &reference).unwrap(),
+        ConsentStatus::Withdrawn
+    );
+    // Recompute the outer journal checksum like an independent journal writer.
+    repo.store
+        .transact("task-sessions-v2", &Journal::initial(), |j| {
+            j.grants[0].status = GrantState::Granted;
+            Ok::<_, SessionError>(())
+        })
+        .unwrap();
+    assert_eq!(
+        peer.consent(&owner(), &reference),
+        Err(SessionError::AuthorityDenied)
+    );
+    assert_eq!(
+        reopen().consent(&owner(), &reference),
+        Err(SessionError::AuthorityDenied)
     );
 }

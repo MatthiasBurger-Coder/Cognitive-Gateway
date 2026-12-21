@@ -262,15 +262,13 @@ impl SessionResourceAuthorityPort for GoalClaim {
             if !config.issuers.contains(consent.issuer()) {
                 return Err(SessionError::AuthorityDenied);
             }
-            let live = matches!(
-                self.repository.consent(&cp.owner, consent.record())?,
-                ConsentStatus::Granted(current) if current.as_ref() == consent
-            );
+            let consent =
+                consent.require_live(self.repository.consent(&cp.owner, consent.record())?)?;
             consent.check_dispatch(
                 &effect.action,
                 effect.action.issued_revision.next()?,
                 now_ms()?,
-                !live,
+                false,
             )?;
             self.validate_durable()?;
         }

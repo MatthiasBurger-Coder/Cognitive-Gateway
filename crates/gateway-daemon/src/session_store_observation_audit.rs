@@ -67,7 +67,7 @@ fn digest<T: Serialize>(v: &T) -> Result<ContentDigest, SessionError> {
         &serde_json::to_vec(v).map_err(|_| SessionError::InvalidInput)?,
     ))
 }
-fn now_ms() -> Result<u64, SessionError> {
+pub(super) fn now_ms() -> Result<u64, SessionError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| SessionError::Unavailable)?
@@ -322,15 +322,11 @@ impl PostgresSessionStore {
                         .consent_receipt
                         .as_ref()
                         .is_none_or(|receipt| receipt.as_str() != consent.record().0.digest())
-                        || !journal.grants.iter().any(|grant| {
-                            grant.reference == consent.record().0
-                                && &grant.binding == consent.binding()
-                                && &grant.issuer == consent.issuer()
-                                && grant.status == GrantState::Granted
-                        })
                     {
                         return Err(SessionError::AuthorityDenied);
                     }
+                    let consent =
+                        self.verify_locked(journal, consent, owner, &claim.action, now)?;
                     consent.check_dispatch(
                         &claim.action,
                         claim.action.issued_revision.next()?,

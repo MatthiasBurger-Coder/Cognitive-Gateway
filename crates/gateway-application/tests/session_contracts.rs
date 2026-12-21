@@ -424,15 +424,15 @@ fn clarification_checks_exact_identity_revision_expiry_and_admitted_answer() {
 #[test]
 fn consent_binds_every_authority_input_and_survives_only_its_own_approval_revision() {
     let binding = action();
-    let record = ConsentRecordRef(reference("consent"));
-    let grant = VerifiedConsent::from_trusted_record(
-        record.clone(),
-        binding.clone(),
-        PrincipalId::new("issuer").unwrap(),
+    let grant = crate::consent::verified(binding.clone());
+    let bytes =
+        serde_json::to_vec(&("cg.consent-record/2.0", &binding, &owner().principal)).unwrap();
+    assert_eq!(
+        grant.record().0,
+        content_reference(&format!("grant-{}", binding.pending.as_str()), &bytes).unwrap()
     );
-    assert_eq!(grant.record(), &record);
     assert_eq!(grant.binding(), &binding);
-    assert_eq!(grant.issuer().as_str(), "issuer");
+    assert_eq!(grant.issuer(), &owner().principal);
     assert!(
         grant
             .check_approval(&binding, revision(3), 99, false)
@@ -495,11 +495,7 @@ fn consent_binds_every_authority_input_and_survives_only_its_own_approval_revisi
     }
     let mut overflow = binding;
     overflow.issued_revision = revision(MAX_REVISION);
-    let grant = VerifiedConsent::from_trusted_record(
-        record,
-        overflow.clone(),
-        PrincipalId::new("issuer").unwrap(),
-    );
+    let grant = crate::consent::verified(overflow.clone());
     assert_eq!(
         grant.check_dispatch(&overflow, revision(MAX_REVISION), 99, false),
         Err(SessionError::LimitExceeded)
@@ -812,11 +808,7 @@ fn checkpoints_preserve_full_pending_identity_and_trusted_authority_history() {
     accepted.snapshot.revision = revision(4);
     accepted.snapshot.dispatch = Some(action().dispatch);
     accepted.snapshot.dispatch_knowledge = DispatchKnowledge::Prepared;
-    accepted.accepted_consent = Some(VerifiedConsent::from_trusted_record(
-        ConsentRecordRef(reference("consent")),
-        action(),
-        PrincipalId::new("issuer").unwrap(),
-    ));
+    accepted.accepted_consent = Some(crate::consent::verified(action()).evidence().clone());
     accepted.validate().unwrap();
     for field in ["owner", "session", "run", "dispatch", "issued_revision"] {
         let mut wire = serde_json::to_value(action()).unwrap();
@@ -826,11 +818,11 @@ fn checkpoints_preserve_full_pending_identity_and_trusted_authority_history() {
             _ => wire[field] = json!("other"),
         }
         let mut bad = accepted.clone();
-        bad.accepted_consent = Some(VerifiedConsent::from_trusted_record(
-            ConsentRecordRef(reference("consent")),
-            serde_json::from_value(wire).unwrap(),
-            PrincipalId::new("issuer").unwrap(),
-        ));
+        bad.accepted_consent = Some(
+            crate::consent::verified(serde_json::from_value(wire).unwrap())
+                .evidence()
+                .clone(),
+        );
         assert_eq!(
             bad.validate(),
             Err(SessionError::InvalidInteraction),
@@ -990,4 +982,62 @@ fn conditional_append_refuses_fencing_scope_goal_and_budget_drift() {
         next.validate_against(&terminal),
         Err(SessionError::InvalidState)
     );
+}
+
+#[path = "support/consent.rs"]
+mod consent;
+
+#[test]
+fn consent_verification_rejects_tampering_expiry_foreign_authority_and_replay() {
+    let signer = ConsentAuthority::new([7; 32]);
+    let binding = action();
+    let grant = consent::verified(binding.clone());
+    let row = grant.evidence();
+    let denied = Err(SessionError::AuthorityDenied);
+    let verify = |candidate: &ConsentEvidence| signer.verify(candidate, &owner(), &binding, 99);
+    assert_eq!(verify(row), Ok(grant.clone()));
+    assert_eq!(
+        signer.verify(row, &owner(), &binding, 100),
+        Err(SessionError::ExpiredInteraction)
+    );
+    let mut foreign = owner();
+    foreign.workspace = WorkspaceId::new("other").unwrap();
+    assert_eq!(signer.verify(row, &foreign, &binding, 99), denied);
+    let mut replay = binding.clone();
+    replay.issued_revision = revision(4);
+    assert_eq!(signer.verify(row, &owner(), &replay, 99), denied);
+    let other = ConsentAuthority::new([8; 32]);
+    assert_eq!(other.verify(row, &owner(), &binding, 99), denied);
+    let substitute = other
+        .sign(binding.clone(), owner().principal, GrantState::Granted)
+        .unwrap();
+    assert_eq!(verify(&substitute), denied);
+    assert_eq!(
+        row.require_live(ConsentStatus::Granted(Box::new(
+            other.verify(&substitute, &owner(), &binding, 99).unwrap()
+        ))),
+        denied
+    );
+    for status in [GrantState::Denied, GrantState::Withdrawn] {
+        let mut candidate = signer
+            .sign(binding.clone(), owner().principal, status)
+            .unwrap();
+        assert_eq!(verify(&candidate), denied);
+        candidate.status = GrantState::Granted;
+        assert_eq!(verify(&candidate), denied);
+    }
+    for field in ["tag", "issuer", "reference", "version", "scope"] {
+        let mut candidate = row.clone();
+        match field {
+            "tag" => candidate.tag[0] ^= 1,
+            "issuer" => candidate.issuer = PrincipalId::new("foreign").unwrap(),
+            "reference" => candidate.reference = ConsentRecordRef(reference("other")),
+            "version" => candidate.version += 1,
+            _ => candidate.binding.owner = foreign.clone(),
+        }
+        assert_eq!(verify(&candidate), denied, "{field}");
+    }
+    let mut unsigned = serde_json::to_value(row).unwrap();
+    unsigned.as_object_mut().unwrap().remove("tag");
+    assert!(serde_json::from_value::<ConsentEvidence>(unsigned).is_err());
 }

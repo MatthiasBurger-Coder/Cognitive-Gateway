@@ -536,11 +536,15 @@ fn exact_session_consent_is_checked_before_authorization_and_again_before_the_fi
         authority: content_reference("current-authority", b"native policy").unwrap(),
         expires_at_ms: 200,
     };
-    let grant = VerifiedConsent::from_trusted_record(
-        ConsentRecordRef(content_reference("fixture-consent", b"approved batch").unwrap()),
-        binding.clone(),
-        PrincipalId::new("fixture-issuer").unwrap(),
-    );
+    let signer = gateway_application::sessions::ConsentAuthority::new([5; 32]);
+    let row = signer
+        .sign(
+            binding.clone(),
+            binding.owner.principal.clone(),
+            gateway_application::sessions::GrantState::Granted,
+        )
+        .unwrap();
+    let grant = signer.verify(&row, &binding.owner, &binding, 1).unwrap();
     let active = Authority {
         validations: AtomicUsize::new(0),
         allowed_checks: usize::MAX,

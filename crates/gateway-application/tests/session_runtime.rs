@@ -452,9 +452,8 @@ fn approve(c: &SessionCoordinator<Repository, Host>, s: &SessionSnapshot) -> Ses
     let Some(PendingInteraction::Consent(binding)) = cp.pending else {
         panic!("consent pause required")
     };
-    let reference = ConsentRecordRef(reference("grant"));
-    let grant =
-        VerifiedConsent::from_trusted_record(reference.clone(), *binding, owner().principal);
+    let grant = crate::consent::verified(*binding);
+    let reference = grant.record().clone();
     *c.host.grant.lock().unwrap() = Some(grant);
     c.execute(
         &owner(),
@@ -999,3 +998,6 @@ use mixed_goal_recovery_cases::ConnectorRegistration;
 
 #[path = "support/legacy_default_host_cases.rs"]
 mod legacy_default_host_cases;
+
+#[path = "support/consent.rs"]
+mod consent;

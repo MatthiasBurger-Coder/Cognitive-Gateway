@@ -595,7 +595,7 @@ impl LocalSessionAccess {
         let repository = PostgresSessionStore::new(CognitiveStore::connect(
             connection,
             host.binding.canonical_scope.clone(),
-        )?);
+        )?)?;
         *slot = Some(SelectedSessionStore {
             path: config.store_file.clone(),
             connection: connection.to_owned(),

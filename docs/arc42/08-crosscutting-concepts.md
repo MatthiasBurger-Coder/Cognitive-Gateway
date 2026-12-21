@@ -243,3 +243,14 @@ The successful render retains semantic/invocation/payload digests. This boundary
 requires the still separate #263 authenticated admission host and #269 transports;
 it neither grants dispatch permission nor verifies model output. See the
 [renderer contracts and operator guidance](../model-invocation-contracts.md#deterministic-semantic-renderers--epic-0604-264).
+
+## Session consent
+
+[ADR-024](../adr/ADR-024-consent-verification.md) separates persisted
+decision evidence from the live authorization used by the coordinator.
+The daemon authenticates the operator, selects the PostgreSQL scope key,
+and loads the exact pending or previously accepted action under lock.
+The application verifies the receipt, decision tag, principal, action and
+expiry. Admission and revocation remain live through connector dispatch.
+The database role, key table and rollback controls are part of the trust
+boundary. See [recovery requirements](../shared-session-implementation.md#consent-upgrade-and-recovery-309).

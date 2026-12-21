@@ -47,7 +47,7 @@ pub struct SessionCheckpoint {
     pub budget: SessionBudget,
     pub pending: Option<PendingInteraction>,
     pub semantic_replies: Vec<SemanticReply>,
-    pub accepted_consent: Option<VerifiedConsent>,
+    pub accepted_consent: Option<ConsentEvidence>,
     pub authority_events: Vec<AuthorityEvent>,
     pub selected_source: Option<RecordRef>,
     pub artifact: Option<RecordRef>,

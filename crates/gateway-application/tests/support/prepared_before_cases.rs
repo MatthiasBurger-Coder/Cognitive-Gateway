@@ -1523,15 +1523,9 @@ fn exercise_effect_claim(expected: EffectResult) {
     }
     let effect = stored_pending.effect_claim.unwrap();
     assert_ne!(pending.dispatch, before.dispatch);
-    let consent_record =
-        ConsentRecordRef(content_reference("fixture-effect-grant", b"accepted").unwrap());
-    c.host
-        .grant
-        .replace(Some(VerifiedConsent::from_trusted_record(
-            consent_record.clone(),
-            effect.action.clone(),
-            PrincipalId::new("fixture-issuer").unwrap(),
-        )));
+    let grant = crate::consent::verified(effect.action.clone());
+    let consent_record = grant.record().clone();
+    c.host.grant.replace(Some(grant));
     let approval = SessionCommand::Approve {
         at: at(&pending, "approve-effect"),
         pending: effect.action.pending.clone(),

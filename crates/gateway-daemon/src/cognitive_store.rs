@@ -49,6 +49,38 @@ impl CognitiveStore {
             scope,
         })
     }
+    pub(crate) fn consent_authority(
+        &self,
+    ) -> Result<gateway_application::sessions::ConsentAuthority, StoreError> {
+        let mut client = self.client.lock().map_err(|_| StoreError::Storage)?;
+        let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
+        // Serialize first-time table creation across concurrent session hosts.
+        tx.batch_execute(
+            "SELECT pg_advisory_xact_lock(hashtext('cg_consent_keys'));
+            CREATE TABLE IF NOT EXISTS cg_consent_keys (
+                scope TEXT PRIMARY KEY, secret BYTEA NOT NULL CHECK (octet_length(secret) = 32))",
+        )
+        .map_err(|_| StoreError::Storage)?;
+        // Keep the scope key outside the serialized journal and its digest.
+        tx.execute(
+            "INSERT INTO cg_consent_keys(scope, secret) VALUES ($1,
+                uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()))
+             ON CONFLICT (scope) DO NOTHING",
+            &[&self.scope.as_str()],
+        )
+        .map_err(|_| StoreError::Storage)?;
+        let secret: Vec<u8> = tx
+            .query_one(
+                "SELECT secret FROM cg_consent_keys WHERE scope=$1",
+                &[&self.scope.as_str()],
+            )
+            .map_err(|_| StoreError::Storage)?
+            .try_get(0)
+            .map_err(|_| StoreError::Storage)?;
+        let key = secret.try_into().map_err(|_| StoreError::Storage)?;
+        tx.commit().map_err(|_| StoreError::Storage)?;
+        Ok(gateway_application::sessions::ConsentAuthority::new(key))
+    }
     pub fn scope(&self) -> &ContextScopeId {
         &self.scope
     }

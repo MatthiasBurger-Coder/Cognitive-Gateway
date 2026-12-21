@@ -20,21 +20,6 @@ impl From<StoreError> for SessionError {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Grant {
-    reference: RecordRef,
-    binding: ActionBinding,
-    issuer: PrincipalId,
-    status: GrantState,
-}
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum GrantState {
-    Granted,
-    Denied,
-    Withdrawn,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Checkpoint {
     owner: OwnerBinding,
     intent: Intent,
@@ -60,7 +45,7 @@ struct Checkpoint {
     pending: Option<PendingWire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     semantic_replies: Vec<SemanticReply>,
-    accepted_consent: Option<Grant>,
+    accepted_consent: Option<ConsentEvidence>,
     authority_events: Vec<EventWire>,
     selected_source: Option<RecordRef>,
     artifact: Option<RecordRef>,
@@ -200,12 +185,7 @@ impl Checkpoint {
                 PendingInteraction::Consent(a) => PendingWire::Consent(a.clone()),
             }),
             semantic_replies: c.semantic_replies.clone(),
-            accepted_consent: c.accepted_consent.as_ref().map(|g| Grant {
-                reference: g.record().0.clone(),
-                binding: g.binding().clone(),
-                issuer: g.issuer().clone(),
-                status: GrantState::Granted,
-            }),
+            accepted_consent: c.accepted_consent.clone(),
             authority_events: c
                 .authority_events
                 .iter()
@@ -277,13 +257,7 @@ impl Checkpoint {
                 PendingWire::Consent(a) => PendingInteraction::Consent(a.clone()),
             }),
             semantic_replies: self.semantic_replies.clone(),
-            accepted_consent: self.accepted_consent.as_ref().map(|g| {
-                VerifiedConsent::from_trusted_record(
-                    ConsentRecordRef(g.reference.clone()),
-                    g.binding.clone(),
-                    g.issuer.clone(),
-                )
-            }),
+            accepted_consent: self.accepted_consent.clone(),
             authority_events: self
                 .authority_events
                 .iter()
@@ -350,7 +324,7 @@ struct Journal {
     sessions: Vec<StoredSession>,
     commands: Vec<Ledger>,
     records: Vec<Record>,
-    grants: Vec<Grant>,
+    grants: Vec<ConsentEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     observation_policy_audits: Vec<ObservationPolicyAudit>,
 }
@@ -365,7 +339,11 @@ impl Journal {
             observation_policy_audits: vec![],
         }
     }
-    fn validate(&self, scope: &ContextScopeId) -> Result<(), SessionError> {
+    fn validate(
+        &self,
+        scope: &ContextScopeId,
+        authority: &ConsentAuthority,
+    ) -> Result<(), SessionError> {
         if self.schema_version != 2
             || self.sessions.len() > 64
             || self.commands.len() > 4096
@@ -382,15 +360,18 @@ impl Journal {
             if typed.checkpoint.goal.scope() != scope {
                 return Err(SessionError::StorageUnavailable);
             }
-            if typed.checkpoint.effect_claim.is_some()
-                && let Some(accepted) = &typed.checkpoint.accepted_consent
-                && !self.grants.iter().any(|row| {
-                    row.reference == accepted.record().0
-                        && &row.binding == accepted.binding()
-                        && &row.issuer == accepted.issuer()
-                })
-            {
-                return Err(SessionError::StorageUnavailable);
+            if let Some(accepted) = &typed.checkpoint.accepted_consent {
+                authority.authenticate(accepted)?;
+                if accepted.status != GrantState::Granted
+                    || !self.grants.iter().any(|row| {
+                        row.reference == accepted.reference
+                            && row.binding == accepted.binding
+                            && row.issuer == accepted.issuer
+                            && row.status != GrantState::Denied
+                    })
+                {
+                    return Err(SessionError::StorageUnavailable);
+                }
             }
             if s.checkpoint
                 .snapshot
@@ -507,7 +488,7 @@ impl Journal {
                 )
                 .map_err(|_| SessionError::StorageUnavailable)?;
                 if !self.grants.iter().any(|grant| {
-                    grant.reference == step.consent.0 && grant.binding == step.effect.action
+                    grant.reference == step.consent && grant.binding == step.effect.action
                 }) {
                     return Err(SessionError::StorageUnavailable);
                 }
@@ -627,24 +608,15 @@ impl Journal {
         }
         observation_audit::validate(self, scope)?;
         for (i, grant) in self.grants.iter().enumerate() {
-            let bytes =
-                serde_json::to_vec(&("cg.consent-record/2.0", &grant.binding, &grant.issuer))
-                    .map_err(|_| SessionError::StorageUnavailable)?;
-            if content_reference(&format!("grant-{}", grant.binding.pending.as_str()), &bytes)?
-                != grant.reference
-                || grant.binding.issued_revision.value() == 0
-                || grant.binding.expires_at_ms == 0
-                || grant.binding.expires_at_ms > MAX_REVISION
-                || self.grants[..i].iter().any(|prior| {
-                    prior.reference == grant.reference && prior.binding.owner == grant.binding.owner
-                })
-                || !self.sessions.iter().any(|session| {
-                    session.checkpoint.owner == grant.binding.owner
-                        && session.checkpoint.snapshot.session == grant.binding.session
-                        && session.checkpoint.snapshot.run == grant.binding.run
-                        && session.checkpoint.snapshot.revision >= grant.binding.issued_revision
-                })
-            {
+            authority.authenticate(grant)?;
+            if self.grants[..i].iter().any(|prior| {
+                prior.reference == grant.reference && prior.binding.owner == grant.binding.owner
+            }) || !self.sessions.iter().any(|session| {
+                session.checkpoint.owner == grant.binding.owner
+                    && session.checkpoint.snapshot.session == grant.binding.session
+                    && session.checkpoint.snapshot.run == grant.binding.run
+                    && session.checkpoint.snapshot.revision >= grant.binding.issued_revision
+            }) {
                 return Err(SessionError::StorageUnavailable);
             }
         }
@@ -660,14 +632,16 @@ impl Journal {
 #[derive(Clone)]
 pub struct PostgresSessionStore {
     store: CognitiveStore,
+    consent_authority: Arc<ConsentAuthority>,
     verified_journal: Arc<Mutex<Option<(String, Journal)>>>,
 }
 impl PostgresSessionStore {
-    pub fn new(store: CognitiveStore) -> Self {
-        Self {
+    pub fn new(store: CognitiveStore) -> Result<Self, SessionError> {
+        Ok(Self {
+            consent_authority: Arc::new(store.consent_authority()?),
             store,
             verified_journal: Arc::default(),
-        }
+        })
     }
     fn read<R>(
         &self,
@@ -690,7 +664,7 @@ impl PostgresSessionStore {
             }
             let journal: Journal =
                 serde_json::from_str(payload).map_err(|_| SessionError::StorageUnavailable)?;
-            journal.validate(self.store.scope())?;
+            journal.validate(self.store.scope(), &self.consent_authority)?;
             let result = operation(&journal);
             *verified = Some((digest.to_owned(), journal));
             result
@@ -702,13 +676,27 @@ impl PostgresSessionStore {
     ) -> Result<R, SessionError> {
         self.store
             .transact("task-sessions-v2", &Journal::initial(), |journal| {
-                journal.validate(self.store.scope())?;
+                journal.validate(self.store.scope(), &self.consent_authority)?;
                 let result = operation(journal)?;
-                journal.validate(self.store.scope())?;
+                journal.validate(self.store.scope(), &self.consent_authority)?;
                 Ok(result)
             })
     }
-    pub fn consent(
+    fn verify_locked(
+        &self,
+        journal: &Journal,
+        evidence: &ConsentEvidence,
+        owner: &OwnerBinding,
+        action: &ActionBinding,
+        now: u64,
+    ) -> Result<VerifiedConsent, SessionError> {
+        if !journal.grants.contains(evidence) {
+            return Err(SessionError::AuthorityDenied);
+        }
+        self.consent_authority.verify(evidence, owner, action, now)
+    }
+
+    pub(crate) fn consent(
         &self,
         owner: &OwnerBinding,
         reference: &ConsentRecordRef,
@@ -717,15 +705,29 @@ impl PostgresSessionStore {
             let g = j
                 .grants
                 .iter()
-                .find(|g| g.binding.owner == *owner && g.reference == reference.0)
+                .find(|g| g.binding.owner == *owner && &g.reference == reference)
                 .ok_or(SessionError::Unavailable)?;
             Ok(match g.status {
                 GrantState::Granted => {
-                    ConsentStatus::Granted(Box::new(VerifiedConsent::from_trusted_record(
-                        reference.clone(),
-                        g.binding.clone(),
-                        g.issuer.clone(),
-                    )))
+                    let cp = &j.sessions[j.index(owner, &g.binding.session)?].checkpoint;
+                    if cp.snapshot.state.terminal() {
+                        return Err(SessionError::AuthorityDenied);
+                    }
+                    let expected = match (&cp.pending, &cp.accepted_consent) {
+                        (Some(PendingWire::Consent(action)), None)
+                            if cp.snapshot.revision == action.issued_revision =>
+                        {
+                            action.as_ref()
+                        }
+                        (_, Some(accepted)) if accepted == g => accepted.binding(),
+                        _ => return Err(SessionError::InvalidInteraction),
+                    };
+                    ConsentStatus::Granted(Box::new(self.consent_authority.verify(
+                        g,
+                        owner,
+                        expected,
+                        observation_audit::now_ms()?,
+                    )?))
                 }
                 GrantState::Denied => ConsentStatus::Denied,
                 GrantState::Withdrawn => ConsentStatus::Withdrawn,
@@ -734,7 +736,7 @@ impl PostgresSessionStore {
     }
     /// The caller authenticates an allowed issuer through the trusted host. This
     /// operation is intentionally absent from the MCP command surface.
-    pub fn issue(
+    pub(crate) fn issue(
         &self,
         owner: &OwnerBinding,
         session: &SessionId,
@@ -743,6 +745,10 @@ impl PostgresSessionStore {
         now: u64,
         expected: Option<&PendingRef>,
     ) -> Result<Option<RecordRef>, SessionError> {
+        if issuer != &owner.principal {
+            return Err(SessionError::AuthorityDenied);
+        }
+        let authority = &self.consent_authority;
         self.run(|j| {
             let i = j.index(owner, session)?;
             let current = j.sessions[i].typed()?;
@@ -764,7 +770,8 @@ impl PostgresSessionStore {
                     .ok_or(SessionError::Unavailable)?;
                 // Authority audit remains live while the task's terminal snapshot,
                 // revision and immutable verification receipt remain historical.
-                grant.status = GrantState::Withdrawn;
+                *grant =
+                    authority.sign(grant.binding.clone(), issuer.clone(), GrantState::Withdrawn)?;
                 return Ok(None);
             }
             let binding = match (
@@ -794,8 +801,8 @@ impl PostgresSessionStore {
                     .iter_mut()
                     .find(|g| g.binding == binding && g.status == GrantState::Granted)
                     .ok_or(SessionError::Unavailable)?;
-                g.status = status;
-                withdrawn_reference = Some(ConsentRecordRef(g.reference.clone()));
+                *g = authority.sign(binding.clone(), issuer.clone(), status)?;
+                withdrawn_reference = Some(g.reference.clone());
             } else {
                 if j.grants.iter().any(|g| g.binding == binding) {
                     return Err(SessionError::Duplicate);
@@ -803,16 +810,9 @@ impl PostgresSessionStore {
                 if j.grants.len() == 4096 {
                     return Err(SessionError::LimitExceeded);
                 }
-                let bytes = serde_json::to_vec(&("cg.consent-record/2.0", &binding, issuer))
-                    .map_err(|_| SessionError::InvalidInput)?;
-                let reference =
-                    content_reference(&format!("grant-{}", binding.pending.as_str()), &bytes)?;
-                j.grants.push(Grant {
-                    reference: reference.clone(),
-                    binding: binding.clone(),
-                    issuer: issuer.clone(),
-                    status,
-                });
+                let row = authority.sign(binding.clone(), issuer.clone(), status)?;
+                let reference = row.reference.0.clone();
+                j.grants.push(row);
                 if status == GrantState::Granted {
                     return Ok(Some(reference));
                 }
@@ -957,6 +957,16 @@ impl SessionJournalPort for PostgresSessionStore {
                 return Err(SessionError::Duplicate);
             }
             transition.validate_against(&current)?;
+            if let Some(evidence) = &transition.next.accepted_consent
+                && current.checkpoint.accepted_consent.as_ref() != Some(evidence)
+            {
+                let Some(PendingInteraction::Consent(action)) = &current.checkpoint.pending else {
+                    return Err(SessionError::InvalidInteraction);
+                };
+                let now = observation_audit::now_ms()?;
+                self.verify_locked(j, evidence, owner, action, now)?
+                    .check_approval(action, transition.expected_revision, now, false)?;
+            }
             let checkpoint = checked_checkpoint(&transition.next)?;
             const MAX_IN_FLIGHT_PER_SCOPE: usize = 8;
             if transition.next.snapshot.state == SessionState::Dispatching
