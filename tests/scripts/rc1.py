@@ -49,10 +49,10 @@ MATRIX = [
      "test_mixed_index_hidden_by_clean_worktree", "Local hook bypass"),
     (322, 0, "Release", ".github/workflows/rust.yml:1", "HEAD", "rc1",
      "test_false_green", "Repository review and CI trust"),
-    (365, 1, "Model exposure/auth", MODEL+"420", None, "probe", "bind", "Remote unauthenticated inference"),
-    (365, 1, "Model concurrency", MODEL+"420", None, "probe", "threads", "Unbounded request threads"),
-    (365, 1, "Registry contention", MODEL+"385", None, "probe", "lock", "Inference under exclusive lock"),
-    (365, 1, "HTTP status", MODEL+"390", None, "probe", "status", "Server faults reported as client errors"),
+    (365, 1, "Model exposure/auth", MODEL+"420", "fe65ef6f5ec2bfe1a9aaedd6432feea3573de876", "model_ingress", "test_bind", "Remote unauthenticated inference"),
+    (365, 1, "Model concurrency", MODEL+"420", "fe65ef6f5ec2bfe1a9aaedd6432feea3573de876", "model_ingress", "test_threads", "Unbounded request threads"),
+    (365, 1, "Registry contention", MODEL+"385", "fe65ef6f5ec2bfe1a9aaedd6432feea3573de876", "model_ingress", "test_lock", "Inference under exclusive lock"),
+    (365, 1, "HTTP status", MODEL+"390", "fe65ef6f5ec2bfe1a9aaedd6432feea3573de876", "model_ingress", "test_status", "Server faults reported as client errors"),
     (381, 2, "Toolchain", "README.md:29,Cargo.toml:18", "HEAD", "rc1", "test_toolchain_contract", "Toolchain or lockfile drift"),
 ]
 
@@ -77,17 +77,10 @@ def toolchain_contract(root=Path(".")):
     return True
 
 
-def probes():
-    source = Path("services/local-model/service.py").read_text(encoding="utf-8")
-    return {
-        "bind": "0.0.0.0" in source,
-        "threads": "ThreadingHTTPServer((" in source,
-        "lock": "with Registry().locked() as registry:\n                self.respond(200, operation(registry))" in source,
-        "status": "OSError) as error:\n            self.respond(400" in source,
-    }
-
-
 def command(suite, names):
+    if suite == "model_ingress":
+        return [sys.executable, "-m", "unittest", "discover", "-v", "-s", "tests/local-model",
+                "-p", "test_ingress.py", "-b"]
     if suite in ("dependencies", "format", "rc1"):
         return [sys.executable, "-m", "unittest", "discover", "-v", "-s", "tests/architecture",
                 "-p", f"test_{suite}.py"]
@@ -106,7 +99,7 @@ def passed(output, name):
 
 def regressions():
     results = {}
-    for suite in sorted({row[5] for row in MATRIX} - {"probe", "quality"}):
+    for suite in sorted({row[5] for row in MATRIX} - {"quality"}):
         names = [row[6] for row in MATRIX if row[5] == suite]
         try:
             proc = subprocess.run(command(suite, names), stdout=subprocess.PIPE,
@@ -162,16 +155,14 @@ def implementation(fix):
     return commit
 
 
-def decide(results, quality, observed, policy, today):
+def decide(results, quality, policy, today):
     rows, blockers = [], []
     for issue, priority, boundary, location, fix, suite, test, risk in MATRIX:
-        key = f"HARD-{issue-306:02}" if issue <= 322 else ("HARD-18" if issue == 381 else "HARD-17-"+test)
+        key = f"HARD-{issue-306:02}" if issue <= 322 else ("HARD-18" if issue == 381 else "HARD-17-"+test.removeprefix("test_"))
         evidence = results.get(test) is True
         if suite == "quality":
             evidence = quality
-        if suite == "probe":
-            evidence = observed.get(test) is True
-        state = "confirmed" if suite == "probe" and evidence else "reported"
+        state = "reported"
         commit = None
         if fix:
             commit = implementation(fix)
@@ -220,8 +211,8 @@ def main():
     if token:
         os.environ["GH_TOKEN"] = token
     now = datetime.now(timezone.utc)
-    rows, blockers = decide(results, args.quality == "success", probes(), policy, now.date())
-    failed = [row["id"] for row in rows if row["suite"] != "probe" and not row["evidence"]]
+    rows, blockers = decide(results, args.quality == "success", policy, now.date())
+    failed = [row["id"] for row in rows if not row["evidence"]]
     report = dict(version=1, profile="full", audit=AUDIT, epic=306, related=[223, 271, 357],
                   mode="release" if args.release else "regression",
                   candidate=git("rev-parse", "HEAD"), run=args.run, timestamp=now.isoformat(),

@@ -1,0 +1,42 @@
+RCA-365 / E-k0-1 / direct instrumented CPU qualification
+Command: bash tests/scripts/qualify-ollama-cancellation.sh
+Exit: 0
+545d9087c5ae034e7b9b00319697bd6b7c8c9dc1a243ed17799d537055b07f17  tests/scripts/qualify-ollama-cancellation.sh
+0f769f4acb775d01b781ac342c19cbe4c5d91c192da9ebd891fd82799f966db1  tests/scripts/ollama-k0/trace.patch
+Output (module download progress omitted)
+source.tar.gz: OK
+patching file runner/llamarunner/runner.go
+runner/llamarunner/runner.go: OK
+all modules verified
+source=5994e8e8fdaca3815d5a49f27d3fab33ac9ef51f runtime=ollama/ollama:0.11.10@sha256:a5409cb903d30f9cd67e9f430dd336ddc9274e16fd78f75b675c42065991b4fd builder=golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac
+a09d000f66a150734816fd053f6a47bd41c3455f8339c5e3140d27c015ed0552  ollama
+e71779cda39f977d8f8bceeb5e2fa289a1db65185adbd41aaf77aa30782b77d6  probe
+6f73c3a33cb953c7c2ce3159fc978704d38bd6ac52c92a0952cfab921c89b52d  k0/main.go
+e33d379aec164a1f983bb7252119dacd2ee38d1519b3e43d17eddb645914070b  runner/llamarunner/runner.go
+2026-12-21T17:49:17Z
+/models/manifests/registry.ollama.ai/library/qwen3/1.7b: OK
+/models/blobs/sha256-517ccaff02fe9f99718ab2f478e611aa2813c36263eeed86c2427bc122d14ad8: OK
+/models/blobs/sha256-3d0b790534fe4b79525fc3692950408dca41171676ed7e21db57af5c65ef6ab6: OK
+/models/blobs/sha256-ae370d884f108d16e7cc8fd5259ebc5773a0afa6e078b11f4ed7e39a27e0dfc4: OK
+/models/blobs/sha256-d18a5cc71b84bc4af394a31116bd3932b42241de70c77d2b76d69a314ec8aa12: OK
+/models/blobs/sha256-cff3f395ef3756ab63e58b0ad1b32bb6f802905cae1472e6a12034e4246fbbdb: OK
+chat warmup pid=45 slot=0 seq=1 begin_ns=30915998961900 start_ns=30917683674596 first_ns=30918244911195 trigger_ns=0 release_ns=30918363977192 reason=1 tokens=4 limit=4
+chat control pid=45 slot=0 seq=2 begin_ns=30918364824015 start_ns=30918434310332 first_ns=30918474126937 trigger_ns=0 release_ns=30928983540143 reason=1 tokens=256 limit=256
+chat disconnect pid=45 slot=0 seq=3 begin_ns=30928984384344 start_ns=30929056811681 first_ns=30929100601895 trigger_ns=30929602139117 release_ns=30929626864891 reason=2 tokens=14 limit=256
+chat recovery pid=45 slot=0 seq=4 begin_ns=30929627083502 start_ns=30929694478019 first_ns=30929733531115 trigger_ns=0 release_ns=30929811284921 reason=1 tokens=3 limit=3
+release_ms=24 recovered_ms=209
+chat deadline pid=45 slot=0 seq=5 begin_ns=30929812110700 start_ns=30929879948082 first_ns=30929919138329 trigger_ns=30931312110700 release_ns=30931517710836 reason=2 tokens=41 limit=256
+chat recovery pid=45 slot=0 seq=6 begin_ns=30931519356210 start_ns=30931588753203 first_ns=30931627866462 trigger_ns=0 release_ns=30931716631956 reason=1 tokens=3 limit=3
+release_ms=205 recovered_ms=405
+generate warmup pid=45 slot=0 seq=7 begin_ns=30931717307534 start_ns=30931787534341 first_ns=30931829893611 trigger_ns=0 release_ns=30931952653280 reason=1 tokens=4 limit=4
+generate control pid=45 slot=0 seq=8 begin_ns=30931955742416 start_ns=30932027751353 first_ns=30932067279266 trigger_ns=0 release_ns=30942598620546 reason=1 tokens=256 limit=256
+generate disconnect pid=45 slot=0 seq=9 begin_ns=30942601799841 start_ns=30942674413008 first_ns=30942718890524 trigger_ns=30943220499048 release_ns=30943329543669 reason=2 tokens=16 limit=256
+generate recovery pid=45 slot=0 seq=10 begin_ns=30943330769422 start_ns=30943402764871 first_ns=30943441618560 trigger_ns=0 release_ns=30943523161793 reason=1 tokens=3 limit=3
+release_ms=109 recovered_ms=305
+generate deadline pid=45 slot=0 seq=11 begin_ns=30943526130974 start_ns=30943595337088 first_ns=30943634779121 trigger_ns=30945026130974 release_ns=30945034370939 reason=2 tokens=36 limit=256
+generate recovery pid=45 slot=0 seq=12 begin_ns=30945034487168 start_ns=30945103939086 first_ns=30945145062821 trigger_ns=0 release_ns=30945225257255 reason=1 tokens=3 limit=3
+release_ms=8 recovered_ms=202
+verified_pid=45 sequences=12
+time=2026-12-21T17:49:22.532Z level=DEBUG source=sched.go:485 msg="finished setting up" runner.name=registry.ollama.ai/library/qwen3:1.7b runner.inference=cpu runner.devices=1 runner.size="1.4 GiB" runner.vram="0 B" runner.parallel=1 runner.pid=45 runner.model=/models/blobs/sha256-3d0b790534fe4b79525fc3692950408dca41171676ed7e21db57af5c65ef6ab6 runner.num_ctx=2048
+2026-12-21T17:49:50Z
+K0 PASS (instrumented CPU runner)

@@ -83,3 +83,14 @@ Record a matching entry under `waivers` keyed by that same ID. Include
 The runner reads the review through GitHub CLI. An unavailable, dismissed,
 future, expired, wrong-owner or mismatched approval grants no exception.
 Review compensating controls again for each candidate.
+
+## HARD-17 candidate evidence
+
+The four historical source probes have been replaced by named HTTP boundary
+regressions in `tests/local-model/test_ingress.py`. Each row requires the
+reviewed implementation ancestor, its own successful test and the quality
+result. All tests in that module must execute successfully. Keep the stable
+IDs HARD-17-bind, HARD-17-threads, HARD-17-lock and HARD-17-status for policy
+and evidence lookup. The live diagnostic tests and deployment limitations
+are recorded in [RCA-365](incident-resolutions/RCA-365.md). The component
+gate alone does not establish model qualification or production readiness.

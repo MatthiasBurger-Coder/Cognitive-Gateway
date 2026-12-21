@@ -27,7 +27,7 @@ class ReleaseGate(unittest.TestCase):
     def evaluate(self, quality=True):
         with (patch.object(gate, "implementation", return_value="a"*40),
               patch.object(gate, "approved", side_effect=lambda key, r: r["approval"] == self.record["approval"])):
-            return gate.decide(self.results, quality, {}, self.policy, self.today)[1]
+            return gate.decide(self.results, quality, self.policy, self.today)[1]
 
     def test_toolchain_contract(self):
         self.assertTrue(gate.toolchain_contract(ROOT))
@@ -111,7 +111,6 @@ class ReleaseGate(unittest.TestCase):
               patch.object(gate, "git", return_value="a"*40),
               patch.object(gate, "toolchain_builds") as builds,
               patch.object(gate, "toolchain_contract", return_value=True),
-              patch.object(gate, "probes", return_value={}),
               patch.object(gate.os, "environ", {})):
             policy = Path("docs/rc1-policy.json")
             policy.parent.mkdir()
@@ -128,13 +127,15 @@ class ReleaseGate(unittest.TestCase):
                 builds.return_value["stable"] = True
                 self.assertEqual(gate.main(), 0)
                 args.append("--release")
+                self.assertEqual(gate.main(), 0)
+                self.results.pop("test_bind")
                 self.assertEqual(gate.main(), 1)
             data = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(data["decision"], "BLOCK")
             self.assertEqual(data["mode"], "release")
             self.assertIn("HARD-17-bind", data["blockers"])
             self.assertNotIn("HARD-08", data["blockers"])
-            self.assertEqual(data["regressions"], [])
+            self.assertEqual(data["regressions"], ["HARD-17-bind"])
 
     def test_failed_process_cannot_supply_positive_evidence(self):
         with patch.object(gate.subprocess, "run") as run:
@@ -150,8 +151,11 @@ class ReleaseGate(unittest.TestCase):
                 self.assertEqual(priority, 0)
             elif issue in (310, 311, 312, 313, 314, 315, 317, 365):
                 self.assertEqual(priority, 1)
-        self.assertCountEqual(self.evaluate(), ["HARD-17-bind", "HARD-17-threads",
-                                                "HARD-17-lock", "HARD-17-status"])
+        self.assertEqual(self.evaluate(), [])
+        for name in ("bind", "threads", "lock", "status"):
+            self.results["test_" + name] = False
+            self.assertEqual(self.evaluate(), ["HARD-17-" + name])
+            self.results["test_" + name] = True
 
     def test_waivers_are_scoped_and_expire(self):
         # Exercise the P1 waiver path with missing manifest evidence.
