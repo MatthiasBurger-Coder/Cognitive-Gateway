@@ -102,12 +102,29 @@ Session state and evidence stay authoritative in the shared store.
 
 [Diagram checks](../../tests/architecture/test_ingress.py) compare the current
 edges with Rust call sites and catalog registration. They are static evidence.
-Run from the repository root with the following commands.
+The [local verification record](#local-verification-record) identifies the
+tested revision. Reproduce from the repository root with the following commands.
 
 ```sh
 python3 -m unittest discover -s tests/architecture -p test_ingress.py
 cargo test --locked -p gateway-application --test inspection_language --test semantic_planning --test session_runtime
 ```
+
+### Local verification record
+
+On 2026-12-21 the source and tests at Git revision
+`06383f9d86e07d404dc38b9c291e34ac36bc3617` passed the following checks on
+Ubuntu under WSL (Python 3.14.4, rustc 1.98.0).
+
+| Suite | Passed | Failed |
+|---|---:|---:|
+| test_ingress | 3 | 0 |
+| inspection_language | 5 | 0 |
+| semantic_planning | 5 | 0 |
+| session_runtime | 65 | 0 |
+
+These are direct local runs. Verification memory was unavailable.
+No live host, database or production credentials were required.
 
 Production qualification remains blocked on #359–#362 and
 [#363](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/363).
