@@ -414,10 +414,10 @@ impl SessionEffectClaim {
         }
         if let Some(report) = &self.report {
             if self.claim_revision.is_none()
-                || !matches!(
+                || !(matches!(
                     snapshot.state,
                     SessionState::Failed | SessionState::OutcomeUnknown | SessionState::Completed
-                ) && !(snapshot.state == SessionState::Dispatching && self.readback.is_some())
+                ) || snapshot.state == SessionState::Dispatching && self.readback.is_some())
                 || (snapshot.state == SessionState::Failed && self.after.is_none())
                     != report.no_effect()
             {
@@ -566,10 +566,10 @@ impl SessionEffectClaim {
                 let mut expected = previous_claim.clone();
                 expected.after = completed.effect.after.clone();
                 if expected != completed.effect
-                    || !previous_claim
+                    || previous_claim
                         .readback
                         .as_ref()
-                        .is_some_and(|read| read.revision.is_some())
+                        .is_none_or(|read| read.revision.is_none())
                     || previous.prepared_before.as_ref() != Some(&completed.before)
                     || previous.model_proposal.as_ref() != Some(&completed.proposal)
                     || previous

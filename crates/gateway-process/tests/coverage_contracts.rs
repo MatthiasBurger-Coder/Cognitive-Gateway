@@ -651,10 +651,7 @@ fn instance_lifecycle_and_application_projections_are_observable() {
         instance.add_context_reference(" ").unwrap_err().code(),
         "INVALID_CONTEXT_REFERENCE"
     );
-    assert_eq!(
-        instance.add_context_reference("input:snapshot").unwrap(),
-        ()
-    );
+    instance.add_context_reference("input:snapshot").unwrap();
     assert_eq!(
         instance.context_references().iter().next().unwrap(),
         "input:snapshot"

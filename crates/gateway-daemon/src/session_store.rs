@@ -539,17 +539,16 @@ impl Journal {
                     .iter()
                     .filter(|session| {
                         session.checkpoint.owner == r.owner
-                            && session
+                            && (session
                                 .checkpoint
                                 .prepared_before
                                 .as_ref()
                                 .is_some_and(|before| before.record == r.reference)
-                            || session.checkpoint.owner == r.owner
-                                && session
+                                || session
                                     .checkpoint
                                     .completed_steps
                                     .iter()
-                                    .any(|step| step.before.record == r.reference)
+                                    .any(|step| step.before.record == r.reference))
                     })
                     .count()
                     != 1
@@ -562,18 +561,15 @@ impl Journal {
                     .iter()
                     .filter(|session| {
                         session.checkpoint.owner == r.owner
-                            && session
+                            && (session
                                 .checkpoint
                                 .model_proposal
                                 .as_ref()
                                 .and_then(|model| model.result.as_ref())
                                 == Some(&r.reference)
-                            || session.checkpoint.owner == r.owner
-                                && session
-                                    .checkpoint
-                                    .completed_steps
-                                    .iter()
-                                    .any(|step| step.proposal.result.as_ref() == Some(&r.reference))
+                                || session.checkpoint.completed_steps.iter().any(|step| {
+                                    step.proposal.result.as_ref() == Some(&r.reference)
+                                }))
                     })
                     .count()
                     != 1
@@ -586,19 +582,18 @@ impl Journal {
                     .iter()
                     .filter(|session| {
                         session.checkpoint.owner == r.owner
-                            && session
+                            && (session
                                 .checkpoint
                                 .effect_claim
                                 .as_ref()
                                 .and_then(|effect| effect.after.as_ref())
                                 .is_some_and(|after| after.record == r.reference)
-                            || session.checkpoint.owner == r.owner
-                                && session.checkpoint.completed_steps.iter().any(|step| {
+                                || session.checkpoint.completed_steps.iter().any(|step| {
                                     step.effect
                                         .after
                                         .as_ref()
                                         .is_some_and(|after| after.record == r.reference)
-                                })
+                                }))
                     })
                     .count()
                     != 1

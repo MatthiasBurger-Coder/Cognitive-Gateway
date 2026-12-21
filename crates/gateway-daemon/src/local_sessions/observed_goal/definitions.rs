@@ -611,10 +611,10 @@ impl ReadonlyRuntimeAdmission {
                     .goal_reads
                     .iter()
                     .any(|route| route.read.mapping_reference == record.reference)
-                    && !self
+                    && self
                         .complete_before
                         .as_ref()
-                        .is_some_and(|world| world.read.mapping_reference == record.reference)
+                        .is_none_or(|world| world.read.mapping_reference != record.reference)
             {
                 return Err(SessionError::AuthorityDenied);
             }

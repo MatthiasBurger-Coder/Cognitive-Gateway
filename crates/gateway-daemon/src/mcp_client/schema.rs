@@ -8,8 +8,8 @@ pub(super) fn validate(schema: &Value) -> Result<(), Error> {
     let object = schema.as_object().ok_or(Error::Schema)?;
     let is_object = schema["type"] == "object";
     if object.keys().any(|k| {
-        !matches!(k.as_str(), "type" | "description" | "title" | "$schema")
-            && !(is_object
+        !(matches!(k.as_str(), "type" | "description" | "title" | "$schema")
+            || is_object
                 && matches!(
                     k.as_str(),
                     "properties" | "required" | "additionalProperties"
