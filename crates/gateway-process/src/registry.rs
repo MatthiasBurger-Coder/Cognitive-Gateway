@@ -1,15 +1,12 @@
 //! Git-backed deterministic Process Definition Registry.
 
-use std::{
-    error::Error,
-    fmt, fs,
-    path::{Path, PathBuf},
-};
+use std::{error::Error, fmt, path::Path};
 
 use crate::{
     CompilationError, ProcessDefinition, ProcessDefinitionId, ProcessDefinitionVersion,
     ProcessValidator, SemanticCompiler,
 };
+use gateway_domain::catalog_source::{CatalogKind, RegistrySource};
 
 /// A Git-owned process source supplied to registry construction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,9 +160,23 @@ impl ProcessRegistry {
     }
 
     /// Discovers feature files recursively below root.
-    pub fn load(root: impl AsRef<Path>) -> Result<Self, ProcessRegistryError> {
-        let mut paths = Vec::new();
-        discover(root.as_ref(), &mut paths)?;
+    pub fn load(
+        source: &dyn RegistrySource,
+        root: impl AsRef<Path>,
+    ) -> Result<Self, ProcessRegistryError> {
+        let mut paths = gateway_domain::catalog_source::catalog_paths(
+            source,
+            root.as_ref(),
+            CatalogKind::Processes,
+        )
+        .map_err(|error| {
+            ProcessRegistryError::new(
+                "DISCOVERY_ERROR",
+                Some(error.path.to_string_lossy().into_owned()),
+                error.source.to_string(),
+            )
+        })?;
+        paths.sort();
         let sources = paths
             .into_iter()
             .map(|path| {
@@ -174,7 +185,7 @@ impl ProcessRegistry {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let content = fs::read_to_string(&path).map_err(|error| {
+                let content = source.read(&path).map_err(|error| {
                     ProcessRegistryError::new(
                         "SOURCE_READ_ERROR",
                         Some(relative.clone()),
@@ -241,58 +252,11 @@ fn compilation_error(path: String, error: CompilationError) -> ProcessRegistryEr
     ProcessRegistryError::new("COMPILATION_ERROR", Some(path), message)
 }
 
-fn discover(path: &Path, output: &mut Vec<PathBuf>) -> Result<(), ProcessRegistryError> {
-    let metadata = fs::metadata(path).map_err(|error| {
-        ProcessRegistryError::new(
-            "DISCOVERY_ERROR",
-            Some(path.to_string_lossy().into_owned()),
-            error.to_string(),
-        )
-    })?;
-    if metadata.is_file() {
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "feature")
-        {
-            output.push(path.to_owned());
-        }
-        return Ok(());
-    }
-    if !metadata.is_dir() {
-        return Err(ProcessRegistryError::new(
-            "DISCOVERY_ERROR",
-            Some(path.to_string_lossy().into_owned()),
-            "catalog root is neither file nor directory",
-        ));
-    }
-    let mut children = fs::read_dir(path)
-        .map_err(|error| {
-            ProcessRegistryError::new(
-                "DISCOVERY_ERROR",
-                Some(path.to_string_lossy().into_owned()),
-                error.to_string(),
-            )
-        })?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            ProcessRegistryError::new(
-                "DISCOVERY_ERROR",
-                Some(path.to_string_lossy().into_owned()),
-                error.to_string(),
-            )
-        })?;
-    children.sort();
-    for child in children {
-        discover(&child, output)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use gateway_domain::CapabilityId;
+    use std::{fs, path::PathBuf};
 
     use crate::{
         ActivityId, AuthorizationId, AuthorizationStatus, EvaluationInputs, EventOccurrence,
@@ -302,6 +266,43 @@ mod tests {
     };
 
     const SOURCE: &str = include_str!("../fixtures/strict-cognitive-gherkin/valid.feature");
+
+    struct MemorySource(&'static str, Result<&'static str, std::io::ErrorKind>);
+
+    impl RegistrySource for MemorySource {
+        fn discover(
+            &self,
+            root: &Path,
+            kind: CatalogKind,
+        ) -> Result<Vec<PathBuf>, gateway_domain::catalog_source::DiscoveryError> {
+            assert_eq!(kind, CatalogKind::Processes);
+            Ok(vec![root.join(self.0)])
+        }
+
+        fn read(&self, _: &Path) -> std::io::Result<String> {
+            self.1.map(String::from).map_err(std::io::Error::from)
+        }
+    }
+
+    #[test]
+    fn source_failures_and_traversal_never_admit_a_process() {
+        let path = "nested/input.feature";
+        let registry = ProcessRegistry::load(&MemorySource(path, Ok(SOURCE)), "root").unwrap();
+        assert_eq!(registry.entries()[0].source_path(), path);
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::StorageFull,
+        ] {
+            let error = ProcessRegistry::load(&MemorySource(path, Err(kind)), "root").unwrap_err();
+            assert_eq!(error.code(), "SOURCE_READ_ERROR");
+            assert_eq!(error.source_path(), Some(path));
+        }
+        let escaped = MemorySource("../other.feature", Ok(SOURCE));
+        assert_eq!(
+            ProcessRegistry::load(&escaped, "root").unwrap_err().code(),
+            "DISCOVERY_ERROR"
+        );
+    }
 
     fn catalog_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/processes")
@@ -388,7 +389,7 @@ mod tests {
             "DUPLICATE_DEFINITION_ID_VERSION"
         );
         assert_eq!(
-            ProcessRegistry::load("path-that-does-not-exist")
+            ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, "path-that-does-not-exist")
                 .unwrap_err()
                 .code(),
             "DISCOVERY_ERROR"
@@ -402,7 +403,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(root.join("ignored.txt"), "ignored").unwrap();
         fs::write(nested.join("process.feature"), SOURCE).unwrap();
-        let registry = ProcessRegistry::load(&root).unwrap();
+        let registry = ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap();
         assert_eq!(registry.len(), 1);
         assert_eq!(
             registry.entries()[0].source_path(),
@@ -413,7 +414,8 @@ mod tests {
 
     #[test]
     fn canonical_catalog_migration_compiles_and_registers_deterministically() {
-        let registry = ProcessRegistry::load(catalog_root()).unwrap();
+        let registry =
+            ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, catalog_root()).unwrap();
         let ids = registry
             .definitions()
             .map(|definition| definition.identity().id().to_string())
@@ -432,7 +434,8 @@ mod tests {
 
     #[test]
     fn migrated_catalog_validates_against_canonical_capabilities() {
-        let registry = ProcessRegistry::load(catalog_root()).unwrap();
+        let registry =
+            ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, catalog_root()).unwrap();
         let capabilities = [
             CapabilityId::new("architecture.dependency-analysis").unwrap(),
             CapabilityId::new("architecture.boundary-validation").unwrap(),
@@ -453,7 +456,8 @@ mod tests {
 
     #[test]
     fn implementation_lifecycle_reaches_completion_with_explicit_inputs() {
-        let registry = ProcessRegistry::load(catalog_root()).unwrap();
+        let registry =
+            ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, catalog_root()).unwrap();
         let id = ProcessDefinitionId::new("implementation-lifecycle").unwrap();
         let definition = registry.resolve(&id, None).unwrap();
         let app = ProcessApplication::new();
@@ -627,7 +631,8 @@ mod tests {
 
     #[test]
     fn verification_repair_path_is_bounded_and_deterministic() {
-        let registry = ProcessRegistry::load(catalog_root()).unwrap();
+        let registry =
+            ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, catalog_root()).unwrap();
         let id = ProcessDefinitionId::new("verification-quality-gate").unwrap();
         let definition = registry.resolve(&id, None).unwrap();
 

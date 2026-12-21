@@ -413,7 +413,7 @@ mod tests {
 
     fn snapshot() -> PlanningCapabilitySnapshot {
         let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
-        let index = Registry::load_catalog(catalog)
+        let index = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, catalog)
             .unwrap()
             .capability_index()
             .unwrap();

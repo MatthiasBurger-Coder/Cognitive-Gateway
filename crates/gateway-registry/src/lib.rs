@@ -17,10 +17,11 @@ pub mod learned_procedures;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    fmt, fs, io,
+    fmt, io,
     path::{Path, PathBuf},
 };
 
+use gateway_domain::catalog_source::{CatalogKind, RegistrySource};
 use gateway_domain::{
     AgentDefinitionDocument, AgentId, CapabilityDefinition, CapabilityId, DefinitionKind,
     SerializationError, SkillDefinitionDocument, SkillId,
@@ -358,14 +359,17 @@ impl AgentRegistry {
     /// Directory traversal and parsing happen in lexical relative-path order.
     /// Non-JSON files are outside the current JSON adapter and are ignored;
     /// every JSON file is treated as a definition and must therefore be valid.
-    pub fn load(directory: impl AsRef<Path>) -> RegistryResult<Self> {
+    pub fn load(source: &dyn RegistrySource, directory: impl AsRef<Path>) -> RegistryResult<Self> {
         let directory = directory.as_ref();
-        let files = discover_json_files(directory)?;
+        let files = definition_paths(source, directory)?;
         let mut documents = Vec::with_capacity(files.len());
         let mut registered = Vec::with_capacity(files.len());
 
         for path in files {
-            let value = read_document(&path)?;
+            let value = source.read(&path).map_err(|source| RegistryError::Io {
+                path: path.clone(),
+                source,
+            })?;
             let document = AgentDefinitionDocument::from_json(&value).map_err(|source| {
                 RegistryError::InvalidDocument {
                     kind: DefinitionKind::Agent,
@@ -388,8 +392,11 @@ impl AgentRegistry {
 
     /// Alias for [`Self::load`] for callers that prefer an explicit boundary
     /// name.
-    pub fn load_directory(directory: impl AsRef<Path>) -> RegistryResult<Self> {
-        Self::load(directory)
+    pub fn load_directory(
+        source: &dyn RegistrySource,
+        directory: impl AsRef<Path>,
+    ) -> RegistryResult<Self> {
+        Self::load(source, directory)
     }
 
     /// Builds an Agent registry from already parsed documents.
@@ -470,14 +477,17 @@ impl SkillRegistry {
     /// Directory traversal and parsing happen in lexical relative-path order.
     /// Non-JSON files are outside the current JSON adapter and are ignored;
     /// every JSON file is treated as a definition and must therefore be valid.
-    pub fn load(directory: impl AsRef<Path>) -> RegistryResult<Self> {
+    pub fn load(source: &dyn RegistrySource, directory: impl AsRef<Path>) -> RegistryResult<Self> {
         let directory = directory.as_ref();
-        let files = discover_json_files(directory)?;
+        let files = definition_paths(source, directory)?;
         let mut documents = Vec::with_capacity(files.len());
         let mut registered = Vec::with_capacity(files.len());
 
         for path in files {
-            let value = read_document(&path)?;
+            let value = source.read(&path).map_err(|source| RegistryError::Io {
+                path: path.clone(),
+                source,
+            })?;
             let document = SkillDefinitionDocument::from_json(&value).map_err(|source| {
                 RegistryError::InvalidDocument {
                     kind: DefinitionKind::Skill,
@@ -500,8 +510,11 @@ impl SkillRegistry {
 
     /// Alias for [`Self::load`] for callers that prefer an explicit boundary
     /// name.
-    pub fn load_directory(directory: impl AsRef<Path>) -> RegistryResult<Self> {
-        Self::load(directory)
+    pub fn load_directory(
+        source: &dyn RegistrySource,
+        directory: impl AsRef<Path>,
+    ) -> RegistryResult<Self> {
+        Self::load(source, directory)
     }
 
     /// Builds a Skill registry from already parsed documents.
@@ -705,9 +718,13 @@ impl Registry {
     }
 
     /// Loads `agents/` and `skills/` below a catalog directory.
-    pub fn load(catalog_directory: impl AsRef<Path>) -> RegistryResult<Self> {
+    pub fn load(
+        source: &dyn RegistrySource,
+        catalog_directory: impl AsRef<Path>,
+    ) -> RegistryResult<Self> {
         let catalog_directory = catalog_directory.as_ref();
         Self::load_from_directories(
+            source,
             catalog_directory.join("agents"),
             catalog_directory.join("skills"),
         )
@@ -718,18 +735,22 @@ impl Registry {
     ///
     /// The repository-level `catalog/` directory is passed by the caller so
     /// the registry remains usable by embedded applications and tests as well.
-    pub fn load_catalog(catalog_directory: impl AsRef<Path>) -> RegistryResult<Self> {
-        Self::load(catalog_directory)
+    pub fn load_catalog(
+        source: &dyn RegistrySource,
+        catalog_directory: impl AsRef<Path>,
+    ) -> RegistryResult<Self> {
+        Self::load(source, catalog_directory)
     }
 
     /// Loads the two registry boundaries from explicit directories.
     pub fn load_from_directories(
+        source: &dyn RegistrySource,
         agents_directory: impl AsRef<Path>,
         skills_directory: impl AsRef<Path>,
     ) -> RegistryResult<Self> {
         Ok(Self::new(
-            AgentRegistry::load(agents_directory)?,
-            SkillRegistry::load(skills_directory)?,
+            AgentRegistry::load(source, agents_directory)?,
+            SkillRegistry::load(source, skills_directory)?,
         ))
     }
 
@@ -901,53 +922,15 @@ impl Registry {
     }
 }
 
-fn discover_json_files(root: &Path) -> RegistryResult<Vec<PathBuf>> {
-    let metadata = fs::metadata(root).map_err(|source| RegistryError::Io {
-        path: root.to_path_buf(),
-        source,
-    })?;
-    if !metadata.is_dir() {
-        return Err(RegistryError::Io {
-            path: root.to_path_buf(),
-            source: io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "registry root is not a directory",
-            ),
-        });
-    }
-
-    let mut files = Vec::new();
-    collect_json_files(root, &mut files)?;
-    files.sort_by_key(|left| relative_sort_key(root, left));
+fn definition_paths(source: &dyn RegistrySource, directory: &Path) -> RegistryResult<Vec<PathBuf>> {
+    let mut files =
+        gateway_domain::catalog_source::catalog_paths(source, directory, CatalogKind::Definitions)
+            .map_err(|error| RegistryError::Io {
+                path: error.path,
+                source: error.source,
+            })?;
+    files.sort_by_key(|path| relative_sort_key(directory, path));
     Ok(files)
-}
-
-fn collect_json_files(directory: &Path, files: &mut Vec<PathBuf>) -> RegistryResult<()> {
-    let entries = fs::read_dir(directory).map_err(|source| RegistryError::Io {
-        path: directory.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| RegistryError::Io {
-            path: directory.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| RegistryError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if file_type.is_dir() {
-            collect_json_files(&path, files)?;
-        } else if file_type.is_file()
-            && path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-        {
-            files.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn relative_sort_key(root: &Path, path: &Path) -> String {
@@ -955,13 +938,6 @@ fn relative_sort_key(root: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
-}
-
-fn read_document(path: &Path) -> RegistryResult<String> {
-    fs::read_to_string(path).map_err(|source| RegistryError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
 }
 
 trait HasCanonicalSource {
@@ -1187,6 +1163,31 @@ mod tests {
 
     use super::{AgentRegistry, Registry, RegistryError, RegistryIntegrityError, SkillRegistry};
 
+    struct MemorySource;
+
+    impl super::RegistrySource for MemorySource {
+        fn discover(
+            &self,
+            root: &Path,
+            kind: super::CatalogKind,
+        ) -> Result<Vec<PathBuf>, gateway_domain::catalog_source::DiscoveryError> {
+            assert_eq!(kind, super::CatalogKind::Definitions);
+            Ok(vec![root.join("z.json"), root.join("a.json")])
+        }
+
+        fn read(&self, path: &Path) -> std::io::Result<String> {
+            assert!(path.ends_with("a.json"));
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    #[test]
+    fn registry_stops_at_first_read_failure_in_lexical_order() {
+        let error = Registry::load(&MemorySource, "root").unwrap_err();
+        assert!(matches!(error, RegistryError::Io { path, source }
+            if path == Path::new("root/agents/a.json") && source.kind() == std::io::ErrorKind::PermissionDenied));
+    }
+
     fn temporary_directory(name: &str) -> PathBuf {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1312,8 +1313,8 @@ mod tests {
         write_file(&root.join("nested/a.json"), &agent("alpha"));
         write_file(&root.join("README.md"), "documentation is not a definition");
 
-        let registry = AgentRegistry::load(&root).unwrap();
-        let repeated = AgentRegistry::load(&root).unwrap();
+        let registry = AgentRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap();
+        let repeated = AgentRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap();
         assert_eq!(registry, repeated);
         let ids = registry.ids().map(AgentId::as_str).collect::<Vec<_>>();
         assert_eq!(ids, ["alpha", "zeta"]);
@@ -1335,7 +1336,7 @@ mod tests {
         write_file(&root.join("first.json"), &skill("same"));
         write_file(&root.join("second.json"), &skill("same"));
 
-        let error = SkillRegistry::load(&root).unwrap_err();
+        let error = SkillRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap_err();
         match error {
             RegistryError::DuplicateDefinition {
                 id,
@@ -1357,7 +1358,7 @@ mod tests {
     fn rejects_malformed_and_unsupported_documents_without_skipping_them() {
         let root = temporary_directory("invalid");
         write_file(&root.join("malformed.json"), "not json");
-        let error = AgentRegistry::load(&root).unwrap_err();
+        let error = AgentRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap_err();
         assert!(matches!(error, RegistryError::InvalidDocument { .. }));
         assert!(std::error::Error::source(&error).is_some());
         assert!(error.to_string().contains("malformed.json"));
@@ -1368,7 +1369,7 @@ mod tests {
             &root.join("agent.json"),
             &agent("agent").replace("\"schema_version\":2", "\"schema_version\":3"),
         );
-        let error = AgentRegistry::load(&root).unwrap_err();
+        let error = AgentRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap_err();
         assert!(error.to_string().contains("not supported"));
         fs::remove_dir_all(root).unwrap();
     }
@@ -1378,7 +1379,7 @@ mod tests {
         let root = temporary_directory("self-dependency");
         let self_reference = skill("same").replace("\"requires\":[]", "\"requires\":[\"same\"]");
         write_file(&root.join("self.json"), &self_reference);
-        let error = SkillRegistry::load(&root).unwrap_err();
+        let error = SkillRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap_err();
         assert!(error.to_string().contains("must not reference"));
         fs::remove_dir_all(&root).unwrap();
 
@@ -1386,7 +1387,7 @@ mod tests {
         let duplicate =
             skill("same").replace("\"requires\":[]", "\"requires\":[\"other\",\"other\"]");
         write_file(&root.join("duplicate.json"), &duplicate);
-        let error = SkillRegistry::load(&root).unwrap_err();
+        let error = SkillRegistry::load(&gateway_catalog_fs::FileCatalog, &root).unwrap_err();
         assert!(error.to_string().contains("duplicate references"));
         fs::remove_dir_all(root).unwrap();
     }
@@ -1397,7 +1398,8 @@ mod tests {
         write_file(&catalog_root.join("agents/agent.json"), &agent("agent"));
         write_file(&catalog_root.join("skills/skill.json"), &skill("skill"));
 
-        let registry = Registry::load_catalog(&catalog_root).unwrap();
+        let registry =
+            Registry::load_catalog(&gateway_catalog_fs::FileCatalog, &catalog_root).unwrap();
         registry.validate_integrity().unwrap();
         assert_eq!(
             registry
@@ -1786,25 +1788,31 @@ mod tests {
         write_file(&root.join("agents/agent.json"), &agent("agent"));
         write_file(&root.join("skills/skill.json"), &skill("skill"));
         assert_eq!(
-            AgentRegistry::load_directory(root.join("agents"))
+            AgentRegistry::load_directory(&gateway_catalog_fs::FileCatalog, root.join("agents"))
                 .unwrap()
                 .len(),
             1
         );
         assert_eq!(
-            SkillRegistry::load_directory(root.join("skills"))
+            SkillRegistry::load_directory(&gateway_catalog_fs::FileCatalog, root.join("skills"))
                 .unwrap()
                 .len(),
             1
         );
-        assert_eq!(Registry::load(&root).unwrap().agents().len(), 1);
+        assert_eq!(
+            Registry::load(&gateway_catalog_fs::FileCatalog, &root)
+                .unwrap()
+                .agents()
+                .len(),
+            1
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn formats_loading_and_integrity_errors_with_sources() {
         let missing = temporary_directory("missing-root");
-        let io_error = AgentRegistry::load(&missing).unwrap_err();
+        let io_error = AgentRegistry::load(&gateway_catalog_fs::FileCatalog, &missing).unwrap_err();
         assert!(
             io_error
                 .to_string()
@@ -1814,7 +1822,8 @@ mod tests {
 
         let file = temporary_directory("not-a-directory");
         write_file(&file, "not a directory");
-        let not_directory = AgentRegistry::load(&file).unwrap_err();
+        let not_directory =
+            AgentRegistry::load(&gateway_catalog_fs::FileCatalog, &file).unwrap_err();
         assert!(not_directory.to_string().contains("not a directory"));
         assert!(std::error::Error::source(&not_directory).is_some());
         fs::remove_file(file).unwrap();

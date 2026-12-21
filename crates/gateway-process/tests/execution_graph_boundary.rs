@@ -146,7 +146,7 @@ fn machine_readable_gap_matrix_covers_inventory_gaps_and_semantic_classes() {
 #[test]
 fn migrated_catalog_exposes_the_execution_graph_seam_without_claiming_support() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/processes");
-    let registry = ProcessRegistry::load(root).unwrap();
+    let registry = ProcessRegistry::load(&gateway_catalog_fs::FileCatalog, root).unwrap();
     assert_eq!(registry.len(), 5);
     for definition in registry.definitions() {
         let extension = definition

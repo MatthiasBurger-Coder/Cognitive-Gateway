@@ -12,4 +12,5 @@ gateway-domain = { path = "../gateway-domain" }
 workspace = true
 
 [dev-dependencies]
+gateway-catalog-fs = { path = "../gateway-catalog-fs" }
 serde_json.workspace = true

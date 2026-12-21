@@ -54,6 +54,11 @@ The intended responsibility of each current crate is:
   capabilities, constraints, `ExecutionContextIR` and domain validation;
 - `gateway-application`: inbound use-case ports, outbound ports and application orchestration;
 - `gateway-process`: deterministic process compilation, lifecycle and activity readiness;
+- `gateway-catalog-fs` implements the read-only `RegistrySource` port shared by
+  process and definition loaders (#318, ADR-008). The contract lives in
+  `gateway-domain`, their common inward dependency. The daemon selects the
+  adapter. Inner crates may use it only in test fixtures. Discovery and UTF-8
+  reads belong to the adapter, ordering and admission to the loaders.
 - `gateway-registry`: deterministic loading and validation of registered definitions;
 - `gateway-workflow`: compile-only placeholder; the former CG-05 registry scope
   was merged into the single `gateway-process` authority under CG-04;

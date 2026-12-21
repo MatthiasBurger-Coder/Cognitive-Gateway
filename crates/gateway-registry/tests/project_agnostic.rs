@@ -9,7 +9,7 @@ fn repository_catalog() -> PathBuf {
 
 #[test]
 fn analysis_storage_agent_and_skill_resolve_from_the_catalog_alone() {
-    let catalog = Registry::load_catalog(repository_catalog())
+    let catalog = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
         .expect("the generic catalog must load without a consuming project");
     catalog
         .validate_integrity()
@@ -63,9 +63,14 @@ fn analysis_storage_agent_and_skill_resolve_from_the_catalog_alone() {
 #[test]
 fn catalog_and_explicit_boundaries_produce_the_same_project_independent_registry() {
     let catalog = repository_catalog();
-    let conventional = Registry::load_catalog(&catalog).expect("catalog should load");
-    let explicit = Registry::load_from_directories(catalog.join("agents"), catalog.join("skills"))
-        .expect("explicit catalog boundaries should load");
+    let conventional = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, &catalog)
+        .expect("catalog should load");
+    let explicit = Registry::load_from_directories(
+        &gateway_catalog_fs::FileCatalog,
+        catalog.join("agents"),
+        catalog.join("skills"),
+    )
+    .expect("explicit catalog boundaries should load");
 
     assert_eq!(conventional, explicit);
     assert!(

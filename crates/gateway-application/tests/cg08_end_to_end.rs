@@ -446,10 +446,13 @@ fn pinned_process_gates_stale_revision_scope_and_mixed_catalog_fail_closed() {
         ))
     ));
     let mut mixed = input.clone();
-    mixed.index = Registry::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog"))
-        .unwrap()
-        .capability_index()
-        .unwrap();
+    mixed.index = Registry::load(
+        &gateway_catalog_fs::FileCatalog,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog"),
+    )
+    .unwrap()
+    .capability_index()
+    .unwrap();
     assert!(matches!(
         app.resolve_plan(&mixed, &rules),
         Err(ResolutionApplicationError::Snapshot(
@@ -479,8 +482,11 @@ fn real_catalog_no_match_and_negative_resolution_variants_remain_honest() {
     let input = pin(fixture(false, false), false);
     let mut rules = resolver_rules(&input);
     let mut real = input.clone();
-    real.registry =
-        Registry::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog")).unwrap();
+    real.registry = Registry::load(
+        &gateway_catalog_fs::FileCatalog,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog"),
+    )
+    .unwrap();
     real.index = real.registry.capability_index().unwrap();
     let mut real_rules = resolver_rules(&real);
     real_rules.skills.clear();

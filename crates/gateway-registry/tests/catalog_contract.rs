@@ -48,7 +48,8 @@ const CATALOG_SKILLS: &[&str] = &[
 
 #[test]
 fn catalog_loads_and_validates() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
 
     registry
         .validate_integrity()
@@ -79,7 +80,8 @@ fn catalog_loads_and_validates() {
 
 #[test]
 fn catalog_agents_reference_catalog_skills() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
 
     for agent in registry.agents().documents() {
         let searchable = format!(
@@ -118,7 +120,8 @@ fn catalog_agents_reference_catalog_skills() {
 
 #[test]
 fn catalog_skills_preserve_generic_boundaries_and_structured_shape() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
 
     let forbidden_generic_terms = [
         "docker",
@@ -185,7 +188,8 @@ fn catalog_skills_preserve_generic_boundaries_and_structured_shape() {
 
 #[test]
 fn catalog_skills_are_complete_and_references_are_canonical() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
 
     let skills = registry.skills();
     assert_eq!(skills.documents().len(), CATALOG_SKILLS.len());
@@ -253,7 +257,8 @@ fn catalog_skills_are_complete_and_references_are_canonical() {
 
 #[test]
 fn catalog_skill_graph_resolves_deterministically() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
     let root = gateway_domain::SkillId::new("source-analysis-pipeline").unwrap();
 
     let graph = registry
@@ -271,7 +276,8 @@ fn catalog_skill_graph_resolves_deterministically() {
 
 #[test]
 fn catalog_capability_contracts_are_typed_and_project_independent() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
     registry
         .validate_integrity()
         .expect("capability declarations should be consistent");
@@ -331,7 +337,8 @@ fn catalog_capability_contracts_are_typed_and_project_independent() {
 
 #[test]
 fn catalog_capability_index_is_deterministic_and_explainable() {
-    let registry = Registry::load_catalog(repository_catalog()).expect("catalog should load");
+    let registry = Registry::load_catalog(&gateway_catalog_fs::FileCatalog, repository_catalog())
+        .expect("catalog should load");
     let first = registry
         .capability_index()
         .expect("catalog capability declarations should index");

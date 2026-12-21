@@ -20,7 +20,8 @@ class DependencyTests(unittest.TestCase):
         for package in self.metadata["packages"]:
             for name in guard.ALLOWED[package["name"]]:
                 package["dependencies"].append({"name": name, "source": "registry+crates.io",
-                    **({"kind": "dev"} if package["name"] == "gateway-application" and name == "gateway-cgsl" else {}),
+                    **({"kind": "dev"} if (package["name"] == "gateway-application" and name == "gateway-cgsl")
+                        or (package["name"] in guard.FS_FIXTURES and name == "gateway-catalog-fs") else {}),
                     **({"path": f"/repo/crates/{name}"} if name in guard.ALLOWED else {})})
         guard.check(self.metadata)
         for kind in [None, "dev", "build"]:
@@ -30,6 +31,22 @@ class DependencyTests(unittest.TestCase):
                     {"name": "reqwest", "rename": "serde", "kind": kind, "target": target})
                 with self.assertRaises(ValueError):
                     guard.check(invalid)
+
+    def test_catalog_adapter_is_dev_only_and_core_has_no_direct_io(self):
+        for owner in self.metadata["packages"]:
+            if owner["name"] in guard.FS_FIXTURES:
+                for kind in [None, "build"]:
+                    owner["dependencies"] = [{"name": "gateway-catalog-fs", "kind": kind,
+                                              "rename": "fixture", "target": "cfg(unix)"}]
+                    with self.assertRaisesRegex(ValueError, "dev-only"):
+                        guard.check(self.metadata)
+                owner["dependencies"] = []
+        fixture = "#[cfg(test)]\nmod tests {\n    use std::fs;\n}\n"
+        guard.check_source("example.rs", fixture)
+        for violation in ["use std::{fmt, fs};", "use std::fs as disk;", "tokio::fs::read(p)",
+                          "path.is_file()", "gateway_catalog_fs::FileCatalog"]:
+            with self.assertRaisesRegex(ValueError, "Filesystem access"):
+                guard.check_source("example.rs", fixture + violation)
 
     def test_inference_decompression_stays_in_daemon(self):
         for package in self.metadata["packages"]:

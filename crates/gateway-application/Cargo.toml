@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+gateway-catalog-fs = { path = "../gateway-catalog-fs" }
 gateway-cgsl = { path = "../gateway-cgsl" }
 
 [lints]

@@ -29,6 +29,7 @@ fn amounts() -> SessionResourceAmounts {
 impl GoalHost {
     fn new(scope: ContextScopeId) -> Self {
         let registry = gateway_registry::Registry::load(
+            &gateway_catalog_fs::FileCatalog,
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog"),
         )
         .unwrap();
