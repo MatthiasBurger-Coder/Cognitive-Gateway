@@ -35,12 +35,21 @@ def main(binary):
             return subprocess.run([binary], env=env | settings, input=json.dumps(request),
                                   capture_output=True, text=True, timeout=7)
 
-        for invalid in [dict(CG_LOCAL_INFERENCE_PROXY="user:secret@localhost:80"),
+        for invalid in [dict(CG_LOCAL_INFERENCE_MAX_CONCURRENT="0"),
+                        dict(CG_LOCAL_INFERENCE_MAX_ENCODED_BYTES="16777217"),
+                        dict(CG_LOCAL_INFERENCE_MAX_DECODED_BYTES="-1"),
+                        dict(CG_LOCAL_INFERENCE_READ_TIMEOUT="bad"),
+                        dict(CG_LOCAL_INFERENCE_CONNECT_TIMEOUT="3601"),
+                        dict(CG_LOCAL_INFERENCE_PROXY="user:secret@localhost:80"),
                         dict(CG_LOCAL_INFERENCE_CA_BUNDLE="relative.pem")]:
             result = invoke(**invalid)
             assert result.returncode and result.stderr.strip() == 'Error: "local inference: InvalidRequest"'
 
         with ThreadPoolExecutor(1) as pool:
+            stalled = pool.submit(invoke, CG_LOCAL_INFERENCE_CONNECT_TIMEOUT="1")
+            with listener.accept()[0]:
+                response = stalled.result(timeout=3)
+                assert response.stderr.strip() == 'Error: "local inference: Timeout"'
             result = pool.submit(invoke)
             conn, _ = listener.accept()
             conn.settimeout(5)

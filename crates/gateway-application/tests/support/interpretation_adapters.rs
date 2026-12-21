@@ -107,16 +107,22 @@ fn full_semantic_proposals_preserve_provenance_and_clarification() {
 
 #[test]
 fn failure_fixtures_keep_deterministic_fallback() {
-    for error in [
-        LocalInferenceError::Unavailable,
-        LocalInferenceError::InvalidRequest,
-        LocalInferenceError::InvalidProposal,
+    for (error, status) in [
+        (LocalInferenceError::Unavailable, AttemptStatus::Unavailable),
+        (LocalInferenceError::Busy, AttemptStatus::Unavailable),
+        (LocalInferenceError::Cancelled, AttemptStatus::Unavailable),
+        (LocalInferenceError::Timeout, AttemptStatus::Unavailable),
+        (
+            LocalInferenceError::ResponseTooLarge,
+            AttemptStatus::Invalid,
+        ),
+        (
+            LocalInferenceError::UnsupportedResponse,
+            AttemptStatus::Invalid,
+        ),
+        (LocalInferenceError::InvalidRequest, AttemptStatus::Invalid),
+        (LocalInferenceError::InvalidProposal, AttemptStatus::Invalid),
     ] {
-        let status = if error == LocalInferenceError::Unavailable {
-            AttemptStatus::Unavailable
-        } else {
-            AttemptStatus::Invalid
-        };
         let result = run(Err(error), SignalSource::Slm, &Host::default());
         assert_eq!(result.attempts[0].1, status);
         assert!(result.proposal.is_none());

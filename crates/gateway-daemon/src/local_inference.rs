@@ -4,10 +4,13 @@ use crate::curl::{EXECUTABLE, quoted};
 use gateway_application::local_inference::{
     LocalInferenceError, LocalInferencePort, LocalInferenceProposal, LocalInferenceRequest,
 };
-use std::io::Write;
+mod response;
+use response::{Limits, Permit};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 
 pub struct HttpLocalInferenceAdapter {
+    limits: Limits,
     endpoint: String,
     timeout_seconds: u32,
     proxy: Option<std::net::SocketAddr>,
@@ -29,6 +32,7 @@ impl HttpLocalInferenceAdapter {
             return Err(LocalInferenceError::InvalidRequest);
         }
         Ok(Self {
+            limits: Limits::default(),
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             timeout_seconds,
             proxy: None,
@@ -40,11 +44,9 @@ impl HttpLocalInferenceAdapter {
         let mut adapter = Self::new(
             std::env::var("CG_LOCAL_INFERENCE_ENDPOINT")
                 .unwrap_or_else(|_| "http://127.0.0.1:8091".into()),
-            std::env::var("CG_LOCAL_INFERENCE_TIMEOUT")
-                .unwrap_or_else(|_| "180".into())
-                .parse()
-                .map_err(|_| LocalInferenceError::InvalidRequest)?,
+            response::setting("TIMEOUT", 180, 3600)? as u32,
         )?;
+        adapter.limits = Limits::from_environment()?;
         let setting = |name| {
             std::env::var_os(name)
                 .map(|v| {
@@ -77,6 +79,18 @@ impl LocalInferencePort for HttpLocalInferenceAdapter {
         &self,
         request: &LocalInferenceRequest,
     ) -> Result<LocalInferenceProposal, LocalInferenceError> {
+        self.infer_cancellable(request, &AtomicBool::new(false))
+    }
+}
+
+impl HttpLocalInferenceAdapter {
+    /// Set the flag to stop this transport call. The caller owns the flag
+    /// and must keep it set until this method returns.
+    pub fn infer_cancellable(
+        &self,
+        request: &LocalInferenceRequest,
+        cancelled: &AtomicBool,
+    ) -> Result<LocalInferenceProposal, LocalInferenceError> {
         if request.schema_version != "1.0"
             || request.role.is_empty()
             || request.prompt.is_empty()
@@ -85,16 +99,18 @@ impl LocalInferencePort for HttpLocalInferenceAdapter {
         {
             return Err(LocalInferenceError::InvalidRequest);
         }
-        self.send(request, Command::new(EXECUTABLE))
+        self.send(request, Command::new(EXECUTABLE), cancelled)
     }
-}
 
-impl HttpLocalInferenceAdapter {
     fn send(
         &self,
         request: &LocalInferenceRequest,
         mut command: Command,
+        cancelled: &AtomicBool,
     ) -> Result<LocalInferenceProposal, LocalInferenceError> {
+        let _permit = Permit::acquire(self.limits.concurrent)?;
+        let budget = response::Budget::new(self.timeout_seconds, cancelled);
+        budget.check()?;
         let data =
             serde_json::to_string(request).map_err(|_| LocalInferenceError::InvalidRequest)?;
         // Keep deployment and request values off the process command line.
@@ -104,6 +120,10 @@ impl HttpLocalInferenceAdapter {
             quoted(&data),
             self.timeout_seconds
         );
+        config.push_str(&format!(
+            "connect-timeout = {}\nmax-filesize = {}\n",
+            self.limits.connect, self.limits.encoded
+        ));
         if let Some(proxy) = self.proxy {
             config.push_str(&format!("proxy = \"http://{proxy}\"\n"));
         }
@@ -113,7 +133,7 @@ impl HttpLocalInferenceAdapter {
         command.env_clear();
         #[cfg(windows)]
         command.env("SystemRoot", r"C:\Windows");
-        let mut child = command
+        command
             .args([
                 "-q", // Must be first to disable curlrc.
                 "--silent",
@@ -121,8 +141,11 @@ impl HttpLocalInferenceAdapter {
                 "--globoff",
                 "--proto",
                 "=http,https",
-                "--max-filesize",
-                "2097152",
+                "--include",
+                "--suppress-connect-headers",
+                "--no-buffer",
+                "--header",
+                "Expect:",
                 "--header",
                 "Content-Type: application/json",
                 "--config",
@@ -130,22 +153,11 @@ impl HttpLocalInferenceAdapter {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| LocalInferenceError::Unavailable)?;
-        let write_result = child
-            .stdin
-            .take()
-            .ok_or(LocalInferenceError::Unavailable)?
-            .write_all(config.as_bytes());
-        let output = child
-            .wait_with_output()
-            .map_err(|_| LocalInferenceError::Unavailable)?;
-        if write_result.is_err() || !output.status.success() {
-            return Err(LocalInferenceError::Unavailable);
-        }
-        let proposal: LocalInferenceProposal = serde_json::from_slice(&output.stdout)
-            .map_err(|_| LocalInferenceError::InvalidProposal)?;
+            .stderr(Stdio::null());
+        let body = self.limits.read(command, config, &budget)?;
+        let proposal: LocalInferenceProposal =
+            serde_json::from_slice(&body).map_err(|_| LocalInferenceError::InvalidProposal)?;
+        budget.check()?;
         if proposal.schema_version != "1.0"
             || proposal.kind != "proposal"
             || proposal.model_id.is_empty()
@@ -226,7 +238,9 @@ print('prompt-secret')
 "#,
         ]);
         assert_eq!(
-            adapter.send(&request, fake).unwrap_err(),
+            adapter
+                .send(&request, fake, &AtomicBool::new(false))
+                .unwrap_err(),
             LocalInferenceError::InvalidProposal
         );
         let mut failure = Command::new("/usr/bin/python3");
@@ -236,7 +250,9 @@ print('prompt-secret')
             "import sys; sys.stdin.read(); sys.exit('prompt-secret')",
         ]);
         assert_eq!(
-            adapter.send(&request, failure).unwrap_err(),
+            adapter
+                .send(&request, failure, &AtomicBool::new(false))
+                .unwrap_err(),
             LocalInferenceError::Unavailable
         );
     }

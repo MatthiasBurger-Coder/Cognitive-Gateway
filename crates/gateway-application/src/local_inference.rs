@@ -45,6 +45,11 @@ pub struct LocalInferenceProvenance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalInferenceError {
     Unavailable,
+    Timeout,
+    Cancelled,
+    Busy,
+    ResponseTooLarge,
+    UnsupportedResponse,
     InvalidProposal,
     InvalidRequest,
 }

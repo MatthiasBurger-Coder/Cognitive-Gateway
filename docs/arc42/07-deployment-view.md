@@ -57,9 +57,14 @@ The daemon launches system curl directly with a cleared environment for
 local inference. Host tokens, curlrc, proxy variables and TLS debug settings
 could otherwise disclose prompts or redirect traffic. The child receives
 request and transport configuration on stdin. The daemon discards stderr
-and maps transport failures to a fixed error. This boundary assumes a
+and reports typed errors without provider text. This boundary assumes a
 trusted OS installation and operator-controlled endpoint and trust roots.
-See [local model runtime](../local-model-runtime.md#local-inference-transport-decision-hard-04).
+See [transport isolation](../local-model-runtime.md#local-inference-transport-decision-hard-04).
+
+The daemon admits a bounded number of local inference calls per process.
+It supervises curl, caps encoded responses and limits gzip expansion before
+deserializing proposals. The application maps transport failures to unavailable
+attempts and rejects invalid output. See the [limits and threat model](../local-model-runtime.md#response-limits-and-threat-model-hard-05).
 
 ## 7.4 Portability
 
