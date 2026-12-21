@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
 };
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -49,11 +49,10 @@ impl BoundedProcess {
         {
             return Err(ProcessError::InvalidLimits);
         }
-        let path = self.work_root.join(format!(
-            "cg-job-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let job = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = self
+            .work_root
+            .join(format!("cg-job-{}-{}", std::process::id(), job));
         let directory = fs::DirBuilder::new();
         #[cfg(unix)]
         let directory = {
@@ -74,28 +73,28 @@ impl BoundedProcess {
         let stdin = File::open(path.join("input.json")).map_err(|_| ProcessError::Unavailable)?;
         let stdout =
             File::create(path.join("output.json")).map_err(|_| ProcessError::Unavailable)?;
-        let status = Command::new("/usr/bin/prlimit")
-            .args([
-                format!("--as={memory_bytes}"),
-                format!("--cpu={cpu_seconds}"),
-                format!("--fsize={output_bytes}"),
-                "--".into(),
-                "/usr/bin/timeout".into(),
-                "--signal=KILL".into(),
-                format!("{}s", wall_ms as f64 / 1000.0),
-            ])
-            .arg(&self.interpreter)
-            .arg("-I")
-            .arg(&self.script)
-            .arg(operation)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(&path)
+        let budget = crate::sandbox::Budget {
+            wall: std::time::Duration::from_millis(wall_ms),
+            memory: memory_bytes,
+            cpu: cpu_seconds,
+            output: Some(output_bytes),
+        };
+        let Some(mut command) =
+            crate::sandbox::offline(&self.interpreter, &self.script, &[operation.into()], budget)
+        else {
+            eprintln!("sandbox worker offline job={job} denied");
+            return Err(ProcessError::Unavailable);
+        };
+        eprintln!(
+            "sandbox worker offline job={job} launch wall_ms={wall_ms} memory={memory_bytes} cpu={cpu_seconds}"
+        );
+        let status = command
             .stdin(Stdio::from(stdin))
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::null())
             .status()
             .map_err(|_| ProcessError::Unavailable)?;
+        eprintln!("sandbox worker offline job={job} status={status}");
         if !status.success() {
             return Err(ProcessError::Failed);
         }

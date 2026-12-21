@@ -347,6 +347,7 @@ impl Observer for Events {
 }
 fn config(mode: &str) -> StdioConfig {
     StdioConfig {
+        policy: gateway_daemon::sandbox::ProcessPolicy::TrustedHost,
         executable: PathBuf::from("/usr/bin/python3"),
         arguments: vec![
             "-I".into(),
@@ -1100,3 +1101,73 @@ mod connector_policy_cases;
 
 #[path = "support/connector_lifecycle_cases.rs"]
 mod connector_lifecycle_cases;
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn offline_stdio_denies_host_access_and_reaps_the_peer() {
+    let context = CallContext::new(text("offline"), Instant::now() + Duration::from_secs(5));
+    let mut peer = config("normal");
+    peer.policy = Default::default();
+    let limits = Limits::default();
+    assert!(matches!(
+        peer.open(&context, &limits),
+        Err(Error::Configuration)
+    ));
+    let marker = format!("cg317-peer-{}", std::process::id());
+    let root = std::env::temp_dir().join(&marker);
+    std::fs::create_dir(&root).unwrap();
+    let script = root.join("peer.py");
+    std::fs::write(
+        &script,
+        r#"import os, socket, sys, time
+def denied(action):
+    try:
+        action()
+    except OSError:
+        return
+    raise RuntimeError("unexpected grant")
+
+denied(lambda: open(sys.argv[1]))
+denied(lambda: open("/job.py","ab"))
+denied(lambda: open("/escape","wb"))
+denied(lambda: open("/proc/1/root/etc/passwd"))
+denied(lambda: socket.socket())
+denied(lambda: socket.socket(socket.AF_UNIX))
+denied(lambda: os.execv("/usr/bin/python3", ["python3","-V"]))
+denied(os.fork)
+print(input())
+time.sleep(60)
+"#,
+    )
+    .unwrap();
+    peer.arguments = vec![
+        script.display().to_string(),
+        script.display().to_string(),
+        marker.clone(),
+    ];
+    peer.environment.insert("HOME".into(), "/".into());
+    assert!(matches!(
+        peer.open(&context, &limits),
+        Err(Error::Configuration)
+    ));
+    peer.environment.clear();
+    let mut transport = peer.open(&context, &limits).unwrap();
+    transport.send(b"isolated", &context).unwrap();
+    assert_eq!(transport.receive(&context).unwrap(), b"isolated");
+    let running = || {
+        std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|bytes| bytes.split(|b| *b == 0).any(|arg| arg == marker.as_bytes()))
+        })
+    };
+    assert!(running());
+    drop(transport);
+    for _ in 0..100 {
+        if !running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!running());
+    std::fs::remove_dir_all(root).unwrap();
+}

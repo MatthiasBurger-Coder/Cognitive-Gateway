@@ -295,3 +295,14 @@ The [deployment job](../hard-07-migrations.md) serializes schema changes
 in one transaction before replicas start. Runtime uses the restricted
 `cg_runtime` login and checks schema version 3 at each checkout. Journal,
 consent, memory and experience paths perform data operations only.
+
+### Process isolation (HARD-11, #317)
+
+[ADR-025](../adr/ADR-025-process-isolation.md) places the sandbox at both
+daemon launch boundaries. Worker and offline learning jobs always use the
+offline profile. Pinned operator stdio definitions default to offline and
+carry trust through credential resolution. Only the explicit trusted host
+profile can run native connectors or receive credentials. The bootstrap
+must install seccomp and acknowledge readiness before MCP traffic starts.
+The policy does not confer connector or effect authority. See the
+[operator guide and threat model](../hard-16-process-isolation.md).

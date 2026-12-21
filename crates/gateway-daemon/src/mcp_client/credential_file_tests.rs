@@ -225,6 +225,7 @@ fn existing_factory_injects_material_and_rotates_scope_only_on_reconnect() {
     let file = SecretFile::new();
     file.install(&document("canary-secret-old"));
     let factory = CredentialedStdioFactory::new(StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::TrustedHost,
         executable: "/usr/bin/python3".into(),
         arguments: vec!["-c".into(), "import os,json; print(json.dumps({'injected':os.environ.get('API_TOKEN') == 'canary-secret-old', 'rotated':os.environ.get('API_TOKEN') == 'canary-secret-new', 'inherited':'HOME' in os.environ}),flush=True)".into()],
         directory: file.root.clone(), environment: BTreeMap::new(),

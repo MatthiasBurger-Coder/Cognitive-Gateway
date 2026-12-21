@@ -557,6 +557,7 @@ for line in sys.stdin:
                 },
                 Box::new(Factory {
                     stdio: StdioConfig {
+                        policy: crate::sandbox::ProcessPolicy::TrustedHost,
                         executable: "/usr/bin/python3".into(),
                         arguments: vec![
                             "-I".into(),

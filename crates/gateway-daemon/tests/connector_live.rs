@@ -285,6 +285,7 @@ fn host(
     let consent = Arc::new(AtomicBool::new(false));
     let factory = CredentialedStdioFactory::new(
         StdioConfig {
+            policy: gateway_daemon::sandbox::ProcessPolicy::TrustedHost,
             executable: "/usr/bin/python3".into(),
             arguments: vec![
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))

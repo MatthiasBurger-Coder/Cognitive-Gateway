@@ -809,6 +809,7 @@ impl Fixture {
                     limits: Limits::default(),
                 },
                 Box::new(StdioConfig {
+                    policy: gateway_daemon::sandbox::ProcessPolicy::TrustedHost,
                     executable: PathBuf::from("/usr/bin/python3"),
                     arguments: vec![
                         "-I".into(),

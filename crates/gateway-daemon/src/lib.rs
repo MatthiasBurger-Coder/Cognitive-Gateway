@@ -26,6 +26,7 @@ pub mod cognitive_store;
 pub mod cpu_learning;
 pub mod durable_models;
 pub mod durable_workers;
+pub mod sandbox;
 
 pub mod local_mcp;
 

@@ -204,6 +204,7 @@ impl TransportFactory for CredentialedStdioFactory {
             return Err(Error::CredentialScopeDenied);
         }
         let config = StdioConfig {
+            policy: self.config.policy,
             executable: self.config.executable.clone(),
             arguments: self.config.arguments.clone(),
             directory: self.config.directory.clone(),
@@ -256,6 +257,7 @@ impl TransportFactory for CredentialedStdioFactory {
 /// Trusted operator configuration; arguments/environment are never taken from proposals.
 /// No Debug implementation: configuration may hold adapter-resolved credentials.
 pub struct StdioConfig {
+    pub policy: crate::sandbox::ProcessPolicy,
     pub executable: PathBuf,
     pub arguments: Vec<String>,
     pub directory: PathBuf,
@@ -319,6 +321,44 @@ impl TransportFactory for StdioConfig {
     }
 }
 impl StdioConfig {
+    fn launch_command(&self, limits: &Limits) -> Option<Command> {
+        use crate::sandbox::{Budget, ProcessPolicy, offline};
+        match self.policy {
+            ProcessPolicy::TrustedHost => {
+                eprintln!("sandbox stdio trusted_host launch");
+                let mut command = Command::new(&self.executable);
+                command
+                    .args(&self.arguments)
+                    .current_dir(&self.directory)
+                    .env_clear()
+                    .envs(&self.environment);
+                Some(command)
+            }
+            ProcessPolicy::Offline => {
+                if !self.environment.is_empty() {
+                    return None;
+                }
+                let (script, arguments) = self.arguments.split_first()?;
+                let command = offline(
+                    &self.executable,
+                    script.as_ref(),
+                    arguments,
+                    Budget {
+                        wall: limits.call_timeout,
+                        memory: 268_435_456,
+                        cpu: limits.call_timeout.as_secs().max(1),
+                        output: None,
+                    },
+                )?;
+                eprintln!(
+                    "sandbox stdio offline launch wall_ms={}",
+                    limits.call_timeout.as_millis()
+                );
+                Some(command.into())
+            }
+        }
+    }
+
     fn open_resolved(
         &self,
         context: &CallContext,
@@ -335,11 +375,11 @@ impl StdioConfig {
             .map_err(|_| Error::Unavailable)?;
         let child = {
             let _entered = executor.enter();
-            Command::new(&self.executable)
-                .args(&self.arguments)
-                .current_dir(&self.directory)
-                .env_clear()
-                .envs(&self.environment)
+            let mut command = self.launch_command(limits).ok_or_else(|| {
+                eprintln!("sandbox stdio denied");
+                Error::Configuration
+            })?;
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -348,8 +388,31 @@ impl StdioConfig {
                 .map_err(|_| Error::Unavailable)?
         };
         let mut child = child;
+        let pid = child.id().unwrap_or_default();
+        eprintln!("sandbox stdio spawned pid={pid}");
         let input = child.stdin.take();
-        let output = child.stdout.take().ok_or(Error::Unavailable)?;
+        let mut output = child.stdout.take().ok_or(Error::Unavailable)?;
+        if matches!(self.policy, crate::sandbox::ProcessPolicy::Offline) {
+            // The trusted bootstrap acknowledges seccomp installation before
+            // any MCP frames or untrusted code can cross the boundary.
+            loop {
+                context.check()?;
+                match executor.block_on(async {
+                    tokio::time::timeout(context.slice(), output.read_u8()).await
+                }) {
+                    Err(_) => continue,
+                    Ok(Ok(b'!')) => break,
+                    _ => {
+                        eprintln!("sandbox stdio offline unavailable pid={pid}");
+                        return Err(Error::Unavailable);
+                    }
+                }
+            }
+            eprintln!(
+                "sandbox stdio offline ready pid={}",
+                child.id().unwrap_or_default()
+            );
+        }
         Ok(Box::new(StdioTransport {
             executor,
             child,
@@ -447,6 +510,9 @@ impl Transport for StdioTransport {
     }
     fn close(&mut self) {
         self.input.take();
+        if let Some(pid) = self.child.id() {
+            eprintln!("sandbox stdio closing pid={pid}");
+        }
         self.executor.block_on(async {
             if tokio::time::timeout(self.shutdown, self.child.wait())
                 .await

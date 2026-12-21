@@ -49,6 +49,7 @@ for line in sys.stdin:
   (root/'sent').write_text('notification flushed')
 "#).unwrap();
         let config = StdioConfig {
+            policy: crate::sandbox::ProcessPolicy::TrustedHost,
             executable: PathBuf::from("/usr/bin/python3"),
             arguments: vec![
                 "-I".into(),

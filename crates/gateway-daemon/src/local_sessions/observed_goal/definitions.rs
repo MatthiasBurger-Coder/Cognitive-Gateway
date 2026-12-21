@@ -92,6 +92,8 @@ pub(in crate::local_sessions) struct DocumentAdmission {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::local_sessions) struct StdioAdmission {
+    #[serde(default)]
+    pub policy: crate::sandbox::ProcessPolicy,
     pub executable: PathBuf,
     pub arguments: Vec<String>,
     pub directory: PathBuf,
@@ -316,6 +318,7 @@ impl StdioAdmission {
             return Err(invalid());
         }
         Ok(StdioConfig {
+            policy: self.policy,
             executable: self.executable.clone(),
             arguments: self.arguments.clone(),
             directory: self.directory.clone(),
