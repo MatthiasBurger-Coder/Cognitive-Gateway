@@ -7,7 +7,6 @@ members = [
   "crates/gateway-application",
   "crates/gateway-process",
   "crates/gateway-registry",
-  "crates/gateway-workflow",
   "crates/gateway-policy",
   "crates/gateway-context",
   "crates/gateway-daemon",

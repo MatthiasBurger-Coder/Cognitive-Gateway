@@ -12,15 +12,16 @@ The gateway is not another agent framework and not merely a RAG system. Its resp
 
 The deterministic Rust core follows **Hexagonal Architecture / Ports & Adapters**. Dependencies point inward toward domain and application abstractions. RAG, MCP/tool integrations and execution runtimes attach through ports and remain replaceable adapters.
 
-Initial workspace:
+Cargo workspace:
 
 ```text
 crates/
 ├── gateway-domain/
+├── gateway-catalog-fs/
+├── gateway-cgsl/
 ├── gateway-application/
 ├── gateway-process/
 ├── gateway-registry/
-├── gateway-workflow/
 ├── gateway-policy/
 ├── gateway-context/
 └── gateway-daemon/

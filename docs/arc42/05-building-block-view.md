@@ -27,22 +27,23 @@ Repository, Git, quality gates, runtime inspection, GitHub and MCP/tool integrat
 ```mermaid
 flowchart TB
     DA[Driving Adapters<br/>CLI / API / IDE / CI] --> IN[Inbound Application Ports]
-    IN --> CORE[Application + Domain/Core<br/>gateway-application<br/>gateway-domain<br/>registry / workflow / policy / context]
+    IN --> CORE[Application + Domain/Core<br/>gateway-application<br/>gateway-domain<br/>registry / process / policy / context]
     CORE --> OUT[Outbound Application Ports]
     OUT --> K[Knowledge Driven Adapters]
     OUT --> C[Capability Driven Adapters]
     OUT --> R[Runtime / Evidence Driven Adapters]
 ```
 
-Initial crates:
+Cargo workspace:
 
 ```text
 crates/
 ├── gateway-domain/
+├── gateway-catalog-fs/
+├── gateway-cgsl/
 ├── gateway-application/
 ├── gateway-process/
 ├── gateway-registry/
-├── gateway-workflow/
 ├── gateway-policy/
 ├── gateway-context/
 └── gateway-daemon/
@@ -60,8 +61,8 @@ The intended responsibility of each current crate is:
   adapter. Inner crates may use it only in test fixtures. Discovery and UTF-8
   reads belong to the adapter, ordering and admission to the loaders.
 - `gateway-registry`: deterministic loading and validation of registered definitions;
-- `gateway-workflow`: compile-only placeholder; the former CG-05 registry scope
-  was merged into the single `gateway-process` authority under CG-04;
+- `gateway-cgsl` compiles task meaning offline. Process registration and lifecycle
+  remain in `gateway-process` ([ADR-026](../adr/ADR-026-workflow-ownership.md)).
 - `gateway-policy`: authorization and fail-closed policy evaluation;
 - `gateway-context`: validated context compilation and Execution Context IR handling;
 - `gateway-daemon`: composition root and future process/transport wiring, outside the core.
@@ -78,7 +79,7 @@ into `gateway-domain` or the deterministic core.
   explicitly allowed serialization dependencies for the versioned wire
   contract.
 - `gateway-application` contains application use cases and defines inbound and outbound ports; it composes `gateway-domain`, `gateway-registry`, `gateway-process`, `gateway-policy` and `gateway-context`. These deterministic components depend on domain contracts and never depend back on application.
-- `gateway-registry`, `gateway-workflow`, `gateway-policy` and `gateway-context` are deterministic inner components and depend only on inner abstractions required by their responsibility.
+- `gateway-registry`, `gateway-policy` and `gateway-context` are deterministic inner components and depend only on inner abstractions required by their responsibility.
 - `gateway-daemon` is the initial outer composition root and may depend on inner crates and, later, on concrete adapters.
 - driving adapters may call inbound ports; driven adapters may implement outbound ports. Both depend on core-defined contracts.
 - the core must never depend on adapters, transport frameworks, providers, databases, Git/GitHub details or concrete MCP implementations.
@@ -181,14 +182,15 @@ The reviewed direct dependency allowlist is:
 
 | Crate | Allowed workspace dependencies | Allowed external dependencies |
 | --- | --- | --- |
-| domain | none | serde, serde_json |
-| application | domain, registry, process, policy, context | serde, serde_json, sha2 |
-| registry | domain | none |
-| workflow | domain | none |
-| process | domain | serde, serde_json, sha2 |
+| domain | none | serde, serde_json, sha2 |
+| catalog-fs | domain | none |
+| cgsl | domain | serde, serde_json |
+| application | domain, registry, process, policy, context, cgsl (dev), catalog-fs (dev) | hmac, serde, serde_json, sha2 |
+| registry | domain, catalog-fs (dev) | serde_json |
+| process | domain, catalog-fs (dev) | serde, serde_json, sha2 |
 | policy | domain | serde, serde_json (test support) |
 | context | domain | serde, serde_json |
-| daemon | all seven inner crates | serde, serde_json, sha2, postgres, tokio, rustix, flate2 |
+| daemon | application, catalog-fs, context, domain, policy, process, registry | serde, serde_json, sha2, postgres, tokio, rustix, flate2, r2d2, rustls, tokio-postgres-rustls, webpki-roots |
 
 Only the daemon uses `flate2` to decode gzip inference responses. It checks
 encoded and decoded byte limits independently before passing proposals to

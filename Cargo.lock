@@ -392,7 +392,6 @@ dependencies = [
  "gateway-policy",
  "gateway-process",
  "gateway-registry",
- "gateway-workflow",
  "postgres",
  "r2d2",
  "rustix",
@@ -441,13 +440,6 @@ dependencies = [
  "gateway-catalog-fs",
  "gateway-domain",
  "serde_json",
-]
-
-[[package]]
-name = "gateway-workflow"
-version = "0.1.0"
-dependencies = [
- "gateway-domain",
 ]
 
 [[package]]

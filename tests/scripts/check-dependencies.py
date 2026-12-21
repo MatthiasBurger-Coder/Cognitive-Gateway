@@ -17,10 +17,9 @@ ALLOWED = {
     "gateway-process": {"gateway-catalog-fs", "gateway-domain", "serde", "serde_json", "sha2"},
     "gateway-policy": {"gateway-domain", "serde", "serde_json"},
     "gateway-registry": {"gateway-catalog-fs", "gateway-domain", "serde_json"},
-    "gateway-workflow": {"gateway-domain"},
     "gateway-daemon": {"gateway-catalog-fs", "gateway-domain", "gateway-application", "gateway-context",
                        "gateway-process", "gateway-policy", "gateway-registry",
-                       "gateway-workflow", "serde", "serde_json", "sha2", "postgres", "tokio", "rustix", "flate2",
+                       "serde", "serde_json", "sha2", "postgres", "tokio", "rustix", "flate2",
                        "r2d2", "rustls", "tokio-postgres-rustls", "webpki-roots"},
 }
 
