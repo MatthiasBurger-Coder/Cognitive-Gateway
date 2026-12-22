@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "model_id": "qwen3-1.7b-ordinary-candidate-v1",
+  "model_family": "qwen3",
+  "model_version": "3-1.7b",
+  "artifact_digest": null,
+  "runtime": "ollama",
+  "runtime_version": "0.11.10",
+  "runtime_model": "qwen3:1.7b",
+  "quantization": "Q4_K_M",
+  "role": "semantic-interpreter",
+  "capabilities": [
+    "structured-extraction",
+    "classification"
+  ],
+  "supported_input_contracts": [
+    "natural-language/1.0"
+  ],
+  "supported_output_contracts": [
+    "ordinary-candidate/1.0"
+  ],
+  "structured_output_support": true,
+  "context_limit": 16384,
+  "resources": {
+    "cpu": true,
+    "gpu": "optional"
+  },
+  "prompt_version": "ordinary-candidate-v1",
+  "template_digest": null,
+  "qualification_suite": "ordinary-candidate-v1",
+  "qualification_status": "unqualified",
+  "lifecycle": "candidate",
+  "provenance": {
+    "source": "https://ollama.com/library/qwen3:1.7b",
+    "revision": null
+  }
+}

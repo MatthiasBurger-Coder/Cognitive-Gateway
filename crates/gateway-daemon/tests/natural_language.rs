@@ -41,7 +41,13 @@ impl LocalInferencePort for Replay<'_> {
     ) -> Result<LocalInferenceProposal, LocalInferenceError> {
         self.calls.set(self.calls.get() + 1);
         assert_eq!(req.prompt, self.text);
-        let spec = suite();
+        let spec = match req.output_contract.as_str() {
+            "ordinary-candidate/1.0" => serde_json::from_str(include_str!(
+                "../../../models/suites/ordinary-candidate-v1.json"
+            ))
+            .unwrap(),
+            _ => suite(),
+        };
         assert_eq!(req.output_schema, spec["output_schema"]);
         assert_eq!(req.input_contract, spec["input_contract"]);
         assert_eq!(req.output_contract, spec["output_contract"]);
@@ -185,6 +191,202 @@ fn catalog(d: &InterpretationContextData) -> Vec<SemanticTaskIR> {
 }
 fn proposal(action: &str, target: &str) -> Value {
     json!({"action":action,"target":target,"ambiguous":false})
+}
+
+fn ordinary(
+    text: &str,
+    answer: Value,
+    ambiguous: bool,
+) -> Result<candidate::CandidateOutcome, Rejection> {
+    let mut data = capture(text);
+    for label in ["Suche in der Kundenliste", "customer search", "IR"] {
+        let mut alias = data.aliases[0].clone();
+        alias.label = NonEmptyText::new(label).unwrap();
+        data.aliases.push(alias);
+    }
+    if ambiguous {
+        data.aliases[1].label = data.aliases[0].label.clone();
+    }
+    let replay = Replay {
+        text,
+        answer: Some(answer),
+        calls: Cell::new(0),
+        changed: Cell::new(false),
+        expire: false,
+    };
+    let authority = Authority {
+        binding: data.binding.clone(),
+        receipt: None,
+        changed: &replay.changed,
+        allowed: false,
+    };
+    let profile = candidate::CandidateProfile {
+        kind: TargetKind::Service,
+        output: SemanticOutputContract {
+            schema: ResolvedReference {
+                id: ReferenceId::new("report").unwrap(),
+                scope: data.binding.scope.clone(),
+                contract: ReferenceId::new("cg.output-schema").unwrap(),
+                contract_version: SchemaVersion::V1,
+                revision: ReferenceId::new("r1").unwrap(),
+                digest: ContentDigest::new(digest("report")).unwrap(),
+            },
+        },
+    };
+    let at = UnixTimestamp::new(101);
+    let ctx = InterpretationContext::admit(data, &authority, at).unwrap();
+    let result = profile.propose(&authority, &ctx, at, text, &replay, &pin());
+    assert_eq!(replay.calls.get(), 1);
+    result
+}
+
+fn proposed(text: &str, action: &str, target: &str) -> SemanticTaskIR {
+    let candidate::CandidateOutcome::Proposed { task, basis } =
+        ordinary(text, proposal(action, target), false).unwrap()
+    else {
+        panic!("expected a grounded candidate")
+    };
+    assert!(basis.is_complete());
+    assert_eq!(
+        basis.decisions[0].resolution.require_resolved(),
+        Ok(&InterpretationValue::Target(task.data().target.clone()))
+    );
+    *task
+}
+
+#[test]
+fn unseen_bilingual_requests_build_the_same_candidate_without_a_registered_task() {
+    let de = proposed(
+        "Kannst du die Suche in der Kundenliste beschleunigen, ohne die API zu ändern?",
+        "optimize",
+        "Suche in der Kundenliste",
+    );
+    for (text, label) in [
+        (
+            "Optimiere bitte die Suche in der Kundenliste ohne die API zu ändern.",
+            "Suche in der Kundenliste",
+        ),
+        (
+            "Could you speed up customer search without changing the API?",
+            "customer search",
+        ),
+        (
+            "Please make customer search faster without changing the API.",
+            "customer search",
+        ),
+    ] {
+        assert_eq!(
+            de.to_canonical_json().unwrap(),
+            proposed(text, "optimize", label)
+                .to_canonical_json()
+                .unwrap()
+        );
+    }
+    assert_eq!(de.data().task_type, SemanticTaskType::Modify);
+    assert_eq!(de.data().target.reference.id.as_str(), "A");
+    assert_eq!(de.data().inputs.len(), 1);
+    assert_eq!(de.data().inputs[0].role.as_str(), "preserve-api");
+    let both = proposed(
+        "Beschleunige payments ohne Push und ohne die API zu ändern.",
+        "optimize",
+        "payments",
+    );
+    assert_eq!(both.data().inputs.len(), 2);
+    assert_eq!(
+        both,
+        proposed(
+            "Speed up payments without changing the API and without pushing.",
+            "optimize",
+            "payments"
+        )
+    );
+    let no_push = proposed("Prüfe payments ohne Push.", "inspect", "payments");
+    assert_eq!(
+        no_push,
+        proposed("Check payments without pushing.", "inspect", "payments")
+    );
+    assert_eq!(no_push.data().inputs[0].role.as_str(), "no-push");
+    assert_eq!(
+        no_push.data().inputs[0].value,
+        SemanticInputValue::Literal(TypedValue::Boolean(true))
+    );
+    let inspect = proposed("Inspect payments.", "inspect", "payments");
+    assert_ne!(inspect, no_push);
+    assert_ne!(
+        inspect.data().target,
+        proposed("Inspect versand.", "inspect", "versand")
+            .data()
+            .target
+    );
+    assert_ne!(
+        inspect.data().task_type,
+        proposed("Analyze payments.", "analyze", "payments")
+            .data()
+            .task_type
+    );
+}
+
+#[test]
+fn json_question_has_no_invented_restriction_or_change() {
+    let task = proposed("Liefert die IR JSON?", "asks_json", "IR");
+    assert_eq!(
+        task,
+        proposed("Does the IR return JSON?", "asks_json", "IR")
+    );
+    assert_eq!(task.data().task_type, SemanticTaskType::Inspect);
+    assert_eq!(task.data().goal.outcome.as_str(), "json-output");
+    assert!(task.data().inputs.is_empty() && task.data().constraints.is_empty());
+}
+
+#[test]
+fn unclear_targets_need_clarification_and_invented_proposals_fail_closed() {
+    for (text, answer, ambiguous) in [
+        ("Inspect it.", proposal("inspect", "it"), false),
+        (
+            "Prüfe das.",
+            json!({"action":"unknown","target":null,"ambiguous":true}),
+            false,
+        ),
+        ("Inspect payments.", proposal("inspect", "payments"), true),
+    ] {
+        assert!(matches!(
+            ordinary(text, answer, ambiguous),
+            Ok(candidate::CandidateOutcome::ClarifyTarget)
+        ));
+    }
+    for (text, answer) in [
+        ("Inspect payments.", proposal("inspect", "B")),
+        ("Inspect invented.", proposal("inspect", "invented")),
+        ("Inspect thepayments.", proposal("inspect", "payments")),
+        (
+            "Inspect payments.",
+            json!({"action":"inspect","target":"payments","ambiguous":false,"status":"validated"}),
+        ),
+        (
+            "Inspect payments.",
+            json!({"action":"inspect","target":"payments","ambiguous":false,"id":"B"}),
+        ),
+        ("Inspect payments.", proposal("optimize", "payments")),
+        ("Deploy payments.", proposal("unknown", "payments")),
+        ("Delete payments.", proposal("inspect", "payments")),
+        ("Do not inspect payments.", proposal("inspect", "payments")),
+        (
+            "Prüfe payments ohne Tests.",
+            proposal("inspect", "payments"),
+        ),
+        (
+            "Inspect payments and push.",
+            proposal("inspect", "payments"),
+        ),
+    ] {
+        assert!(
+            matches!(
+                ordinary(text, answer, false),
+                Err(Rejection::InvalidMeaning | Rejection::UnsupportedIntent)
+            ),
+            "{text}"
+        );
+    }
 }
 
 #[derive(Default)]

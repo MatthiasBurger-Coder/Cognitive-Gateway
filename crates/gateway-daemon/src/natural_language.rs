@@ -20,6 +20,7 @@ pub trait UtteranceAuthority: SemanticProposalHost {
     fn confirms(&self, binding: &InterpretationBinding, text: &str, canonical_task: &str) -> bool;
 }
 
+pub mod candidate;
 mod transport;
 pub(crate) use transport::{Admission, OPERATION, TOOL, tool};
 
@@ -115,33 +116,8 @@ impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
     }
 
     fn annotate(&self, text: &str) -> Result<Annotation, Rejection> {
-        let suite: serde_json::Value = serde_json::from_str(SUITE).expect("bundled suite");
-        let request = LocalInferenceRequest {
-            schema_version: "1.0".into(),
-            role: "semantic-interpreter".into(),
-            input_contract: "natural-language/1.0".into(),
-            output_contract: "task-annotation/1.0".into(),
-            prompt: text.to_owned(),
-            output_schema: suite["output_schema"].clone(),
-        };
         let (model, pin) = self.model.as_ref().ok_or(Rejection::Unavailable)?;
-        let response = model
-            .propose(&request)
-            .map_err(|_| Rejection::Unavailable)?;
-        let p = &response.provenance;
-        // The model service hashes the JSON-encoded system string (ASCII).
-        let system = serde_json::to_vec(&suite["system"]).expect("suite JSON");
-        if !valid_inference_envelope(&response, &request)
-            || response.model_id != pin.id
-            || response.artifact_digest != pin.artifact_digest
-            || p.model_version != pin.version
-            || p.template_digest != pin.template_digest
-            || p.prompt_version != "natural-language-v1"
-            || p.system_digest != format!("sha256:{:x}", Sha256::digest(system))
-        {
-            return Err(Rejection::InvalidMeaning);
-        }
-        serde_json::from_value(response.proposal).map_err(|_| Rejection::InvalidMeaning)
+        infer_annotation(model, pin, text, SUITE)
     }
 
     fn revision(&self, binding: &InterpretationBinding, action: SemanticTaskType) -> ContentDigest {
@@ -149,6 +125,83 @@ impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
             .expect("typed semantic catalog");
         ContentDigest::new(format!("{:x}", Sha256::digest(bytes))).expect("SHA-256")
     }
+}
+
+fn infer_annotation<T: serde::de::DeserializeOwned>(
+    model: &impl InterpretationAdapter,
+    pin: &ModelPin,
+    text: &str,
+    spec: &str,
+) -> Result<T, Rejection> {
+    let suite: serde_json::Value = serde_json::from_str(spec).expect("bundled suite");
+    let request = LocalInferenceRequest {
+        schema_version: "1.0".into(),
+        role: "semantic-interpreter".into(),
+        input_contract: suite["input_contract"]
+            .as_str()
+            .expect("input contract")
+            .into(),
+        output_contract: suite["output_contract"]
+            .as_str()
+            .expect("output contract")
+            .into(),
+        prompt: text.to_owned(),
+        output_schema: suite["output_schema"].clone(),
+    };
+    let response = model
+        .propose(&request)
+        .map_err(|_| Rejection::Unavailable)?;
+    let p = &response.provenance;
+    // The model service hashes the JSON-encoded system string (ASCII).
+    let system = serde_json::to_vec(&suite["system"]).expect("suite JSON");
+    if !valid_inference_envelope(&response, &request)
+        || response.model_id != pin.id
+        || response.artifact_digest != pin.artifact_digest
+        || p.model_version != pin.version
+        || p.template_digest != pin.template_digest
+        || suite["id"] != p.prompt_version
+        || p.system_digest != format!("sha256:{:x}", Sha256::digest(system))
+    {
+        return Err(Rejection::InvalidMeaning);
+    }
+    serde_json::from_value(response.proposal).map_err(|_| Rejection::InvalidMeaning)
+}
+
+fn target_query(
+    binding: &InterpretationBinding,
+    text: &str,
+    label: String,
+    kind: TargetKind,
+) -> Result<InterpretationQuery, Rejection> {
+    if label.len() > 256
+        || label.trim() != label
+        || label.is_empty()
+        || label.chars().any(char::is_control)
+    {
+        return Err(Rejection::InvalidMeaning);
+    }
+    let start = text.find(&label).ok_or(Rejection::InvalidMeaning)?;
+    if text.rfind(&label) != Some(start) {
+        return Err(Rejection::AmbiguousInput);
+    }
+    let query = InterpretationQuery {
+        field: "target".parse().expect("static path"),
+        expected: ExpectedMeaning::Target(kind),
+        span: (start, start + label.len()),
+        expression: ReferenceExpression::Entity(EntityQuery::Alias {
+            label: NonEmptyText::new(label).map_err(|_| Rejection::InvalidMeaning)?,
+            kind,
+        }),
+        subject: None,
+        provenance: Provenance::new(
+            ProvenanceId::new(binding.request.as_str()).map_err(|_| Rejection::InvalidContext)?,
+            SourceKind::Caller,
+            SourceId::new(binding.input.id.as_str()).map_err(|_| Rejection::InvalidContext)?,
+            binding.input.id.as_str(),
+        )
+        .map_err(|_| Rejection::InvalidContext)?,
+    };
+    Ok(query)
 }
 
 impl<H: UtteranceAuthority, P: LocalInferencePort> NaturalLanguageHost for GroundedHost<'_, H, P> {
@@ -183,36 +236,7 @@ impl<H: UtteranceAuthority, P: LocalInferencePort> NaturalLanguageHost for Groun
             return Err(Rejection::UnsupportedIntent);
         }
         let label = annotation.target.ok_or(Rejection::AmbiguousInput)?;
-        if label.len() > 256
-            || label.trim() != label
-            || label.is_empty()
-            || label.chars().any(char::is_control)
-        {
-            return Err(Rejection::InvalidMeaning);
-        }
-        let start = text.find(&label).ok_or(Rejection::InvalidMeaning)?;
-        if text.rfind(&label) != Some(start) {
-            return Err(Rejection::AmbiguousInput);
-        }
-        let kind = profile.target.kind;
-        let query = InterpretationQuery {
-            field: "target".parse().expect("static path"),
-            expected: ExpectedMeaning::Target(kind),
-            span: (start, start + label.len()),
-            expression: ReferenceExpression::Entity(EntityQuery::Alias {
-                label: NonEmptyText::new(label).map_err(|_| Rejection::InvalidMeaning)?,
-                kind,
-            }),
-            subject: None,
-            provenance: Provenance::new(
-                ProvenanceId::new(binding.request.as_str())
-                    .map_err(|_| Rejection::InvalidContext)?,
-                SourceKind::Caller,
-                SourceId::new(binding.input.id.as_str()).map_err(|_| Rejection::InvalidContext)?,
-                binding.input.id.as_str(),
-            )
-            .map_err(|_| Rejection::InvalidContext)?,
-        };
+        let query = target_query(binding, text, label, profile.target.kind)?;
         Ok((
             self.revision(binding, action),
             vec![SemanticField {

@@ -2,6 +2,45 @@
 
 See the [live stdio qualification and release limits](natural-language-qualification.md) for #363.
 
+## Ordinary-prompt candidates
+
+[Issue #516](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/516)
+adds [CandidateProfile::propose](../crates/gateway-daemon/src/natural_language/candidate.rs)
+alongside the registered CGSL path. The caller supplies an admitted capture,
+host task ID, target kind, pinned output schema and a local inference port.
+No sentence registration, task shape or approval receipt is needed.
+Existing exact submissions still require independent whole-input approval.
+
+The [Qwen candidate profile](../models/qwen3-1.7b-ordinary-candidate-v1.json)
+uses its own [qualification suite](../models/suites/ordinary-candidate-v1.json).
+It ships unqualified. The port sends only the bounded source prompt and
+the extraction contract. After provenance checks, the model can propose
+an action, a verbatim name and ambiguity. The source check covers single
+German and English requests for inspection, analysis, optimization or a
+JSON output question. It checks word order and explicit trailing restrictions.
+Unsupported clauses fail closed. For example, “Liefert die IR JSON?” maps
+to an inspection with the goal `json-output` and no restrictions.
+
+The resolver looks up the proposed span as an exact alias in the capture.
+Multiple aliases can point to the same pinned target. A pronoun or tied
+targets require clarification. A fabricated ID cannot populate a reference.
+The completeness compiler rechecks the decision and task references.
+Only the domain builder supplies the goal, inputs and verification checks.
+
+| Source restriction | Required Boolean input set to true |
+| --- | --- |
+| ohne Push / without pushing | `no-push` |
+| ohne die API zu ändern / without changing the API | `preserve-api` |
+
+These are semantic requirements. Task 1.0 has no corresponding execution
+constraint kinds. Downstream validation must preserve both inputs and
+decline any execution mapping that cannot enforce them. A proposed task
+and its resolution basis carry no validated status, permission or session.
+Independent validation (#517), hook delivery (#518) and live qualification
+remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
+
+## Registered submissions
+
 [Issue #359](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/359)
 implements the application boundary in [ADR-028](adr/ADR-028-semantic-to-session.md).
 Call [CompletenessValidator::submit_text](../crates/gateway-application/src/natural_language.rs)
