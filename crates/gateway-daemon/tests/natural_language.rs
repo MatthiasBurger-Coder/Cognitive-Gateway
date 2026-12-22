@@ -569,6 +569,7 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
     let run = |enabled: bool, model: bool| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cg-mcp"))
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
