@@ -104,6 +104,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn planning_rules_preserve_observation_bindings_and_reject_unknown_fields() {
+        use gateway_domain::{CapabilityId, CapabilityRequirementRules};
+
+        let rules = planning_rules(json!({
+            "schema_version": 1,
+            "planning": {"observation": "observe"}
+        }))
+        .unwrap();
+        assert_eq!(
+            rules.capabilities,
+            CapabilityRequirementRules::default()
+                .with_observation(CapabilityId::new("observe").unwrap())
+        );
+        assert!(matches!(
+            planning_rules(json!({"schema_version": 1, "unexpected": true})),
+            Err(FacadeError::InvalidInput)
+        ));
+    }
+
+    #[test]
+    fn stale_cli_failures_are_distinct_from_policy_denial() {
+        for exit in [7, 9] {
+            assert!(matches!(
+                failure(CliError::new(exit, "STALE", "stale input")),
+                FacadeError::StaleRevision
+            ));
+        }
+    }
+
+    #[test]
     fn incomplete_snapshot_records_are_refused_before_catalog_access() {
         assert!(matches!(
             capture(Path::new("/missing-catalog"), &[]),

@@ -1,0 +1,49 @@
+{
+  "issue": 363,
+  "scope": "read-only artifact sessions via cg-mcp stdio",
+  "date_utc": "2026-12-22",
+  "base_revision": "5b798d5493e20a005d237d3bee12b34604540397",
+  "working_tree_blobs": {
+    "crates/gateway-daemon/src/natural_language/transport.rs": "ec95e470e8623d1cb76a2736190d615205e4ed70",
+    "crates/gateway-daemon/src/natural_language/transport/qualification.rs": "e555a1bb0450b304d6b6774fea9587f120cd3b10",
+    "models/suites/natural-language-v1.json": "f592236185aff8fde78d256cee7dd536f365483b",
+    "tests/codex-local/test_canonical_host.py": "430d604a97cc61eb6b23e7f4360d57e1c8c00637",
+    "tests/codex-local/test_sessions.py": "208d89f261f419391823f55eee3e17b7252236a9",
+    "tests/codex-local/test_qualification.py": "03485a0acfd8c7ef11992f371b3d3c2e5925e30d",
+    "tests/codex-local/qualify_text.py": "9f389a0e3569ebf3e948e61242478b36f0f8d5c7",
+    "tests/scripts/qualify-natural-language.py": "fbe54514923e69beba88ed22068d3e513c6d5974"
+  },
+  "host": "WSL Linux, rustc 1.98.0, Docker Compose v5.8.1, postgres:18, Ollama 0.11.10 CPU",
+  "command": "CG_COGNITIVE_TEST_POSTGRES_IMAGE=postgres:18 python3 tests/scripts/qualify-natural-language.py",
+  "model_artifact": "sha256:f42932f659ba6dc704bef0c9fc374a891f1faf95eca05a4792c5f226c43c6171",
+  "qualification_binding": "sha256:e4bba5d373e5402f4b0aa138d9c1d27017766cc311dd7e8a1d8a0107f57408a2",
+  "passed": [
+    "test_ambiguity_and_fresh_follow_up",
+    "test_analyze_policy_and_cancel",
+    "test_english_analysis_completes",
+    "test_expired_budget_cannot_dispatch",
+    "test_injection",
+    "test_inspect_restart_replay_and_verified_result",
+    "test_malformed_and_scope_isolation",
+    "test_missing_approval",
+    "test_unavailable_and_structured_intent",
+    "test_unresolved_pronoun",
+    "test_unsupported",
+    "test_stopped_runtime"
+  ],
+  "other_local_checks": {
+    "cargo_integration": 111,
+    "cargo_doctests": 11,
+    "postgres_shared_sessions": 13,
+    "ingress_architecture": 3,
+    "cargo_clippy_workspace_all_targets": "passed",
+    "cargo_fmt": "passed"
+  },
+  "excluded": [
+    "GitHub connector",
+    "installed Codex client",
+    "hosted CI",
+    "long-running churn",
+    "full RC1 acceptance"
+  ]
+}

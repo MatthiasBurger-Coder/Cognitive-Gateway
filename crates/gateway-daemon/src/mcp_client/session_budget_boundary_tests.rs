@@ -1012,6 +1012,27 @@ fn readonly_slice_rejects_mutation_step_or_target_substitution_before_quote_and_
 }
 
 #[test]
+fn exhausted_retry_counter_never_wraps_or_sends_another_request() {
+    exercise_with_ceiling(amounts(3), |cp, resources, native| {
+        let f = Fixture::new(cp, native);
+        std::fs::write(f.root.join("fault"), "rate-once").unwrap();
+        let run = f.run(resources.allocate(amounts(3))?)?;
+        let inventory = run.discover(&target(cp.goal.scope().clone())).unwrap();
+        let request = f.request(&inventory, cp);
+        f.state.allow(&request, None);
+        run.usage.lock().unwrap().retry_attempts = u64::MAX;
+        assert_eq!(
+            run.invoke(&request).unwrap_err().code,
+            ConnectorFailureCode::BudgetExhausted
+        );
+        assert_eq!(run.retry_attempts()?, u64::MAX);
+        assert_eq!(f.calls(), 1);
+        assert_eq!(run.usage()?.connector_calls, 2);
+        Ok(())
+    });
+}
+
+#[test]
 fn retries_and_reconnects_charge_the_same_native_session_slice() {
     for (mode, ceiling, expected_calls, expected_usage) in [
         ("rate-once", 3, 2, 3),

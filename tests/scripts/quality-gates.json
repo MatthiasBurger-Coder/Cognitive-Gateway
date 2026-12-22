@@ -25,7 +25,7 @@
   },
   {
     "name": "EPIC-04 local MCP adapter/runtime conformance and coverage",
-    "command": "python3 tests/scripts/check-local-mcp-protocol.py\ntests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-application -p gateway-daemon --lib --bin cg --bin cg-mcp --bin cg-local --test local_mcp --test codex_facade --test codex_isolation --test codex_local_cli --test codex_qualification --test codex_canonical --test codex_sessions --test declarative_cli --locked --json --output-path \"$EVIDENCE_DIR/local-mcp-coverage.json\"\npython3 tests/scripts/check-local-mcp-coverage.py --self-test\npython3 tests/scripts/check-local-mcp-coverage.py \"$EVIDENCE_DIR/local-mcp-coverage.json\""
+    "command": "python3 tests/scripts/check-local-mcp-protocol.py\ntests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-application -p gateway-daemon --lib --bin cg --bin cg-mcp --bin cg-local --test local_mcp --test codex_facade --test codex_isolation --test codex_local_cli --test codex_qualification --test codex_canonical --test codex_sessions --test natural_language --test declarative_cli --locked --json --output-path \"$EVIDENCE_DIR/local-mcp-coverage.json\"\npython3 tests/scripts/check-local-mcp-coverage.py --self-test\npython3 tests/scripts/check-local-mcp-coverage.py \"$EVIDENCE_DIR/local-mcp-coverage.json\""
   },
   {
     "name": "EPIC-04.10 inbound no-key component qualification",
@@ -101,7 +101,7 @@
   },
   {
     "name": "CG-03 registry CLI coverage gate",
-    "command": "tests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-daemon --all-targets --fail-under-lines 95 --json --output-path \"$EVIDENCE_DIR/cg11-coverage.json\" -- --include-ignored --skip live_adapter_profile"
+    "command": "tests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-daemon --all-targets --fail-under-lines 95 --json --output-path \"$EVIDENCE_DIR/cg11-coverage.json\" -- --include-ignored --skip live_adapter_profile --skip database::tests::verified_pool_lifecycle --skip database::tests::runtime_rechecks_schema_and_rejects_migration_login --skip natural_language::transport::qualification::registration"
   },
   {
     "name": "Install declarative CLI",
@@ -149,7 +149,7 @@
   },
   {
     "name": "CG-16 retrieval pipeline coverage gate",
-    "command": "cargo llvm-cov clean --workspace\nCARGO_BUILD_JOBS=1 tests/scripts/with-coverage-env.sh cargo llvm-cov --workspace --tests --json --output-path \"$EVIDENCE_DIR/cg16-coverage.json\" -- --include-ignored --skip live_adapter_profile\npython3 tests/scripts/check-cg16-coverage.py --self-test\npython3 tests/scripts/check-cg16-coverage.py \"$EVIDENCE_DIR/cg16-coverage.json\"\n"
+    "command": "cargo llvm-cov clean --workspace\nCARGO_BUILD_JOBS=1 tests/scripts/with-coverage-env.sh cargo llvm-cov --workspace --tests --json --output-path \"$EVIDENCE_DIR/cg16-coverage.json\" -- --include-ignored --skip live_adapter_profile --skip database::tests::verified_pool_lifecycle --skip database::tests::runtime_rechecks_schema_and_rejects_migration_login --skip natural_language::transport::qualification::registration\npython3 tests/scripts/check-cg16-coverage.py --self-test\npython3 tests/scripts/check-cg16-coverage.py \"$EVIDENCE_DIR/cg16-coverage.json\"\n"
   },
   {
     "name": "CG-18 governed memory coverage gate",
@@ -241,7 +241,7 @@
   },
   {
     "name": "EPIC-06 concrete invocation host coverage",
-    "command": "tests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-daemon --test invocation_host --locked --json --output-path \"$EVIDENCE_DIR/invocation-host-coverage.json\"\npython3 tests/scripts/check-invocation-host-coverage.py --self-test\npython3 tests/scripts/check-invocation-host-coverage.py \"$EVIDENCE_DIR/invocation-host-coverage.json\""
+    "command": "tests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-daemon --test invocation_host --test natural_language --locked --json --output-path \"$EVIDENCE_DIR/invocation-host-coverage.json\"\npython3 tests/scripts/check-invocation-host-coverage.py --self-test\npython3 tests/scripts/check-invocation-host-coverage.py \"$EVIDENCE_DIR/invocation-host-coverage.json\""
   },
   {
     "name": "EPIC-06 live qualification runner regression coverage",

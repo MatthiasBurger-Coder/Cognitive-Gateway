@@ -21,23 +21,23 @@ VALIDATORS = {name: Draft202012Validator(json.loads((V2 / (name + '.schema.json'
               for name in ('request', 'response', 'resource')}
 
 
-@unittest.skipUnless(os.environ.get('CG_COGNITIVE_TEST_DATABASE'), 'requires disposable PostgreSQL test host')
-class SharedSessions(unittest.TestCase):
+class SessionFixture:
     setUp = existing.Qualification.setUp
     setup_project = existing.Qualification.setup_project
     prepare = canonical.CanonicalHost.prepare
     client = canonical.CanonicalHost.client
 
-    def configure(self, consent=False):
-        self.prepare(scope='session-project-' + uuid.uuid4().hex)
-        mapping = self.admission['mappings'][0]
-        # Distinct durable owner per case, stable across all CLI/MCP connections.
-        mapping['session_id'] = 'owner-' + uuid.uuid4().hex
-        self.launch[-1] = mapping['session_id']
+    def configure(self, consent=False, *, plan_for_intent=False):
         self.intent = json.loads((canonical.FIXTURE / 'intent.json').read_text())
         condition = self.intent['desired_state']['conditions'][0]
         condition.update(id='context-verified', subject='cg.context.projection.verified')
         self.intent['desired_state']['expression']['value'] = 'context-verified'
+        self.prepare(scope='session-project-' + uuid.uuid4().hex,
+                     intent=self.intent if plan_for_intent else None)
+        mapping = self.admission['mappings'][0]
+        # Distinct durable owner per case, stable across all CLI/MCP connections.
+        mapping['session_id'] = 'owner-' + uuid.uuid4().hex
+        self.launch[-1] = mapping['session_id']
         store = self.root / 'session-store'
         store.write_text(os.environ['CG_COGNITIVE_TEST_DATABASE'])
         store.chmod(0o600)
@@ -137,6 +137,23 @@ class SharedSessions(unittest.TestCase):
             'outcome': outcome, 'partial': False, 'acknowledged_effects': 0,
             'verified_effect_steps': 0, 'final_evidence': session['final_evidence'],
         })
+
+
+@unittest.skipUnless(os.environ.get('CG_COGNITIVE_TEST_DATABASE'), 'requires disposable PostgreSQL test host')
+class SharedSessions(SessionFixture, unittest.TestCase):
+    def test_session_check_advertises_v2_and_malformed_authority_is_rejected(self):
+        self.configure(consent=True)
+        executable = str((existing.BIN / 'cg-local').resolve())
+        health = subprocess.run([executable, '--check', *self.launch], env=canonical.CHILD_ENV,
+                                capture_output=True, timeout=30, check=True)
+        self.assertEqual(json.loads(health.stdout)['session_schema_version'], '2.0')
+        request = self.root / 'invalid-authority.json'
+        request.write_text('{}')
+        result = subprocess.run([executable, '--operation', 'session.authority',
+                                 '--request', str(request), *self.launch],
+                                env=canonical.CHILD_ENV, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)['diagnostics'], [{'code': 'CG_INVALID_INPUT'}])
 
     def test_scoped_result_is_discoverable_and_read_only(self):
         self.configure(consent=True)

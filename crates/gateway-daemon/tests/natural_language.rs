@@ -524,14 +524,28 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
         "--session",
         "client",
     ];
+    let mut check = Command::new(env!("CARGO_BIN_EXE_cg-local"));
+    check.env_clear();
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        check.env("LLVM_PROFILE_FILE", profile);
+    }
+    let report = check.arg("--check").args(args).output().unwrap();
+    assert!(report.status.success(), "{report:?}");
+    let health: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(health["text_schema_version"], "1.0");
+    assert!(health.get("session_schema_version").is_none());
+
     let mut cli = Command::new(env!("CARGO_BIN_EXE_cg-local"));
     cli.args(["--operation", "text.submit"]);
     let mut invoke = Command::new(env!("CARGO_BIN_EXE_cg-invoke"));
     invoke.arg("--submit-text");
     let mut expected = Value::Null;
     for command in [&mut cli, &mut invoke] {
+        command.env_clear();
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
         let out = command
-            .env_clear()
             .args(args)
             .arg("--request")
             .arg(&request)
