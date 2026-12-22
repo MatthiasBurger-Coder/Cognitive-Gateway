@@ -203,6 +203,7 @@ mod tests {
             let status = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "local_inference::tests::isolated_curl_transport"])
                 .env_clear()
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
                 .env("CG_TEST_CURL_CHILD", "1")
                 .env("PATH", "/missing")
                 .env("HOME", "/private")
