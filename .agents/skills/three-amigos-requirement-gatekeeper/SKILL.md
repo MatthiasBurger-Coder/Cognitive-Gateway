@@ -5,6 +5,14 @@ description: Refine requirements before implementation or review epic completion
 
 # Three Amigos requirement and delivery gate
 
+Use the [pinned guidance](../../capabilities/routes.json) for this decision.
+Run `python3 -B .agents/capabilities/resolver.py three-amigos-requirement-gatekeeper`
+from the project root within local permissions. Reuse an already verified
+selection. Local gates below remain mandatory. If unavailable, record the
+shared evidence gap and keep local restrictions.
+Use the shared R1-R6 selection and reuse decisions only within this
+project's eligibility rules. Escalation never grants local approval.
+
 Use for a requested Three Amigos review, cross-plane integration planning, or
 an epic completion audit. Keep the review within the defined project scope and
 the user's existing authorization limits. Begin production implementation after
