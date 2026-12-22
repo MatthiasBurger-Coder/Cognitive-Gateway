@@ -30,7 +30,8 @@ export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$PWD/target/obser
 source tests/scripts/with-coverage-env.sh
 export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
 cargo llvm-cov clean --workspace
-eval "$(cargo llvm-cov show-env --sh)"
+coverage_env="$(cargo llvm-cov show-env --sh)"
+eval "$coverage_env"
 export CG_QUALIFICATION_BIN_DIR="$CARGO_TARGET_DIR/debug"
 cargo test -p gateway-application -p gateway-daemon --all-targets --locked --no-run
 cargo test -p gateway-application -p gateway-daemon --all-targets --locked -- --test-threads=1

@@ -43,19 +43,47 @@ pub(crate) fn qualification_bin_dir() -> PathBuf {
     }
 
     let test_exe = std::env::current_exe().expect("locate the native test executable");
-    // Cargo may place library tests under the profile's deps directory or
-    // under a package-specific build directory. The CLI is in the profile directory.
-    test_exe
-        .ancestors()
-        .skip(1)
-        .find(|dir| dir.join(format!("cg-local{}", std::env::consts::EXE_SUFFIX)).is_file())
+    qualification_profile(&test_exe)
+        .filter(|dir| dir.join(format!("cg-local{}", std::env::consts::EXE_SUFFIX)).is_file())
         .unwrap_or_else(|| {
             panic!(
-                "cg-local not found above {}; build the gateway-daemon binaries or set CG_QUALIFICATION_BIN_DIR",
+                "cg-local not found for {}; build the gateway-daemon binaries or set CG_QUALIFICATION_BIN_DIR",
                 test_exe.display()
             )
         })
         .to_path_buf()
+}
+
+// Limit discovery to the active Cargo profile. Never search arbitrary ancestors.
+#[cfg(test)]
+fn qualification_profile(executable: &std::path::Path) -> Option<&std::path::Path> {
+    let dir = executable.parent()?;
+    if dir.ends_with("deps") {
+        return dir.parent();
+    }
+    let build = dir.parent()?.parent()?.parent()?;
+    (dir.ends_with("out") && build.ends_with("build"))
+        .then(|| build.parent())
+        .flatten()
+}
+
+#[test]
+fn qualification_profiles_support_both_cargo_layouts_and_reject_unrelated_paths() {
+    use std::path::Path;
+    let profile = Path::new("target/debug");
+    for relative in ["deps/test", "build/gateway-daemon/hash/out/test"] {
+        assert_eq!(
+            qualification_profile(&profile.join(relative)),
+            Some(profile)
+        );
+    }
+    for relative in [
+        "unknown/test",
+        "tmp/gateway-daemon/hash/out/test",
+        "build/pkg/hash/tmp/test",
+    ] {
+        assert!(qualification_profile(&profile.join(relative)).is_none());
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -536,26 +564,21 @@ impl CodexApplicationPort for LocalApplication {
         let host = self.host();
         let admitted = host.current().map_err(|_| FacadeError::ScopeDenied)?;
         let owner = host.owner().map_err(|_| FacadeError::ScopeDenied)?;
-        let reference = RecordRef::new(
-            RecordId::new(id).map_err(|_| FacadeError::ReferenceUnavailable)?,
-            RecordId::new(revision).map_err(|_| FacadeError::ReferenceUnavailable)?,
-            digest.into(),
-        )
-        .map_err(|_| FacadeError::ReferenceUnavailable)?;
+        let reference = evidence_reference(id, revision, digest)?;
         let repository = host
             .access
             .selected_repository(&admitted)
-            .map_err(|_| FacadeError::ReferenceUnavailable)?;
+            .map_err(reference_unavailable)?;
         if repository
             .record_kind(&owner, &reference)
-            .map_err(|_| FacadeError::ReferenceUnavailable)?
+            .map_err(reference_unavailable)?
             != RecordKind::Evidence
         {
             return Err(FacadeError::SensitivityDenied);
         }
         let bytes = repository
             .load_artifact(&owner, &reference)
-            .map_err(|_| FacadeError::ReferenceUnavailable)?;
+            .map_err(reference_unavailable)?;
         let document: Value = serde_json::from_slice(&bytes).map_err(|_| FacadeError::Internal)?;
         let resource = json!({"schema_version":"2.0","scope":scope,"reference":reference,"contract":"cg.evidence","contract_version":"2.0","document":document});
         if !security::credential_free(&resource)
@@ -1021,5 +1044,35 @@ impl StructuredSessionHost for LocalSessionHost {
             authority: content_reference("current-authority", &authority_bytes)?,
             action_policy,
         })
+    }
+}
+
+fn reference_unavailable<E>(_: E) -> FacadeError {
+    FacadeError::ReferenceUnavailable
+}
+
+fn evidence_reference(id: &str, revision: &str, digest: &str) -> Result<RecordRef, FacadeError> {
+    RecordRef::new(
+        RecordId::new(id).map_err(reference_unavailable)?,
+        RecordId::new(revision).map_err(reference_unavailable)?,
+        digest.into(),
+    )
+    .map_err(reference_unavailable)
+}
+
+#[test]
+fn malformed_evidence_coordinates_never_disclose_which_component_failed() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let valid = evidence_reference("record", "revision", &digest).unwrap();
+    assert_eq!(valid.digest(), digest);
+    for (id, revision, hash) in [
+        ("", "revision", digest.as_str()),
+        ("record", "", digest.as_str()),
+        ("record", "revision", "sha256:incomplete"),
+    ] {
+        assert!(matches!(
+            evidence_reference(id, revision, hash),
+            Err(FacadeError::ReferenceUnavailable)
+        ));
     }
 }
