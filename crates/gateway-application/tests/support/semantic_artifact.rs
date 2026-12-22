@@ -288,4 +288,21 @@ fn text_to_registered_intent_reuses_policy_consent_and_command_journal() {
         )
         .unwrap();
     assert_eq!(done.state, SessionState::Completed);
+    // The text trace follows the original command across later mutations.
+    let key = CommandId::new(result.command_id.as_str()).unwrap();
+    let latest = c
+        .inspect(&owner(), InspectTarget::Command(key.clone()))
+        .unwrap();
+    assert_eq!(latest.command_outcome.as_ref().unwrap().command, key);
+    assert_eq!(latest.session, start.session);
+    assert_eq!(latest.run, start.run);
+    assert_eq!(latest.revision, done.revision);
+    let checkpoint = c.details(&owner(), &latest.session).unwrap();
+    let projection =
+        serde_json::to_value(gateway_application::sessions::result::project(&checkpoint)).unwrap();
+    assert_eq!(projection["outcome"], "verified");
+    assert_eq!(
+        projection["final_evidence"],
+        serde_json::to_value(latest.final_evidence.unwrap()).unwrap()
+    );
 }

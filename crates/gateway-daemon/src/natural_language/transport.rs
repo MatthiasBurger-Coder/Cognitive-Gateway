@@ -2,8 +2,9 @@
 use super::*;
 use crate::local_inference::HttpLocalInferenceAdapter;
 use gateway_application::{
-    codex::{FacadeError, RequestContext, ScopeBinding, security},
+    codex::{FacadeError, RequestContext, ScopeBinding, contracts, security},
     natural_language::{Outcome, Submission},
+    sessions::{RequestedExecution, SessionSnapshot},
 };
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,7 +20,8 @@ pub(crate) fn tool() -> Value {
         "input":{"type":"object","additionalProperties":false,
         "required":["version","scope","command_id","correlation_id","capture_digest","text"],
         "properties":{"version":{"const":"1.0"},"scope":{"type":"string","maxLength":128},
-        "command_id":{"type":"string","maxLength":128},"correlation_id":{"type":"string","maxLength":128},
+        "command_id":{"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+        "correlation_id":{"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
         "capture_digest":{"type":"string","pattern":"^[a-f0-9]{64}$"},
         "text":{"type":"string","minLength":1,"maxLength":4096}}}}}})
 }
@@ -70,7 +72,7 @@ impl Admission {
             &SemanticTaskIR,
             &ContentDigest,
             &ReferenceId,
-        ) -> Result<Value, &'static str>,
+        ) -> Result<(SessionSnapshot, RequestedExecution), &'static str>,
         current: impl Fn() -> Result<(), FacadeError>,
     ) -> Result<Value, FacadeError> {
         if !security::credential_free(request) {
@@ -93,68 +95,156 @@ impl Admission {
         if req.input.text.len() > 4096 {
             return Err(FacadeError::LimitExceeded);
         }
-        current()?;
-        let at = now()?;
-        let capture = InterpretationContext::admit(self.capture.clone(), self, at)
-            .map_err(|_| FacadeError::StaleRevision)?;
-        let adapter = self
-            .model
-            .as_ref()
-            .map(|m| {
-                let remaining = ctx
-                    .deadline
-                    .saturating_duration_since(std::time::Instant::now())
-                    .as_secs();
-                if remaining == 0 {
-                    return Err(FacadeError::Timeout);
-                }
-                HttpLocalInferenceAdapter::new(
-                    format!("http://127.0.0.1:{}", m.port),
-                    remaining.min(30) as u32,
-                )
-                .map(|a| (a, m.pin.clone()))
-                .map_err(|_| FacadeError::InvalidInput)
-            })
-            .transpose()?;
-        let host = GroundedHost::configured(
-            self,
-            adapter.as_ref().map(|(a, p)| (a, p.clone())),
-            &[self.cgsl.as_bytes()],
-        )
-        .map_err(|_| FacadeError::InvalidInput)?;
-        let lookup = CapturedInterpretationLookup::default();
-        ctx.check()?;
-        let text = req.input.text.clone();
-        let response = CompletenessValidator {
-            resolver: DeterministicInterpretationResolver {
-                host: &host,
-                registry: &lookup,
-                project: &lookup,
-            },
+        if !contracts::token(req.input.command_id.as_str())
+            || !contracts::token(req.input.correlation_id.as_str())
+        {
+            return Err(FacadeError::InvalidInput);
         }
-        .submit_text(&capture, req.input, at, None);
-        current()?;
-        capture
-            .revalidate(self, now()?)
-            .map_err(|_| FacadeError::StaleRevision)?;
-        // Keep task data, pins and question evidence inside the admitted host.
-        let outcome = match response.outcome {
-            Outcome::Validated { task, revision, .. } if req.start_session => {
-                match start(&text, &task, &revision, &response.command_id) {
-                    Ok(session) => json!({"status":"started","session":session}),
-                    Err(code) => return Ok(gateway_application::codex::contracts::failure(code)),
+        let mut trace = json!({"contract":"cg.text-trace","version":"1.0",
+            "command_id":req.input.command_id,"correlation_id":req.input.correlation_id,
+            "stage":"admission","model":"not_requested","metrics":{"model_calls":0,"questions":0,"start_requests":0}});
+        let process = || -> Result<Value, FacadeError> {
+            current()?;
+            let at = now()?;
+            let capture = InterpretationContext::admit(self.capture.clone(), self, at)
+                .map_err(|_| FacadeError::StaleRevision)?;
+            let adapter = self
+                .model
+                .as_ref()
+                .map(|m| {
+                    let remaining = ctx
+                        .deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .as_secs();
+                    if remaining == 0 {
+                        return Err(FacadeError::Timeout);
+                    }
+                    HttpLocalInferenceAdapter::new(
+                        format!("http://127.0.0.1:{}", m.port),
+                        remaining.min(30) as u32,
+                    )
+                    .map(|a| (a, m.pin.clone()))
+                    .map_err(|_| FacadeError::InvalidInput)
+                })
+                .transpose()?;
+            let host = GroundedHost::configured(
+                self,
+                adapter.as_ref().map(|(a, p)| (a, p.clone())),
+                &[self.cgsl.as_bytes()],
+            )
+            .map_err(|_| FacadeError::InvalidInput)?;
+            let lookup = CapturedInterpretationLookup::default();
+            ctx.check()?;
+            let text = req.input.text.clone();
+            let response = CompletenessValidator {
+                resolver: DeterministicInterpretationResolver {
+                    host: &host,
+                    registry: &lookup,
+                    project: &lookup,
+                },
+            }
+            .submit_text(&capture, req.input, at, None);
+            let model = host
+                .inference
+                .get()
+                .copied()
+                .unwrap_or(InferenceStatus::NotRequested);
+            trace["model"] = json!(model);
+            trace["metrics"]["model_calls"] = json!(u8::from(matches!(
+                model,
+                InferenceStatus::Unavailable
+                    | InferenceStatus::InvalidResponse
+                    | InferenceStatus::PinVerified
+            )));
+            trace["stage"] = json!("revalidation");
+            current()?;
+            capture
+                .revalidate(self, now()?)
+                .map_err(|_| FacadeError::StaleRevision)?;
+            trace["stage"] = json!("interpretation");
+            // Never serialize the annotation, task, prompt, pins or question bodies.
+            let outcome = match response.outcome {
+                Outcome::Validated { task, revision, .. } => {
+                    trace["stage"] = json!("ir");
+                    trace["semantic_revision"] = json!(revision);
+                    if req.start_session {
+                        trace["stage"] = json!("session");
+                        trace["metrics"]["start_requests"] = json!(1);
+                        match start(&text, &task, &revision, &response.command_id) {
+                            Ok((session, execution)) => {
+                                session_trace(&mut trace, &binding.scope, &session, execution);
+                                json!({"status":"started","session":{"id":session.session,"revision":session.revision,"state":session.state}})
+                            }
+                            Err(code) => return Ok(start_failure(code)),
+                        }
+                    } else {
+                        json!({"status":"validated","revision":revision})
+                    }
                 }
-            }
-            Outcome::Validated { revision, .. } => {
-                json!({"status":"validated","revision":revision})
-            }
-            Outcome::Clarification { .. } => json!({"status":"clarification"}),
-            Outcome::Rejected { reason } => json!({"status":"rejected","reason":reason}),
-        };
-        Ok(
-            json!({"schema_version":"1.0","status":if outcome["status"]=="rejected" {"rejected"}else{"ok"},
+                Outcome::Clarification { questions, .. } => {
+                    trace["metrics"]["questions"] = json!(questions.len());
+                    let reasons: Vec<_> = questions
+                        .iter()
+                        .take(4)
+                        .map(|q| q.reason.diagnostic_code())
+                        .collect();
+                    json!({"status":"clarification","reasons":reasons})
+                }
+                Outcome::Rejected { reason } => {
+                    json!({"status":"rejected","reason":reason})
+                }
+            };
+            Ok(
+                json!({"schema_version":"1.0","status":if outcome["status"]=="rejected" {"rejected"}else{"ok"},
             "result":{"version":response.version,"command_id":response.command_id,"correlation_id":response.correlation_id,"outcome":outcome}}),
-        )
+            )
+        };
+        let mut envelope = process().unwrap_or_else(|e| contracts::failure(e.code()));
+        let outcome = &envelope["result"]["outcome"];
+        trace["status"] = outcome.get("status").unwrap_or(&envelope["status"]).clone();
+        trace["reason"] = outcome
+            .get("reason")
+            .or_else(|| outcome["reasons"].get(0))
+            .unwrap_or(&envelope["diagnostics"][0]["code"])
+            .clone();
+        if security::credential_free(&trace) && security::inline_allowed(&trace) {
+            envelope["trace"] = trace;
+        }
+        Ok(envelope)
+    }
+}
+
+fn session_trace(
+    trace: &mut Value,
+    scope: &Value,
+    session: &SessionSnapshot,
+    execution: RequestedExecution,
+) {
+    // Query by the original command, so the owner can verify the link even
+    // after a later continue or approval moves the session forward.
+    trace["inspect"] = json!({
+        "schema_version":"2.0", "operation":"session.inspect", "scope":scope,
+        "correlation":{"request_id":trace["correlation_id"]},
+        "execution":{"operating_mode":execution.mode,"execution_profile":execution.profile},
+        "input":{"command_id":trace["command_id"]}
+    });
+    trace["session"] = json!({
+        "id":session.session, "run":session.run, "revision":session.revision,
+        "state":session.state, "dispatch_knowledge":session.dispatch_knowledge
+    });
+}
+
+// The v1 diagnostic catalog is closed. Session-only errors must not reach
+// contracts::failure, which assumes a registered v1 code.
+fn start_failure(code: &'static str) -> Value {
+    match code {
+        "CG_SESSION_UNAVAILABLE"
+        | "CG_STORAGE_UNAVAILABLE"
+        | "CG_INVALID_INTERACTION"
+        | "CG_EXPIRED_INTERACTION" => {
+            json!({"schema_version":"1.0","status":"error","diagnostics":[{"code":code}]})
+        }
+        _ => contracts::failure(code),
     }
 }
 
@@ -327,6 +417,54 @@ impl gateway_application::semantic_planning::SemanticPlanningHost for Admission 
 mod tests {
     use super::*;
     use gateway_application::sessions::content_reference;
+
+    #[test]
+    fn trace_inspects_the_original_command_without_releasing_consent() {
+        use gateway_application::sessions::{
+            DispatchKnowledge, InspectTarget, Revision, RunId, SessionId, SessionState, boundary,
+        };
+        let snapshot = SessionSnapshot {
+            session: SessionId::new("session").unwrap(),
+            run: RunId::new("run").unwrap(),
+            revision: Revision::new(1).unwrap(),
+            state: SessionState::PendingConsent,
+            dispatch_knowledge: DispatchKnowledge::Prepared,
+            dispatch: None,
+            pending: None,
+            command_outcome: None,
+            final_evidence: None,
+        };
+        let mut trace = json!({"command_id":"request","correlation_id":"trace"});
+        let scope =
+            json!({"workspace_id":"workspace","project_id":"project","binding_id":"binding"});
+        let execution = RequestedExecution {
+            mode: OperatingMode::Development,
+            profile: ExecutionProfile::NormalPath,
+        };
+        session_trace(&mut trace, &scope, &snapshot, execution);
+        assert_eq!(trace["session"]["state"], "pending_consent");
+        assert_eq!(trace["session"]["dispatch_knowledge"], "prepared");
+        let inspect = &trace["inspect"];
+        assert_eq!(inspect["correlation"]["request_id"], "trace");
+        assert_eq!(boundary::execution(inspect).unwrap(), execution);
+        assert!(matches!(boundary::decode("session.inspect",inspect),
+            Ok(boundary::Decoded::Inspect(InspectTarget::Command(id))) if id.as_str()=="request"));
+    }
+
+    #[test]
+    fn backend_and_governance_failures_keep_their_own_codes() {
+        for (code, status) in [
+            ("CG_STORAGE_UNAVAILABLE", "error"),
+            ("CG_SESSION_UNAVAILABLE", "error"),
+            ("CG_OUTCOME_UNKNOWN", "error"),
+            ("CG_POLICY_DENIED", "denied"),
+            ("CG_CONSENT_REQUIRED", "blocked"),
+        ] {
+            let response = start_failure(code);
+            assert_eq!(response["status"], status);
+            assert_eq!(response["diagnostics"][0]["code"], code);
+        }
+    }
 
     #[test]
     fn resume_rechecks_approved_input_plan_and_target_without_inference() {

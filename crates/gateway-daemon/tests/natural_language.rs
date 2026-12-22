@@ -543,6 +543,9 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
             result["result"]["outcome"]["reason"], "UNAVAILABLE",
             "{result}"
         );
+        assert_eq!(result["trace"]["model"], "unconfigured");
+        assert_eq!(result["trace"]["reason"], "UNAVAILABLE");
+        assert_eq!(result["trace"]["metrics"]["model_calls"], 0);
         if !expected.is_null() {
             assert_eq!(result, expected)
         }
@@ -641,7 +644,35 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
                 result["result"]["outcome"]["status"], "validated",
                 "{result}"
             );
+            assert_eq!(result["trace"]["model"], "pin_verified");
+            assert_eq!(
+                result["trace"]["semantic_revision"],
+                result["result"]["outcome"]["revision"]
+            );
             let denied = call(&start);
+            let trace = &denied["trace"];
+            assert_eq!(trace["command_id"], "request");
+            assert_eq!(trace["correlation_id"], "trace");
+            assert_eq!(trace["stage"], "session");
+            assert_eq!(trace["reason"], "CG_UNSUPPORTED_CAPABILITY");
+            assert_eq!(trace["metrics"]["start_requests"], 1);
+            assert!(trace["inspect"].is_null());
+            assert!(!denied.to_string().contains("payments"));
+            assert!(denied.to_string().len() < 2048);
+            let clarification = call(&start);
+            assert_eq!(
+                clarification["trace"]["reason"], "SEM_UNKNOWN_ENTITY",
+                "{clarification}"
+            );
+            assert_eq!(clarification["trace"]["metrics"]["questions"], 1);
+            assert_eq!(clarification["trace"]["metrics"]["start_requests"], 0);
+            assert!(!clarification.to_string().contains("performing"));
+            let failed = call(&start);
+            assert_eq!(failed["trace"]["model"], "unavailable", "{failed}");
+            assert_eq!(failed["trace"]["metrics"]["model_calls"], 1);
+            assert_eq!(failed["trace"]["reason"], "UNAVAILABLE");
+            assert!(!failed.to_string().contains("private-backend"));
+
             assert_eq!(
                 denied["diagnostics"][0]["code"], "CG_UNSUPPORTED_CAPABILITY",
                 "{denied}"
@@ -674,7 +705,7 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
         "pin":{"id":pin().id,"version":pin().version,"artifact_digest":pin().artifact_digest,"template_digest":pin().template_digest}});
     fs::write(&file, config.to_string()).unwrap();
     let server = std::thread::spawn(move || {
-        for _ in 0..2 {
+        for index in 0..4 {
             let (mut socket, _) = listener.accept().unwrap();
             let mut stream = BufReader::new(&mut socket);
             let mut length = 0;
@@ -689,9 +720,16 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
             }
             let mut body = vec![0; length];
             stream.read_exact(&mut body).unwrap();
+            if index == 3 {
+                write!(socket,"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 15\r\nConnection: close\r\n\r\nprivate-backend").unwrap();
+                continue;
+            }
             let replay = Replay {
                 text,
-                answer: Some(proposal("analyze", "payments")),
+                answer: Some(proposal(
+                    "analyze",
+                    if index == 2 { "performing" } else { "payments" },
+                )),
                 calls: Cell::new(0),
                 changed: Cell::new(false),
                 expire: false,

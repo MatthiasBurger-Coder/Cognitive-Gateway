@@ -163,6 +163,83 @@ requires fresh registration. Keep the approved capture valid through release.
   registered Intent ID, plan, input and same target. Replies leave policy,
   live consent, budgets and artifact verification with the shared coordinator.
 
+## Follow a text request (#362)
+
+After scope, size and envelope checks, the [text handler](../crates/gateway-daemon/src/natural_language/transport.rs)
+returns a request-local `trace` on both CLI routes and MCP structured content.
+Use opaque, non-secret command and correlation IDs matching
+`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`. The command identifies the registered
+request. The correlation ID carries through to v2 inspection. Neither grants
+access. Pre-admission failures have no trusted trace. The original response
+remains authoritative if disclosure checks omit the trace.
+
+| Stage or status | Operator action |
+| --- | --- |
+| `admission` or `revalidation` failure | Check the current binding, capture expiry and deadline. Discard stale proposals. |
+| `interpretation` and `UNAVAILABLE` | Check `trace.model`. For `unconfigured`, check the private mapping. For `unavailable`, check loopback service health. |
+| `invalid_response` | Check model and template pins and the annotation contract. Keep the provider response private. |
+| `clarification` | Use up to four `result.outcome.reasons` such as `SEM_UNKNOWN_ENTITY` to refresh scoped evidence. Submit a freshly approved capture. |
+| `ir` and `validated` | Compare `semantic_revision` with the approved profile. No session was requested. |
+| `session` failure | Honor policy denial and consent blocks. For storage failures or an uncertain commit, inspect by command ID using the [recovery procedure](shared-session-implementation.md) before any retry. |
+| `started` | Follow the command below. Pending consent requires separate approval. Prepared dispatch does not establish execution. |
+
+`pin_verified` means the [adapter](../crates/gateway-daemon/src/natural_language.rs)
+checked the inference envelope and decoded the annotation. It conveys no
+policy decision. The [EPIC-05](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/177)
+semantic revision identifies the grounded interpretation. The trace excludes
+prompt, question bodies, model output and backend messages. Aggregate
+`metrics.model_calls` and `metrics.start_requests` (each zero or one) and
+`metrics.questions` (total before truncation) by stage and status. Keep IDs
+and digests out of metric labels.
+
+### Read-only follow-up with Bash and jq
+
+Save the original CLI response as `submit.json`, including on a nonzero exit.
+Run in a private directory. For the example owner, set `ADMISSION` and `REPO`
+to the original absolute paths and use the same launch arguments as submission.
+The first command works for rejections too.
+
+```bash
+jq '{trace,diagnostics}' submit.json
+(
+  set -euo pipefail
+  umask 077
+  launch=(--client-name codex --client-version 1.0 --principal operator
+    --workspace workspace --project project --binding binding --admission "$ADMISSION"
+    --cwd "$REPO" --repository "$REPO" --session client)
+  jq -e '.trace.inspect' submit.json > inspect.json
+  cg-local "${launch[@]}" --operation session.inspect --request inspect.json > current.json ||
+    { jq '.diagnostics' current.json; exit 1; }
+  jq -e --slurpfile start submit.json '
+    $start[0].trace as $t | .result.session as $s |
+    select(.correlation.request_id == $t.correlation_id and
+           $s.command_outcome.command == $t.command_id and
+           $s.session == $t.session.id and $s.run == $t.session.run) |
+    $t + {current: ($s | {revision,state,dispatch_knowledge,final_evidence})}
+  ' current.json | tee trace.json
+  jq '.trace | {uri: ("cg://workspaces/" + .inspect.scope.workspace_id +
+    "/projects/" + .inspect.scope.project_id + "/bindings/" +
+    .inspect.scope.binding_id + "/sessions/" + .session.id + "/result/1.0")}' submit.json > result-request.json
+  cg-local "${launch[@]}" --operation session.result --request result-request.json > result.json ||
+    { jq '.diagnostics' result.json; exit 1; }
+  jq -e --slurpfile trace trace.json '
+    $trace[0] as $t | .result as $r |
+    select($r.session == $t.session.id and $r.run == $t.session.run and
+           $r.revision == $t.current.revision and $r.state == $t.current.state) |
+    $t + {result: ($r | {outcome,partial,verified_effect_steps,final_evidence})}
+  ' result.json
+)
+```
+
+[Inspection](../crates/gateway-application/src/sessions/boundary.rs) and
+[result projection](../crates/gateway-application/src/sessions/result.rs)
+read independent snapshots. Compare session, run and revision before joining
+evidence. Repeat the reads if revisions differ. On a failed read, retain
+the last observed state and report the query error separately. Use the
+[operator trace](session-operations.md) with the same session ID for step
+and dispatch evidence. Only a verified outcome establishes completion.
+These reads never approve, continue or replay work.
+
 ## Open prerequisites
 
 [#360](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/360)
@@ -176,6 +253,32 @@ remain behind governed execution. Live qualification and
 remain outstanding.
 
 ## Local verification
+
+### #362 trace verification
+
+On 2026-12-22 in WSL with Rust 1.98.0, the working tree based on
+[b36c2f5](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/tree/b36c2f5e626ac8047ce5b321fee5212ed2a5e208)
+passed 87 Rust tests and three architecture checks. Verification memory
+was unavailable. The tested Git blobs identify the following revisions.
+
+| Component | Git blob |
+| --- | --- |
+| [Inference status](../crates/gateway-daemon/src/natural_language.rs) | `2aca2c3e19a5798ca0e74ce2f9fa91ffbcd471ee` |
+| [Response and inspection request](../crates/gateway-daemon/src/natural_language/transport.rs) | `f08edffe654bd50b0a38f6a6e6d53fca951e44ef` |
+| [Session bridge](../crates/gateway-daemon/src/local_sessions/semantic_artifact.rs) | `4f82d00aa289ddb99171eef5a96847ee8aadd8d0` |
+| [CLI and MCP tests](../crates/gateway-daemon/tests/natural_language.rs) | `8bca3b95be9001eaae3117b9381e01bff8b68da9` |
+| [Command lookup and final evidence](../crates/gateway-application/tests/support/semantic_artifact.rs) | `b2c02d96ad369ec6d84ccf31a1dca7e4efd882c0` |
+
+The stdio test uses a synthetic HTTP model including a 503 response.
+The session test uses an in-memory journal. The Bash example was exercised
+with fixture responses, including a mismatched run. Live qualification
+remains under [#363](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/363).
+
+```sh
+cargo test --locked -p gateway-daemon --lib natural_language::transport
+cargo test --locked -p gateway-application --test session_runtime -p gateway-daemon --test natural_language --test local_mcp --test codex_local_cli --no-fail-fast
+python3 -m unittest discover -s tests/architecture -p test_ingress.py
+```
 
 ### #361 bridge verification
 
