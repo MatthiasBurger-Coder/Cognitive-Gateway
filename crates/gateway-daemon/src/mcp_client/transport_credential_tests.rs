@@ -167,6 +167,32 @@ fn credentialed_factory_denies_unlisted_tool_and_wrong_server() {
 }
 
 #[test]
+fn offline_launch_rejects_environment_and_missing_script_before_spawn() {
+    let path = std::env::current_dir().unwrap();
+    let mut config = StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::Offline,
+        executable: path.join("unused"),
+        arguments: vec!["script".into()],
+        directory: path,
+        environment: [("LANG".into(), "C".into())].into_iter().collect(),
+    };
+    let context = CallContext::new(
+        NonEmptyText::new("offline-launch").unwrap(),
+        std::time::Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        config.open(&context, &Limits::default()).err(),
+        Some(Error::Configuration)
+    );
+    config.environment.clear();
+    config.arguments.clear();
+    assert_eq!(
+        config.open(&context, &Limits::default()).err(),
+        Some(Error::Configuration)
+    );
+}
+
+#[test]
 fn factory_rejects_unprofiled_auth_environment() {
     use gateway_application::connectors::CredentialProfileRef;
     let profile = CredentialProfileRef::new(NonEmptyText::new("profile.github").unwrap());

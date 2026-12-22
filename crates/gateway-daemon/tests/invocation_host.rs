@@ -561,7 +561,47 @@ fn invalid_adapter_credential_overflow_and_changed_budget_basis_fail_closed() {
     assert_eq!(host.execute("invoke").unwrap_err(), "CG_DEADLINE_EXCEEDED");
 }
 #[test]
+fn submit_text_denies_credential_environment_before_launch() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cg-invoke"));
+    command.env_clear();
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    let denied = command
+        .env("OPENAI_API_KEY", "DO_NOT_ECHO")
+        .arg("--submit-text")
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(2));
+    assert!(denied.stdout.is_empty());
+    let error = String::from_utf8_lossy(&denied.stderr);
+    assert!(error.contains("CG_CREDENTIAL_ENV_DENIED"));
+    assert!(!error.contains("DO_NOT_ECHO"));
+}
+
+#[test]
 fn shipped_cli_rejects_bad_arguments_and_unsupported_operations() {
+    let valid = [
+        "--admission",
+        "missing",
+        "--principal",
+        "operator",
+        "--invocation",
+        "one",
+        "--operation",
+        "invoke",
+    ];
+    for index in [0, 2, 4, 6] {
+        let mut args = valid;
+        args[index] = "--unknown";
+        let invalid = Command::new(env!("CARGO_BIN_EXE_cg-invoke"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(1));
+        let result: Value = serde_json::from_slice(&invalid.stdout).unwrap();
+        assert_eq!(result["diagnostic"], "CG_INVALID_INPUT");
+    }
     assert!(
         Command::new(env!("CARGO_BIN_EXE_cg-invoke"))
             .arg("--help")
@@ -581,16 +621,6 @@ fn shipped_cli_rejects_bad_arguments_and_unsupported_operations() {
             "one",
             "--invocation",
             "duplicate",
-        ],
-        vec![
-            "--admission",
-            "missing",
-            "--principal",
-            "operator",
-            "--invocation",
-            "one",
-            "--unknown",
-            "invoke",
         ],
     ] {
         assert!(

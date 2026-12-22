@@ -530,8 +530,11 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
     invoke.arg("--submit-text");
     let mut expected = Value::Null;
     for command in [&mut cli, &mut invoke] {
+        command.env_clear();
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
         let out = command
-            .env_clear()
             .args(args)
             .arg("--request")
             .arg(&request)
