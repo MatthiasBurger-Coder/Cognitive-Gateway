@@ -1,0 +1,73 @@
+{
+  "issue": 357,
+  "date_utc": "2026-12-22",
+  "scope": "Registered read-only Inspect and Analyze tasks through production cg-mcp stdio",
+  "base_revision": "ec8d6318477a20b74adfef9a46c43112d8c7b03f",
+  "working_tree_blobs": {
+    ".github/workflows/natural-language.yml": "5a6d37642e784cc78ed21cb4d394794c069a178b",
+    "tests/codex-local/qualify_text.py": "37baa3d0c611f48a8cf9770b41fb434c30dcf867",
+    "tests/scripts/qualify-natural-language.py": "1cdbb92ea2289475f6e4fd1a9cbdd9eedd41c613"
+  },
+  "host": "WSL Linux, rustc 1.98.0, Docker Compose v5.8.1, postgres:18, Ollama 0.11.10 CPU",
+  "command": "CG_COGNITIVE_TEST_POSTGRES_IMAGE=postgres:18 python3 tests/scripts/qualify-natural-language.py",
+  "client": {
+    "version": "codex-cli 0.179.0",
+    "native_sha256": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+    "provider_turn": false
+  },
+  "other_local_checks": {
+    "installed_structured_sessions": "QUALIFIED_INSTALLED_SHARED_SESSIONS",
+    "installed_structured_report_sha256": "ab570153459891120deed0e20279f37a7ddfd352dc4558bb25cd450f3aaf1e36",
+    "cargo_clippy_workspace_all_targets": "passed",
+    "cargo_workspace_doctests": 11,
+    "cargo_interpretation_semantic_planning_session_contracts_session_runtime_natural_language": 107,
+    "cargo_cgsl_all_targets": 21,
+    "cargo_completeness": 21,
+    "cargo_semantic_task_v1_semantic_resolution_semantic_output": 17,
+    "cargo_prompt_handoff_reference": 3,
+    "python_cgsl_independent_reference": 2,
+    "python_ingress_architecture": 3,
+    "python_local_model_canonical": 5
+  },
+  "excluded": [
+    "Unregistered text or implicit approval",
+    "Production user data and third-party provider inference",
+    "Connector execution and mutating workflows",
+    "Continuous uptime and peak throughput",
+    "Hosted EPIC-10 workflow and independent RC1 sign-off"
+  ],
+  "passed": [
+    "LiveText.test_ambiguity_and_fresh_follow_up",
+    "LiveText.test_analyze_policy_and_cancel",
+    "LiveText.test_english_analysis_completes",
+    "LiveText.test_expired_budget_cannot_dispatch",
+    "LiveText.test_injection",
+    "LiveText.test_inspect_restart_replay_and_verified_result",
+    "LiveText.test_malformed_and_scope_isolation",
+    "LiveText.test_missing_approval",
+    "LiveText.test_unavailable_and_structured_intent",
+    "LiveText.test_unresolved_pronoun",
+    "LiveText.test_unsupported",
+    "InstalledText.test_ambiguity_and_fresh_follow_up",
+    "InstalledText.test_analyze_policy_and_cancel",
+    "InstalledText.test_injection",
+    "InstalledText.test_inspect_restart_replay_and_verified_result",
+    "InstalledText.test_text_admission_after_structured_churn",
+    "InstalledText.test_unavailable_and_structured_intent",
+    "RuntimeDown.test_stopped_runtime"
+  ],
+  "model_artifact": "sha256:f42932f659ba6dc704bef0c9fc374a891f1faf95eca05a4792c5f226c43c6171",
+  "qualification_binding": "sha256:e4bba5d373e5402f4b0aa138d9c1d27017766cc311dd7e8a1d8a0107f57408a2",
+  "hosted_base_checks": {
+    "rust_stable": "https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/51113397228/job/157839455646",
+    "connector_coverage_failure": "https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/51113397228/job/157839456193",
+    "connector_coverage": "crates/gateway-daemon/src/mcp_client/host.rs 855/902, below 95%"
+  },
+  "log_sha256": "f6200fd87e402b508b6db201f98dbe2ad22b3c4fdacc83baf4ac80ef99f4a195",
+  "epic_04_reconciliation": {
+    "command": "python3 tests/scripts/qualify-epic04.py --run --output <new-directory>",
+    "revision": "ec8d6318477a20b74adfef9a46c43112d8c7b03f",
+    "status": "IN_PROGRESS_AT_CAPTURE",
+    "closure_claim": false
+  }
+}
