@@ -226,6 +226,14 @@ fn bounded_process_limits_hung_cpu_memory_output_and_runtime_identity() {
         process.run("execute", b"{}", 0, 134_217_728, 1, 1024),
         Err(ProcessError::InvalidLimits)
     );
+    let denied = BoundedProcess {
+        script: root.join("missing.py"),
+        ..process.clone()
+    };
+    assert_eq!(
+        denied.run("execute", b"{}", 1000, 134_217_728, 1, 1024),
+        Err(ProcessError::Unavailable)
+    );
     let unavailable = BoundedProcess {
         work_root: root.join("missing"),
         ..process.clone()
