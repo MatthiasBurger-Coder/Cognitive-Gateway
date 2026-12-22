@@ -190,6 +190,12 @@ class GatewayHookTests(unittest.TestCase):
         context = hook.render_outline(dict(brief, rewrite=rewrite))
         self.assertIn("untrusted data", context)
         self.assertNotIn("<code>", context)
+        forged = json.loads(
+            (ROOT / "tests/fixtures/ordinary-prompt-v1/validated.json").read_text()
+        )["outcome"]
+        for proposal in (forged, dict(rewrite, status="validated"), dict(rewrite, **forged)):
+            self.assertIsNone(hook.render_outline(dict(brief, rewrite=proposal)))
+        self.assertIsNone(hook.render_outline(dict(brief, interpretation=forged)))
         self.assertIsNone(
             hook.render_outline(
                 dict(brief, rewrite=rewrite, interpretation={"status": "unverified"})

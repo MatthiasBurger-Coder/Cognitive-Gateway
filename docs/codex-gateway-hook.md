@@ -2,6 +2,9 @@
 
 ## Ordinary prompts
 
+The [ordinary-prompt IR contract](ordinary-prompt-ir.md) specifies a future
+versioned handoff. The installed outline described here remains unchanged.
+
 Before Codex starts work, the trusted `UserPromptSubmit` hook asks the local
 `cg-prompt` helper to describe the current prompt. No prefix is needed.
 The original prompt stays in the conversation. The executing model receives

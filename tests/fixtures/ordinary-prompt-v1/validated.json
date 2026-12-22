@@ -1,0 +1,66 @@
+{
+  "version": "1.0",
+  "outcome": {
+    "status": "validated",
+    "task": {
+      "schema_version": "1.0",
+      "id": "task-inspect",
+      "task_type": "INSPECT",
+      "target": {
+        "kind": "ARTIFACT",
+        "reference": {
+          "id": "artifact-1",
+          "scope": "project-x",
+          "contract": "cg.artifact",
+          "contract_version": "1.0",
+          "revision": "7",
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "goal": {
+        "outcome": "inspect-artifact",
+        "description": "Report the artifact properties"
+      },
+      "inputs": [],
+      "context_refs": [],
+      "current_state": null,
+      "desired_state": null,
+      "observations": [],
+      "history": [],
+      "capability_requirements": [],
+      "constraints": [],
+      "policy_refs": [],
+      "evidence_refs": [],
+      "assumptions": [],
+      "output_contract": {
+        "schema": {
+          "id": "ArtifactInspection",
+          "scope": "project-x",
+          "contract": "cg.output-schema",
+          "contract_version": "1.0",
+          "revision": "7",
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "verification_contract": {
+        "checks": [
+          "OUTPUT_SCHEMA_VALID",
+          "NO_UNRESOLVED_REFERENCE"
+        ]
+      },
+      "process": null
+    }
+  },
+  "binding": {
+    "turn_id": "turn-1",
+    "request_id": "request-1",
+    "workspace_id": "workspace-1",
+    "project_id": "project-x",
+    "binding_id": "binding-1",
+    "scope": "project-x",
+    "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "capture_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "revision": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "task_digest": "2612ef073b182746379628e6a43834e0ffcb2595ffbe182cdc727f5089babc50"
+  }
+}

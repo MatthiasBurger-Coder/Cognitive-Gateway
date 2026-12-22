@@ -10,6 +10,16 @@ const MINIMAL_CANONICAL: &str =
 const FULL_CANONICAL: &str =
     include_str!("../../../tests/fixtures/semantic-task-v1/performance-analysis.canonical.json");
 
+#[test]
+fn ordinary_prompt_preserves_the_existing_task_wire_format() {
+    let envelope: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/ordinary-prompt-v1/validated.json"
+    ))
+    .unwrap();
+    let task = SemanticTaskIR::from_json(&envelope["outcome"]["task"].to_string()).unwrap();
+    assert_eq!(task.to_canonical_json().unwrap(), MINIMAL_CANONICAL);
+}
+
 fn full() -> Value {
     serde_json::from_str(FULL).unwrap()
 }
