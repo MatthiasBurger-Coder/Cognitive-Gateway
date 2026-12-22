@@ -45,6 +45,87 @@ so stdin and stdout remain the private protocol transport. Forward the same
 admission arguments, path mounts and database network. The Docker default
 entrypoint continues to run `cg`.
 
+## Session capacity and retention
+
+Each project scope shares one PostgreSQL live journal across owners and hosts.
+The validated read cache follows the committed row digest. Reopening a host
+does not reset limits, grant state, command IDs, fences or audit ordinals.
+
+| Resource | Limit |
+| --- | --- |
+| Live sessions | 64, including at most 8 dispatching |
+| Live command outcomes, records and grants | 4,096 each, shared across sessions |
+| Policy audits | 4,096 per journal, 64 KiB each, 4 MiB total raw data |
+| Immutable record | 1 MiB raw, at most two new records per append |
+| Serialized journal | 32 MiB per live row or archive batch, including JSON expansion |
+| Per session | One current checkpoint, up to 4,096 authority events and 4,096 resource reservations, subject to the session budget and all shared limits |
+| Total live and archived sessions | 65,536 per scope by default |
+
+At full admission, or on writes near a collection limit or at 24 MiB,
+the adapter can move one batch of up to 64 settled sessions out of the
+live row. Command pressure starts at 4,032 entries to reserve cancellation
+space for unfinished sessions. The trusted host can also call
+`PostgresSessionStore::archive_terminal()` to compact early and get the count
+moved. This operation is outside the MCP surface.
+
+Only completed, failed or cancelled checkpoints with no pending interaction,
+no lease and dispatch knowledge of none, verified or stopped qualify.
+Idle time, expired consent and expired leases never authorize removal.
+Runnable, pending, cancelling, dispatching and uncertain work stays live.
+Inspect and resolve outstanding interactions, explicitly cancel at the current
+revision where appropriate, or follow [dispatch recovery](issue-276-acceptance.md).
+
+The scope lock covers the split, both validations, index inserts and triggering
+write in one synchronous transaction. Archive rows retain the original
+checkpoints, outcomes, associated records, consent and audit bytes. Lookup
+rows preserve session identity and owner-scoped replay and record uniqueness.
+Inspection, evidence reads and terminal withdrawal use the same ports after
+archival. Withdrawal changes only grant status and authentication data.
+There is no automatic deletion or time-based expiry of evidence or replay keys.
+Back up and restore the whole scope including consent keys, archive and index
+rows together. Upgrade all readers and writers before enabling compaction.
+Older readers reject the optional retention metadata after the first split.
+
+### Monitor capacity and recover admission
+
+Run this read-only query as an authorized database operator with the psql
+variable `scope` set to the admitted scope. It reports counts and live payload
+size without returning session content.
+
+```sql
+WITH live AS (
+  SELECT payload::jsonb AS j, octet_length(payload) AS live_bytes
+  FROM cg_cognitive_journals WHERE scope = :'scope' AND kind = 'task-sessions-v2'
+)
+SELECT live_bytes, jsonb_array_length(j->'sessions') AS live_sessions,
+       (SELECT max(octet_length((s->'checkpoint')::text))
+        FROM jsonb_array_elements(j->'sessions') s) AS largest_checkpoint_json_bytes,
+       (SELECT max(n) FROM (
+          SELECT count(*) n FROM jsonb_array_elements(j->'commands') c
+          GROUP BY c#>>'{outcome,session}'
+        ) grouped) AS most_commands_per_session,
+       jsonb_array_length(j->'commands') AS commands,
+       jsonb_array_length(j->'records') AS records,
+       jsonb_array_length(j->'grants') AS grants,
+       coalesce(jsonb_array_length(j->'observation_policy_audits'), 0) AS audits,
+       coalesce((j#>>'{retention,batches}')::bigint, 0) AS batches,
+       coalesce((j#>>'{retention,archived_sessions}')::bigint, 0) AS archived_sessions
+FROM live;
+```
+
+On `CG_LIMIT_EXCEEDED`, inspect the original command and check these counts,
+the dispatch pool and the individual budget. A refused start consumes no ID.
+Retry it after eligible work settles. If live plus archived sessions reach
+the durable ceiling, compaction cannot release that quota. Provision storage
+and raise the limit for all coordinators together. For example, a database
+administrator can run `ALTER ROLE cg_runtime SET cg.max_retained_sessions = '131072'`
+and reconnect all pools. Zero pauses starts. Lowering the limit leaves existing
+work and history intact. Monitor PostgreSQL disk space separately, since
+session sizes vary and indexes, WAL and backups also consume storage.
+On storage failure restore service or the consistent backup. Never edit
+journal rows to recover space. After an ambiguous commit inspect by command
+ID before retrying.
+
 ## Operate a session
 
 Supply the v2 request file and exact launch binding to

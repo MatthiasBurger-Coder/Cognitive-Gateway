@@ -85,6 +85,20 @@ impl CognitiveStore {
         T: Serialize + DeserializeOwned,
         E: From<StoreError>,
     {
+        self.transact_locked(kind, initial, |state, _, _| operation(state))
+    }
+
+    /// Additional journal rows must be written under the same scope lock and commit.
+    pub(crate) fn transact_locked<T, R, E>(
+        &self,
+        kind: &str,
+        initial: &T,
+        operation: impl FnOnce(&mut T, &mut postgres::Transaction<'_>, usize) -> Result<R, E>,
+    ) -> Result<R, E>
+    where
+        T: Serialize + DeserializeOwned,
+        E: From<StoreError>,
+    {
         let raw = serde_json::to_string(initial).map_err(|_| StoreError::InvalidJournal)?;
         let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
         let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
@@ -103,7 +117,7 @@ impl CognitiveStore {
         let (payload, _) = verified_payload(&row)?;
         let revision: i64 = row.get(2);
         let mut state: T = serde_json::from_str(payload).map_err(|_| StoreError::InvalidJournal)?;
-        let result = operation(&mut state)?;
+        let result = operation(&mut state, &mut tx, payload.len())?;
         let next = serde_json::to_string(&state).map_err(|_| StoreError::InvalidJournal)?;
         if next.len() > 33_554_432 {
             return Err(StoreError::Limit.into());
@@ -119,7 +133,7 @@ impl CognitiveStore {
     }
 }
 
-fn verified_payload(row: &postgres::Row) -> Result<(&str, &str), StoreError> {
+pub(crate) fn verified_payload(row: &postgres::Row) -> Result<(&str, &str), StoreError> {
     let payload: &str = row.get(0);
     let digest: &str = row.get(1);
     if digest != format!("{:x}", Sha256::digest(payload.as_bytes())) {

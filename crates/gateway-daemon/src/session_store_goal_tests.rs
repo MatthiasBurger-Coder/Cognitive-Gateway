@@ -275,6 +275,25 @@ fn postgres_observed_goal_reopens_native_marker_and_completes_without_reacquisit
             .artifact
             .is_none()
     );
+    let repo = recovered.repository;
+    let id = &marker.checkpoint.snapshot.session;
+    let completed = repo.load(&owner(), id).unwrap();
+    let evidence = completed
+        .checkpoint
+        .snapshot
+        .final_evidence
+        .as_ref()
+        .unwrap();
+    let bytes = repo.load_artifact(&owner(), evidence).unwrap();
+    assert_eq!(repo.archive_terminal().unwrap(), 1);
+    let fresh = reopen(repo.store.scope());
+    assert_eq!(fresh.load(&owner(), id).unwrap(), completed);
+    assert_eq!(fresh.load_artifact(&owner(), evidence).unwrap(), bytes);
+    assert_eq!(
+        fresh.record_kind(&owner(), evidence).unwrap(),
+        RecordKind::Evidence
+    );
+    load_pre_execution_goal(&fresh, &completed.checkpoint, 100_001).unwrap();
 }
 #[test]
 fn postgres_observed_goal_expiry_and_current_definition_drift_do_not_reacquire_or_complete() {
