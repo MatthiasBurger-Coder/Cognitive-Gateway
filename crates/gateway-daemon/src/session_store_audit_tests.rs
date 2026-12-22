@@ -262,6 +262,33 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
             Ok(())
         })
         .unwrap();
+    let id = reader
+        .read(|j| Ok(j.sessions[0].checkpoint.snapshot.session.clone()))
+        .unwrap();
+    let failed = coordinator.recover(&owner(), &id).unwrap();
+    assert_eq!(failed.state, SessionState::Failed);
+    assert_eq!(reader.archive_terminal().unwrap(), 1);
+    assert_eq!(reader.archive_terminal().unwrap(), 0);
+    let fresh = reopen(reader.store.scope());
+    assert_eq!(
+        fresh.load(&owner(), &id).unwrap().checkpoint.snapshot,
+        failed
+    );
+    fresh
+        .read(|j| {
+            assert!(j.observation_policy_audits.is_empty());
+            assert_eq!(j.audit_high_water(), 4);
+            Ok(())
+        })
+        .unwrap();
+    fresh
+        .store
+        .inspect("task-archive-v2-1", |row| {
+            let batch: Journal = serde_json::from_str(row.unwrap().0).unwrap();
+            assert_eq!(batch.observation_policy_audits.len(), 4);
+            batch.validate(fresh.store.scope(), &fresh.consent_authority)
+        })
+        .unwrap();
 }
 #[test]
 fn postgres_audit_rejects_foreign_owner_stale_claim_expiry_budget_and_oversized_report() {
