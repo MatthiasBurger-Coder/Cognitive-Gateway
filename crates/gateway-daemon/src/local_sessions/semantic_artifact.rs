@@ -91,7 +91,7 @@ impl LocalApplication {
         revision: &ContentDigest,
         command: &ReferenceId,
         ctx: &RequestContext,
-    ) -> Result<Value, StartFailure> {
+    ) -> Result<(SessionSnapshot, RequestedExecution), StartFailure> {
         if !self.enabled {
             return Err(SessionError::UnsupportedCapability.into());
         }
@@ -118,6 +118,6 @@ impl LocalApplication {
             SessionCoordinator::new(host.access.selected_repository(&admitted)?, host);
         ctx.check().map_err(|e| StartFailure(e.code()))?;
         let result = coordinator.execute(&owner, command)?;
-        Ok(json!({"id":result.session,"revision":result.revision,"state":result.state}))
+        Ok((result, config.execution))
     }
 }

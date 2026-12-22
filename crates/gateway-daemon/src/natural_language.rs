@@ -48,12 +48,24 @@ enum Action {
     Unknown,
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InferenceStatus {
+    NotRequested,
+    Unconfigured,
+    Unavailable,
+    InvalidResponse,
+    PinVerified,
+}
+
 /// One homogeneous target kind per scoped catalog. No model-supplied task
 /// data is copied into the compiled IR.
 pub struct GroundedHost<'a, H, P> {
     authority: &'a H,
     model: Option<(LocalSemanticAdapter<'a, P>, ModelPin)>,
     shapes: Vec<SemanticTaskIR>,
+    // The transport builds a fresh host for each submission.
+    inference: std::sync::OnceLock<InferenceStatus>,
 }
 
 impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
@@ -98,6 +110,7 @@ impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
             authority,
             model: model.map(|(port, pin)| (LocalSemanticAdapter(port), pin)),
             shapes,
+            inference: std::sync::OnceLock::new(),
         })
     }
 
@@ -150,7 +163,14 @@ impl<H: UtteranceAuthority, P: LocalInferencePort> NaturalLanguageHost for Groun
         {
             return Err(Rejection::BindingMismatch);
         }
-        let annotation = self.annotate(text)?;
+        let response = self.annotate(text);
+        self.inference.get_or_init(|| match response {
+            Ok(_) => InferenceStatus::PinVerified,
+            Err(_) if self.model.is_none() => InferenceStatus::Unconfigured,
+            Err(Rejection::Unavailable) => InferenceStatus::Unavailable,
+            Err(_) => InferenceStatus::InvalidResponse,
+        });
+        let annotation = response?;
         if annotation.ambiguous {
             return Err(Rejection::AmbiguousInput);
         }
