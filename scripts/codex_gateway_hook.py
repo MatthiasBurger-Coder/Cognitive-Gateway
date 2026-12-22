@@ -658,6 +658,28 @@ def rewrite_environment(options):
     )
 
 
+def ordinary_model_environment(options, prompt):
+    """Keep the exact model's credentials on its own origin."""
+    origin = os.environ.get("CG_ORDINARY_MODEL_TRUSTED_ORIGIN")
+    token = os.environ.get("CG_ORDINARY_MODEL_TOKEN_FILE")
+    if not origin or not token:
+        return {}
+    admission = Path(options["--admission"])
+    if admission.stat().st_size >= 1_048_576:
+        return {}
+    mapping = select_mapping(json.loads(admission.read_bytes()), options)
+    profile = mapping["natural_language"]
+    if profile["capture"]["binding"]["input"]["digest"] == hashlib.sha256(prompt.encode()).hexdigest():
+        return {}
+    if origin != "http://127.0.0.1:" + str(profile["ordinary_model"]["port"]):
+        return {}
+    return {
+        "CG_MODEL_TOKEN_FILE": token,
+        "CG_MODEL_TRUSTED_ORIGIN": origin,
+        "CG_PROMPT_ORDINARY": "1",
+    }
+
+
 def prompt_context(prompt):
     """Only call the installed advisory binary. No session operation or chat log."""
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
@@ -676,7 +698,7 @@ def prompt_context(prompt):
         if key in os.environ
     }
     try:
-        env.update(rewrite_environment(options))
+        env.update(rewrite_environment(options) or ordinary_model_environment(options, prompt))
     except OPTIONAL_ERRORS:
         pass
     with subprocess.Popen(
@@ -691,7 +713,7 @@ def prompt_context(prompt):
         try:
             output, _ = worker.communicate(
                 json.dumps(prompt).encode(),
-                timeout=17 if "CG_PROMPT_ARTIFACT" in env else 6,
+                timeout=17 if "CG_MODEL_TOKEN_FILE" in env else 6,
             )
         except subprocess.TimeoutExpired:
             os.killpg(worker.pid, signal.SIGKILL)
@@ -756,7 +778,15 @@ def render_outline(brief):
             return None
     if "interpretation" in brief:
         item = brief["interpretation"]
-        if item not in ({"status": "clarification"}, {"status": "unverified"}):
+        if isinstance(item, dict) and item.get("status") == "proposed":
+            if (
+                set(item) != {"status", "goal", "subject_kind", "restrictions"}
+                or item["goal"] not in ("properties", "analysis", "improve-performance", "json-output")
+                or item["subject_kind"] not in ("SERVICE", "ARTIFACT", "PROJECT", "ENTITY")
+                or item["restrictions"] not in ([], ["no-push"], ["preserve-api"], ["no-push", "preserve-api"])
+            ):
+                return None
+        elif item not in ({"status": "clarification"}, {"status": "unverified"}):
             if (
                 not isinstance(item, dict)
                 or set(item) != {"status", "action", "subject_kind", "revision"}

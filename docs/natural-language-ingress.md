@@ -6,14 +6,17 @@ See the [live stdio qualification and release limits](natural-language-qualifica
 
 [Issue #516](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/516)
 adds [CandidateProfile::propose](../crates/gateway-daemon/src/natural_language/candidate.rs)
-alongside the registered CGSL path. The caller supplies an admitted capture,
-host task ID, target kind, pinned output schema and a local inference port.
-No sentence registration, task shape or approval receipt is needed.
+alongside the registered CGSL path. On a digest miss, the opted-in
+`prompt.describe` helper uses the admitted task identity and the registered
+shape's target kind and output schema. It builds a new request and input
+pin for this prompt. The previous text, target choice and approval receipt
+cannot approve the result. No sentence-specific registration is required.
 Existing exact submissions still require independent whole-input approval.
 
 The [Qwen candidate profile](../models/qwen3-1.7b-ordinary-candidate-v1.json)
 uses its own [qualification suite](../models/suites/ordinary-candidate-v1.json).
-It ships unqualified. The port sends only the bounded source prompt and
+The checked-in profile is installation input. Each registry derives its
+own pins and records qualification. The port sends the bounded source prompt and
 the extraction contract. After provenance checks, the model can propose
 an action, a verbatim name and ambiguity. The source check covers single
 German and English requests for inspection, analysis, optimization or a
@@ -36,8 +39,31 @@ These are semantic requirements. Task 1.0 has no corresponding execution
 constraint kinds. Downstream validation must preserve both inputs and
 decline any execution mapping that cannot enforce them. A proposed task
 and its resolution basis carry no validated status, permission or session.
-Independent validation (#517), hook delivery (#518) and live qualification
+The hook renders only an advisory `proposed` status, fixed goal, subject
+kind and restriction labels, or a clarification signal. Independent validation
+(#517), full IR delivery (#518) and installed receiver qualification (#519)
 remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
+
+### Enable ordinary proposals
+
+1. Use a separate loopback model service with `CG_MODEL_SUITE` set to
+   `/models/suites/ordinary-candidate-v1.json`. Install, test and promote
+   `qwen3-1.7b-ordinary-candidate-v1` there. See the
+   [isolated qualification procedure](natural-language-qualification.md).
+2. In the private workspace mapping, add `natural_language.ordinary_model`
+   with the same structure as `natural_language.model`. Set `port` and
+   populate `pin.id`, `pin.version`, `pin.artifact_digest` and
+   `pin.template_digest` from that registry's active model ID, model
+   version and digests. Keep the existing exact model separate. Provide
+   fresh verified-memory or retrieved-evidence aliases with pinned references.
+   The helper never extends their validity or the capture lifetime.
+3. Pass `CG_ORDINARY_MODEL_TRUSTED_ORIGIN=http://127.0.0.1:<port>` and
+   `CG_ORDINARY_MODEL_TOKEN_FILE` (absolute private file) to the hook process.
+   This opts in to sending ordinary prompts of up to 4096 UTF-8 bytes to
+   that local service. Keep secrets out of prompts. A denial on the exact
+   path never retries as ordinary inference. Missing pins, expired evidence,
+   an unsupported clause or service outage leave ordinary work available.
+   Remove `ordinary_model` to disable this route.
 
 ## Registered submissions
 

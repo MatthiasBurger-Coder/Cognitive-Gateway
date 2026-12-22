@@ -231,43 +231,86 @@ fn source_inputs(
             _ => rest,
         };
     }
-    // Check the proposed relation and argument order against the source.
-    // Unknown clauses must never disappear when building the domain task.
-    let core: Vec<_> = request
+    verify_relation(request, action)?;
+    Ok(inputs)
+}
+
+// Independently account for the action, its operand and the question.
+// Politeness and word order can vary without admitting arbitrary extra verbs.
+fn verify_relation(request: &[&str], action: Intent) -> Result<(), Rejection> {
+    let words: Vec<_> = request
         .iter()
         .copied()
         .filter(|w| {
             !matches!(
                 *w,
-                "please" | "bitte" | "the" | "die" | "das" | "den" | "der"
+                "please"
+                    | "bitte"
+                    | "the"
+                    | "die"
+                    | "das"
+                    | "den"
+                    | "der"
+                    | "kindly"
+                    | "mal"
+                    | "einmal"
+                    | "doch"
+                    | "gerne"
             )
         })
         .collect();
-    let core = match core.as_slice() {
+    let core = match words.as_slice() {
         ["can" | "could" | "would", "you", rest @ ..]
-        | ["kannst" | "könntest", "du", rest @ ..] => rest,
+        | ["kannst" | "könntest" | "würdest", "du", rest @ ..]
+        | ["können" | "könnten" | "würden", "sie", rest @ ..] => rest,
         other => other,
     };
-    let expected = match core {
-        ["inspect" | "check" | "prüfe" | "überprüfe", "@"]
-        | ["@", "prüfen" | "überprüfen"]
-        | ["inspect" | "check", "properties", "of", "@"]
-        | ["prüfe" | "überprüfe", "eigenschaften", "von", "@"] => Intent::Inspect,
-        ["analyze" | "analyse" | "analysiere", "@"] | ["@", "analysieren"] => Intent::Analyze,
-        ["optimize" | "optimise" | "beschleunige" | "optimiere", "@"]
-        | ["@", "beschleunigen" | "optimieren"]
-        | ["speed", "up", "@"]
-        | ["speed", "@", "up"]
-        | ["make", "@", "faster"]
-        | ["mach", "@", "schneller"]
-        | ["@", "schneller", "machen"] => Intent::Optimize,
-        ["liefert", "@", "json"]
-        | ["gibt", "@", "json", "aus"]
-        | ["does", "@", "return" | "produce" | "output", "json"] => Intent::AsksJson,
+    let Some(index) = core.iter().position(|w| *w == "@") else {
+        return Err(Rejection::InvalidMeaning);
+    };
+    let (before, after) = (&core[..index], &core[index + 1..]);
+    // German infinitives can follow the operand. Separate the predicate
+    // from the property phrase so each can be varied independently.
+    let expected = match (before, after) {
+        (["liefert"], ["json"])
+        | (["gibt"], ["json", "aus"])
+        | (["does"], ["return" | "produce" | "output", "json"]) => Intent::AsksJson,
+        (["speed"], ["up"]) | (["make"], ["faster"]) | (["mach"], ["schneller"]) => {
+            Intent::Optimize
+        }
+        (predicate, []) | ([], predicate) => predicate_intent(predicate)?,
+        (property, [verb]) => property_intent(verb, property)?,
         _ => return Err(Rejection::UnsupportedIntent),
     };
     if expected != action {
         return Err(Rejection::InvalidMeaning);
     }
-    Ok(inputs)
+    Ok(())
+}
+
+fn predicate_intent(words: &[&str]) -> Result<Intent, Rejection> {
+    match words {
+        ["speed", "up"] | ["schneller", "machen"] => Ok(Intent::Optimize),
+        [verb, property @ ..] => property_intent(verb, property),
+        _ => Err(Rejection::UnsupportedIntent),
+    }
+}
+
+fn property_intent(verb: &str, property: &[&str]) -> Result<Intent, Rejection> {
+    match (verb, property) {
+        (
+            "inspect" | "check" | "prüfe" | "prüfen" | "überprüfe" | "überprüfen",
+            [] | ["properties", "of"] | ["eigenschaften", "von"],
+        ) => Ok(Intent::Inspect),
+        ("analyze" | "analyse" | "analysiere" | "analysieren", []) => Ok(Intent::Analyze),
+        (
+            "optimize" | "optimise" | "beschleunige" | "optimiere" | "beschleunigen" | "optimieren",
+            [],
+        ) => Ok(Intent::Optimize),
+        (
+            "improve" | "boost" | "verbessere" | "verbessern" | "steigere" | "steigern",
+            ["performance" | "speed", "of"] | ["leistung" | "geschwindigkeit", "von"],
+        ) => Ok(Intent::Optimize),
+        _ => Err(Rejection::UnsupportedIntent),
+    }
 }

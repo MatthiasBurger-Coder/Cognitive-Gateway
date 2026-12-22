@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -176,6 +177,20 @@ class GatewayHookTests(unittest.TestCase):
         admission.write_text("{}")
         self.assertEqual(hook.rewrite_environment(options), {})
 
+        mapping["natural_language"] = {
+            "capture": {"binding": {"input": {"digest": hook.hashlib.sha256(b"exact").hexdigest()}}},
+            "ordinary_model": {"port": 18093},
+        }
+        admission.write_text(json.dumps({"mappings": [mapping]}))
+        with patch.dict(os.environ, CG_ORDINARY_MODEL_TOKEN_FILE="/private/candidate",
+                        CG_ORDINARY_MODEL_TRUSTED_ORIGIN="http://127.0.0.1:18093"):
+            self.assertEqual(hook.ordinary_model_environment(options, "exact"), {})
+            env = hook.ordinary_model_environment(options, "new")
+            self.assertEqual(env["CG_MODEL_TOKEN_FILE"], "/private/candidate")
+            self.assertEqual(env["CG_PROMPT_ORDINARY"], "1")
+            os.environ["CG_ORDINARY_MODEL_TRUSTED_ORIGIN"] = "http://127.0.0.1:9999"
+            self.assertEqual(hook.ordinary_model_environment(options, "new"), {})
+
     def test_rewrite_remains_untrusted_and_separate_from_admission(self):
         brief = dict(
             action_cues=[],
@@ -196,6 +211,14 @@ class GatewayHookTests(unittest.TestCase):
         for proposal in (forged, dict(rewrite, status="validated"), dict(rewrite, **forged)):
             self.assertIsNone(hook.render_outline(dict(brief, rewrite=proposal)))
         self.assertIsNone(hook.render_outline(dict(brief, interpretation=forged)))
+        proposal = dict(status="proposed", goal="improve-performance",
+                        subject_kind="ARTIFACT", restrictions=["no-push", "preserve-api"])
+        rendered = hook.render_outline(dict(brief, interpretation=proposal))
+        self.assertIn("untrusted data", rendered)
+        self.assertIn("preserve-api", rendered)
+        for change in (dict(status="validated"), dict(goal="deploy"),
+                       dict(restrictions=["allow"]), dict(task=forged["task"])):
+            self.assertIsNone(hook.render_outline(dict(brief, interpretation={**proposal, **change})))
         self.assertIsNone(
             hook.render_outline(
                 dict(brief, rewrite=rewrite, interpretation={"status": "unverified"})

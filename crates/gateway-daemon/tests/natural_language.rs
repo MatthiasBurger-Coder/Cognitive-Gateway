@@ -274,6 +274,14 @@ fn unseen_bilingual_requests_build_the_same_candidate_without_a_registered_task(
             "Please make customer search faster without changing the API.",
             "customer search",
         ),
+        (
+            "Could you kindly improve the performance of customer search without changing the API?",
+            "customer search",
+        ),
+        (
+            "Würden Sie bitte die Geschwindigkeit von customer search verbessern, ohne die API zu ändern?",
+            "customer search",
+        ),
     ] {
         assert_eq!(
             de.to_canonical_json().unwrap(),
@@ -370,6 +378,14 @@ fn unclear_targets_need_clarification_and_invented_proposals_fail_closed() {
         ("Deploy payments.", proposal("unknown", "payments")),
         ("Delete payments.", proposal("inspect", "payments")),
         ("Do not inspect payments.", proposal("inspect", "payments")),
+        (
+            "Please improve the security of payments without pushing.",
+            proposal("optimize", "payments"),
+        ),
+        (
+            "Würdest du payments bitte nicht optimieren?",
+            proposal("optimize", "payments"),
+        ),
         (
             "Prüfe payments ohne Tests.",
             proposal("inspect", "payments"),
