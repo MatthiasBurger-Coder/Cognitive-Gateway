@@ -17,7 +17,7 @@ ALLOWED = {
     "gateway-process": {"gateway-catalog-fs", "gateway-domain", "serde", "serde_json", "sha2"},
     "gateway-policy": {"gateway-domain", "serde", "serde_json"},
     "gateway-registry": {"gateway-catalog-fs", "gateway-domain", "serde_json"},
-    "gateway-daemon": {"gateway-catalog-fs", "gateway-domain", "gateway-application", "gateway-context",
+    "gateway-daemon": {"gateway-catalog-fs", "gateway-domain", "gateway-application", "gateway-context", "gateway-cgsl",
                        "gateway-process", "gateway-policy", "gateway-registry",
                        "serde", "serde_json", "sha2", "postgres", "tokio", "rustix", "flate2",
                        "r2d2", "rustls", "tokio-postgres-rustls", "webpki-roots"},
@@ -34,6 +34,8 @@ def check(metadata):
         graph[name] = []
         for dependency in package["dependencies"]:
             target = dependency["name"]
+            if name == "gateway-daemon" and target == "gateway-cgsl" and dependency.get("kind") is not None:
+                raise ValueError("Daemon CGSL compiler requires a normal dependency")
             if name == "gateway-application" and target == "gateway-cgsl" and dependency.get("kind") != "dev":
                 raise ValueError("CGSL application integration fixtures require a dev-only dependency")
             if name in FS_FIXTURES and target == "gateway-catalog-fs" and dependency.get("kind") != "dev":

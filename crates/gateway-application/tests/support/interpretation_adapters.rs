@@ -4,19 +4,23 @@ use serde_json::{Value, json};
 
 impl SemanticProposalHost for Host {
     fn validate_meaning(&self, task: &SemanticTaskIR, _: &CompletenessResult) -> bool {
-        task.data().goal.description.as_str() == "Report the artifact properties"
+        matches!(
+            (task.data().task_type, task.data().goal.description.as_str()),
+            (SemanticTaskType::Inspect, "Report the artifact properties")
+                | (SemanticTaskType::Analyze, "Analyze service latency")
+        )
     }
     fn validate_permissions(&self, task: &SemanticTaskIR, _: &CompletenessResult) -> bool {
         task.data().policy_refs.is_empty()
     }
 }
-fn policy() -> InterpretationPolicy {
+pub(super) fn policy() -> InterpretationPolicy {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/interpretation-adapters-v1/policy.json"
     ))
     .unwrap()
 }
-fn response(source: SignalSource) -> LocalInferenceProposal {
+pub(super) fn response(source: SignalSource) -> LocalInferenceProposal {
     LocalInferenceProposal {
         schema_version: "1.0".into(),
         kind: "proposal".into(),
@@ -37,9 +41,9 @@ fn response(source: SignalSource) -> LocalInferenceProposal {
         },
     }
 }
-struct Model(
-    Result<LocalInferenceProposal, LocalInferenceError>,
-    Cell<usize>,
+pub(super) struct Model(
+    pub(super) Result<LocalInferenceProposal, LocalInferenceError>,
+    pub(super) Cell<usize>,
 );
 impl LocalInferencePort for Model {
     fn infer(

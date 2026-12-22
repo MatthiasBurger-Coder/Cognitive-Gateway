@@ -110,7 +110,8 @@ pub trait SemanticProposalHost: CompletenessHost + SemanticReferenceValidator {
     fn validate_permissions(&self, task: &SemanticTaskIR, basis: &CompletenessResult) -> bool;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AttemptStatus {
     Unavailable,
     Invalid,
@@ -143,6 +144,18 @@ impl<H: SemanticProposalHost, R: InterpretationLookup, P: InterpretationLookup>
         adapters: &InterpretationAdapters<'_>,
     ) -> Result<AssistedInterpretation, CompletenessError> {
         let deterministic = self.validate(context, revision, fields, at)?;
+        self.assist_validated(context, deterministic, at, policy, adapters)
+    }
+
+    /// Accept only the result just produced by validate or compile in this call.
+    pub(crate) fn assist_validated(
+        &self,
+        context: &InterpretationContext,
+        deterministic: CompletenessResult,
+        at: UnixTimestamp,
+        policy: &InterpretationPolicy,
+        adapters: &InterpretationAdapters<'_>,
+    ) -> Result<AssistedInterpretation, CompletenessError> {
         let mut result = AssistedInterpretation {
             deterministic,
             policy: policy.clone(),
@@ -223,6 +236,26 @@ impl<H: SemanticProposalHost, R: InterpretationLookup, P: InterpretationLookup>
     }
 }
 
+/// Common envelope checks for both raw annotations and gap proposals.
+/// Callers must also match the admitted model pins and validate the payload.
+pub fn valid_inference_envelope(
+    response: &LocalInferenceProposal,
+    request: &LocalInferenceRequest,
+) -> bool {
+    let p = &response.provenance;
+    response.schema_version == "1.0"
+        && response.kind == "proposal"
+        && digest(&response.artifact_digest)
+        && digest(&p.template_digest)
+        && digest(&p.system_digest)
+        && !p.runtime.is_empty()
+        && !p.runtime_version.is_empty()
+        && !p.prompt_version.is_empty()
+        && p.runtime_configuration.is_object()
+        && p.input_contract == request.input_contract
+        && p.output_contract == request.output_contract
+}
+
 fn validate_proposal(
     response: &LocalInferenceProposal,
     source: SignalSource,
@@ -232,18 +265,7 @@ fn validate_proposal(
     host: &impl SemanticProposalHost,
 ) -> AttemptStatus {
     let p = &response.provenance;
-    if response.schema_version != "1.0"
-        || response.kind != "proposal"
-        || !digest(&response.artifact_digest)
-        || !digest(&p.template_digest)
-        || !digest(&p.system_digest)
-        || p.runtime.is_empty()
-        || p.runtime_version.is_empty()
-        || p.prompt_version.is_empty()
-        || !p.runtime_configuration.is_object()
-        || p.input_contract != request.input_contract
-        || p.output_contract != request.output_contract
-    {
+    if !valid_inference_envelope(response, request) {
         return AttemptStatus::Invalid;
     }
     let Ok(proposal) = serde_json::from_value::<SemanticProposal>(response.proposal.clone()) else {
