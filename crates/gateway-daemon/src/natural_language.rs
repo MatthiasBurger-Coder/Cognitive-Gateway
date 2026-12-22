@@ -20,6 +20,11 @@ pub trait UtteranceAuthority: SemanticProposalHost {
     fn confirms(&self, binding: &InterpretationBinding, text: &str, canonical_task: &str) -> bool;
 }
 
+mod transport;
+pub(crate) use transport::{Admission, OPERATION, TOOL, tool};
+
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelPin {
     pub id: String,
     pub version: String,
@@ -47,8 +52,7 @@ enum Action {
 /// data is copied into the compiled IR.
 pub struct GroundedHost<'a, H, P> {
     authority: &'a H,
-    model: LocalSemanticAdapter<'a, P>,
-    pin: ModelPin,
+    model: Option<(LocalSemanticAdapter<'a, P>, ModelPin)>,
     shapes: Vec<SemanticTaskIR>,
 }
 
@@ -57,6 +61,14 @@ impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
         authority: &'a H,
         model: &'a P,
         pin: ModelPin,
+        sources: &[&[u8]],
+    ) -> Result<Self, Rejection> {
+        Self::configured(authority, Some((model, pin)), sources)
+    }
+
+    fn configured(
+        authority: &'a H,
+        model: Option<(&'a P, ModelPin)>,
         sources: &[&[u8]],
     ) -> Result<Self, Rejection> {
         if sources.is_empty() || sources.len() > 64 || sources.iter().any(|s| s.len() > 65536) {
@@ -84,8 +96,7 @@ impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
         }
         Ok(Self {
             authority,
-            model: LocalSemanticAdapter(model),
-            pin,
+            model: model.map(|(port, pin)| (LocalSemanticAdapter(port), pin)),
             shapes,
         })
     }
@@ -100,18 +111,18 @@ impl<'a, H: UtteranceAuthority, P: LocalInferencePort> GroundedHost<'a, H, P> {
             prompt: text.to_owned(),
             output_schema: suite["output_schema"].clone(),
         };
-        let response = self
-            .model
+        let (model, pin) = self.model.as_ref().ok_or(Rejection::Unavailable)?;
+        let response = model
             .propose(&request)
             .map_err(|_| Rejection::Unavailable)?;
         let p = &response.provenance;
         // The model service hashes the JSON-encoded system string (ASCII).
         let system = serde_json::to_vec(&suite["system"]).expect("suite JSON");
         if !valid_inference_envelope(&response, &request)
-            || response.model_id != self.pin.id
-            || response.artifact_digest != self.pin.artifact_digest
-            || p.model_version != self.pin.version
-            || p.template_digest != self.pin.template_digest
+            || response.model_id != pin.id
+            || response.artifact_digest != pin.artifact_digest
+            || p.model_version != pin.version
+            || p.template_digest != pin.template_digest
             || p.prompt_version != "natural-language-v1"
             || p.system_digest != format!("sha256:{:x}", Sha256::digest(system))
         {

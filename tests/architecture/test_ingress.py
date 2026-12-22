@@ -28,7 +28,13 @@ class ProductionIngress(unittest.TestCase):
         coordinator = sessions / "coordinator.rs"
         evidence = {
             "MCP --> Admission": (mcp, "admit_local("),
-            "CLI --> Admission": (cli, "admit_local("),
+            "Invoke --> Admission": (DAEMON / "bin/cg-invoke.rs", "local::launch("),
+            "App --> Text": (app, "profile.submit("),
+            "Text --> Validator": (
+                DAEMON / "natural_language/transport.rs",
+                ".submit_text(&capture, req.input, at, None)",
+            ),
+            "CLI --> Admission": (DAEMON / "bin/shared/local.rs", "admit_local("),
             "Admission --> App": (
                 DAEMON / "codex_workspace.rs",
                 "LocalApplication::new(",

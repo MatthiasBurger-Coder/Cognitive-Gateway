@@ -26,6 +26,8 @@ struct Mapping {
     #[serde(default)]
     canonical: Option<crate::codex_canonical::CanonicalAdmission>,
     #[serde(default)]
+    natural_language: Option<crate::natural_language::Admission>,
+    #[serde(default)]
     sessions: Option<crate::local_sessions::SessionAdmission>,
 }
 
@@ -122,7 +124,7 @@ impl LocalWorkspaceResolver {
             mappings: config.mappings,
         })
     }
-    pub fn host(&self, binding: &ScopeBinding) -> Result<LocalCodexHost, FacadeError> {
+    fn mapping(&self, binding: &ScopeBinding) -> Result<&Mapping, FacadeError> {
         binding.validate()?;
         let mappings: Vec<_> = self
             .mappings
@@ -139,11 +141,15 @@ impl LocalWorkspaceResolver {
         if mappings.len() != 1 {
             return Err(FacadeError::ScopeDenied);
         }
+        Ok(mappings[0])
+    }
+    pub fn host(&self, binding: &ScopeBinding) -> Result<LocalCodexHost, FacadeError> {
+        let mapping = self.mapping(binding)?;
         Ok(LocalCodexHost {
             binding: binding.clone(),
-            resources: mappings[0].resources.clone(),
-            canonical: mappings[0].canonical.clone(),
-            sessions: mappings[0].sessions.clone(),
+            resources: mapping.resources.clone(),
+            canonical: mapping.canonical.clone(),
+            sessions: mapping.sessions.clone(),
         })
     }
 }
@@ -535,6 +541,7 @@ pub fn admit_local(
         cwd,
         repository,
         enabled,
+        resolver.mapping(&binding)?.natural_language.clone(),
     );
     Ok((binding, application))
 }
