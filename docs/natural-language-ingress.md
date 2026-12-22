@@ -1,5 +1,7 @@
 # Natural-language submission v1
 
+See the [live stdio qualification and release limits](natural-language-qualification.md) for #363.
+
 [Issue #359](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/359)
 implements the application boundary in [ADR-028](adr/ADR-028-semantic-to-session.md).
 Call [CompletenessValidator::submit_text](../crates/gateway-application/src/natural_language.rs)

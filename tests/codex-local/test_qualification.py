@@ -15,7 +15,8 @@ GOLDEN = ROOT / 'tests/fixtures/codex-qualification'
 
 
 class Client:
-    def __init__(self, launch, extra=(), environment=None):
+    def __init__(self, launch, extra=(), environment=None, *, reply_timeout=10):
+        self.reply_timeout = reply_timeout
         self.process = subprocess.Popen([str((BIN / 'cg-mcp').resolve()), *launch, *extra],
                                         env={} if environment is None else environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
@@ -46,7 +47,7 @@ class Client:
         self.process.stdin.flush()
         if notify:
             return None
-        line = self.replies.get(timeout=10)
+        line = self.replies.get(timeout=self.reply_timeout)
         if line is None:
             raise AssertionError('Adapter closed before response')
         reply = json.loads(line)
