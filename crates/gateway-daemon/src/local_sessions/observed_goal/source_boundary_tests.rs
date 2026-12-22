@@ -237,12 +237,12 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
         return;
     }
     let fixture = Fixture::new();
-    // This component profile allows 20s per RPC, retaining the coordinator's
-    // original 30s claim and absolute TTL. Installed entry tests retain 10s.
+    // Keep the claim live during the scope checks even under instrumentation.
+    // The final assertion waits for actual lease expiry. Installed limits stay unchanged.
     let mut profile = fixture.config();
     profile["mappings"][0]["sessions"]["observed_goal_runtime"]["limits"]["call_timeout_ms"] =
         serde_json::json!(20_000);
-    profile["mappings"][0]["sessions"]["ttl_ms"] = serde_json::json!(10_000);
+    profile["mappings"][0]["sessions"]["ttl_ms"] = serde_json::json!(30_000);
     fixture.write_config(&profile);
     let access = fixture.access();
     let root = fixture.root.clone();
