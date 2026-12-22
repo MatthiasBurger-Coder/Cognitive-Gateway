@@ -16,18 +16,15 @@ fn run() -> Result<(), Failure> {
     let connector = GitHubConnector::new(&args[1], reader)?;
     match (args[0].as_str(), args.len()) {
         ("stdio", 2 | 3) => connector.serve(std::io::stdin().lock(), std::io::stdout().lock()),
-        ("describe", 2) => {
-            serde_json::to_writer_pretty(std::io::stdout().lock(), &connector.bundle())
-                .map_err(|_| Failure::Unavailable)?;
-            Ok(())
-        }
-        ("resolve", 3) => {
-            serde_json::to_writer(
-                std::io::stdout().lock(),
-                &connector.resolve_issue(&args[2])?,
-            )
+        ("describe", 2) | ("resolve", 3) => {
+            let mut out = std::io::stdout().lock();
+            if args[0] == "describe" {
+                serde_json::to_writer_pretty(&mut out, &connector.bundle())
+            } else {
+                serde_json::to_writer(&mut out, &connector.resolve_issue(&args[2])?)
+            }
             .map_err(|_| Failure::Unavailable)?;
-            Ok(())
+            out.flush().map_err(|_| Failure::Unavailable)
         }
         _ => Err(Failure::Configuration),
     }

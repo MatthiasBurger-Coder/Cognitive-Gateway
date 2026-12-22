@@ -67,12 +67,22 @@ class InstalledInspections(unittest.TestCase):
                     ),
                     0,
                 )
-        self.assertEqual(
-            call(
-                dict(hook_event_name="UserPromptSubmit", prompt="Ändere das README"), 0
-            ),
-            "",
+        ordinary = dict(
+            session_id="test",
+            turn_id=str(uuid.uuid4()),
+            hook_event_name="UserPromptSubmit",
+            prompt="Ändere das README ohne Push.",
         )
+        result = call(ordinary, 0)
+        binary, _, _ = hook.launcher()
+        if binary.with_name("cg-prompt").is_file():
+            context = json.loads(result)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn('"action_cues": ["modify"]', context)
+            self.assertIn('"negated_cues": ["push"]', context)
+            self.assertNotIn("inspection approved", context)
+        else:
+            self.assertEqual(result, "")
+        call(dict(ordinary, hook_event_name="PreToolUse", tool_name="Bash"), 0)
 
     def test_revoked_authorization(self):
         _, _, options = hook.launcher()

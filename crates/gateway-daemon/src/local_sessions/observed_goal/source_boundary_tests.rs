@@ -304,9 +304,9 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
             allocation_harness::with_preparation_resources(
                 ContextScopeId::new("other-project").unwrap(),
                 ReferenceId::new("credits").unwrap(),
-                source.view.allocation().amounts().clone(),
+                *source.view.allocation().amounts(),
                 |_, resources| {
-                    let foreign = resources.allocate(source.view.allocation().amounts().clone())?;
+                    let foreign = resources.allocate(*source.view.allocation().amounts())?;
                     assert_eq!(
                         source.check_allocation_identity(&foreign),
                         Err(SessionError::AuthorityDenied)
@@ -680,6 +680,10 @@ fn genuine_retained_verifier_reloads_owner_pg_records_and_rejects_supplied_or_cu
     {
         let (_, mut changed) = super::super::metadata(&fixture.access, &cp).unwrap();
         let validate = super::super::verify::validate_reads;
+        let connector = changed.runtime.connector.clone();
+        changed.runtime.connector = NonEmptyText::new("other-connector").unwrap();
+        assert_eq!(validate(&data, &changed), Err(SessionError::StaleRevision));
+        changed.runtime.connector = connector;
         let super::super::definitions::ReadSemantics::DirectCurrentReadProfile {
             max_age_seconds,
             ..

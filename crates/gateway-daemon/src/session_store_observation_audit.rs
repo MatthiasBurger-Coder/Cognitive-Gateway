@@ -79,6 +79,24 @@ fn reference(bytes: &[u8]) -> Result<RecordRef, SessionError> {
     let hash = gateway_domain::context_content_digest(bytes);
     content_reference(&format!("observation-policy-{}", hash.as_str()), bytes)
 }
+impl ObservationPolicyAudit {
+    pub(super) fn session(&self) -> Result<SessionId, SessionError> {
+        serde_json::from_slice::<AuditBody>(&self.bytes)
+            .map(|body| body.binding.session)
+            .map_err(|_| SessionError::StorageUnavailable)
+    }
+}
+
+pub(super) fn near_limit(journal: &Journal) -> bool {
+    journal.observation_policy_audits.len() >= MAX_AUDITS
+        || journal
+            .observation_policy_audits
+            .iter()
+            .map(|a| a.bytes.len())
+            .sum::<usize>()
+            > MAX_TOTAL_BYTES - MAX_ENTRY_BYTES
+}
+
 pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), SessionError> {
     if journal.observation_policy_audits.len() > MAX_AUDITS
         || journal
@@ -89,7 +107,8 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
     {
         return Err(SessionError::StorageUnavailable);
     }
-    for (i, audit) in journal.observation_policy_audits.iter().enumerate() {
+    let mut previous = 0;
+    for audit in &journal.observation_policy_audits {
         if audit.bytes.len() > MAX_ENTRY_BYTES || reference(&audit.bytes)? != audit.reference {
             return Err(SessionError::StorageUnavailable);
         }
@@ -99,7 +118,9 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
             body.contract.as_str(),
             OBSERVATION_CONTRACT | EFFECT_CONTRACT
         ) || body.contract_version != "1.0"
-            || body.ordinal != (i as u64 + 1)
+            || body.ordinal <= previous
+            || body.ordinal > journal.audit_high_water()
+            || (journal.retention.is_none() && body.ordinal != previous + 1)
             || body.recorded_at_ms == 0
             || body.binding.scope != *scope
             || body.owner != body.binding.owner
@@ -112,6 +133,7 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
         {
             return Err(SessionError::StorageUnavailable);
         }
+        previous = body.ordinal;
         let session = journal
             .sessions
             .iter()
@@ -372,7 +394,10 @@ impl PostgresSessionStore {
                 }
                 .into(),
                 contract_version: "1.0".into(),
-                ordinal: journal.observation_policy_audits.len() as u64 + 1,
+                ordinal: journal
+                    .audit_high_water()
+                    .checked_add(1)
+                    .ok_or(SessionError::LimitExceeded)?,
                 recorded_at_ms: now,
                 owner: owner.clone(),
                 binding: allocation.binding().clone(),
@@ -402,6 +427,9 @@ impl PostgresSessionStore {
                     .is_none_or(|n| n > MAX_TOTAL_BYTES)
             {
                 return Err(SessionError::LimitExceeded);
+            }
+            if let Some(retention) = &mut journal.retention {
+                retention.audit_high_water = body.ordinal;
             }
             journal
                 .observation_policy_audits

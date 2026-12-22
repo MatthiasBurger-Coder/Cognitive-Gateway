@@ -189,6 +189,10 @@ fn read(path: &str, limit: u64) -> Result<String, SessionError> {
 fn invalid_input<E>(_: E) -> SessionError {
     SessionError::InvalidInput
 }
+fn invalid_interaction<E>(_: E) -> SessionError {
+    SessionError::InvalidInteraction
+}
+
 fn denied<E>(_: E) -> SessionError {
     SessionError::AuthorityDenied
 }
@@ -230,6 +234,15 @@ impl LocalApplication {
             text,
         }
     }
+    /// One-shot Codex advisory only. No caller-supplied operation or start flag.
+    pub fn prompt_interpretation(&self, text: &str, context: &RequestContext) -> Option<Value> {
+        self.text
+            .as_ref()?
+            .describe(text, &self.binding, |request| {
+                self.execute_with_context(crate::natural_language::OPERATION, request, context)
+            })
+    }
+
     fn host(&self) -> LocalSessionHost {
         let access = Arc::new(LocalSessionAccess {
             binding: self.binding.clone(),

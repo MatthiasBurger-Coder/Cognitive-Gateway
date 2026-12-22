@@ -148,16 +148,8 @@ impl SemanticAdmission {
         };
         let host = AdmittedCapture { capture, field };
         let lookup = CapturedInterpretationLookup::default();
-        let context =
-            InterpretationContext::admit(host.capture.clone(), &host, at).map_err(|error| {
-                match error {
-                    InterpretationError::Scope => SessionError::ScopeDenied,
-                    InterpretationError::Expired | InterpretationError::ChangedBasis => {
-                        SessionError::StaleRevision
-                    }
-                    _ => SessionError::InvalidInput,
-                }
-            })?;
+        let context = InterpretationContext::admit(host.capture.clone(), &host, at)
+            .map_err(admission_error)?;
         let result = CompletenessValidator {
             resolver: DeterministicInterpretationResolver {
                 host: &host,
@@ -231,5 +223,27 @@ impl CompletenessHost for AdmittedCapture {
         self.authenticate(binding).is_ok()
             && revision == &binding.host_basis.digest
             && fields == std::slice::from_ref(&self.field)
+    }
+}
+
+fn admission_error(error: InterpretationError) -> SessionError {
+    match error {
+        InterpretationError::Scope => SessionError::ScopeDenied,
+        InterpretationError::Expired | InterpretationError::ChangedBasis => {
+            SessionError::StaleRevision
+        }
+        _ => SessionError::InvalidInput,
+    }
+}
+
+#[test]
+fn admission_errors_keep_scope_and_stale_basis_distinct_from_malformed_input() {
+    use InterpretationError::*;
+    assert_eq!(admission_error(Scope), SessionError::ScopeDenied);
+    for error in [Expired, ChangedBasis] {
+        assert_eq!(admission_error(error), SessionError::StaleRevision);
+    }
+    for error in [Admission, InvalidCapture, InvalidQuery] {
+        assert_eq!(admission_error(error), SessionError::InvalidInput);
     }
 }

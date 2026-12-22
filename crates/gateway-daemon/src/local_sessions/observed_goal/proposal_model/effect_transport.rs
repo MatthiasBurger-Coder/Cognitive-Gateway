@@ -448,7 +448,7 @@ pub(super) fn prepare_with_requests(
         resources: Vec::new(),
     };
     let requests = bind_connector_proposals(ir, output, &binding, &inventory)
-        .map_err(|_| SessionError::InvalidInteraction)?;
+        .map_err(crate::local_sessions::invalid_interaction)?;
     if requests.iter().any(|bound| {
         defs.runtime.effect_arguments.get(&bound.request.capability)
             != Some(&bound.request.arguments)
@@ -456,7 +456,7 @@ pub(super) fn prepare_with_requests(
         return Err(SessionError::ScopeDenied);
     }
     let batch = connector_proposal_batch_binding(ir, &requests)
-        .map_err(|_| SessionError::InvalidInteraction)?;
+        .map_err(crate::local_sessions::invalid_interaction)?;
     let readback_resources = super::super::target::effect_after_budget(defs)?;
     let authority = content_reference(
         "native-connector-effect-authority",
@@ -533,7 +533,7 @@ pub(super) fn release(
     for bound in &requests {
         connector
             .recovery_support(&bound.request, None)
-            .map_err(|_| SessionError::InvalidInteraction)?;
+            .map_err(crate::local_sessions::invalid_interaction)?;
     }
     let consent = ConnectorBatchConsent {
         binding: &effect.action,

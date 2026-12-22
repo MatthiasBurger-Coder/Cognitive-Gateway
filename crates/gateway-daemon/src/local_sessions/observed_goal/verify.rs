@@ -50,7 +50,7 @@ pub(super) fn retained(
         actual.readset(),
         target::rules(&defs)?,
     )
-    .map_err(|_| SessionError::InvalidInteraction)?;
+    .map_err(crate::local_sessions::invalid_interaction)?;
     let latest_host = access.current()?;
     defs.validate_current_metadata(&latest_host)?;
     let latest_repository = access.selected_repository(&latest_host)?;
@@ -99,7 +99,7 @@ pub(super) fn validate_reads(
             step: defs.native.step.clone(),
             execution: actual.binding().execution.clone(),
             correlation: NonEmptyText::new(&read.read_request.correlation)
-                .map_err(|_| SessionError::InvalidInteraction)?,
+                .map_err(crate::local_sessions::invalid_interaction)?,
         };
         if ConnectorRequestIdentity::from_request(&request)? != read.read_request {
             return Err(SessionError::StaleRevision);

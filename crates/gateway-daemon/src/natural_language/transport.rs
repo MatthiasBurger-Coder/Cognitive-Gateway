@@ -62,6 +62,48 @@ fn now() -> Result<UnixTimestamp, FacadeError> {
 }
 
 impl Admission {
+    /// Never submit unrelated chat to inference. Only the exact registered
+    /// input can request interpretation. Project closed labels, never task text.
+    pub(crate) fn describe(
+        &self,
+        text: &str,
+        binding: &ScopeBinding,
+        submit: impl FnOnce(&Value) -> Value,
+    ) -> Option<Value> {
+        let captured = &self.capture.binding;
+        if text.len() > 4096
+            || format!("{:x}", Sha256::digest(text)) != captured.input.digest.as_str()
+        {
+            return None;
+        }
+        let context = InterpretationContext::admit(self.capture.clone(), self, now().ok()?).ok()?;
+        let response = submit(&json!({
+            "schema_version":"1.0", "operation":OPERATION, "start_session":false, "scope":binding.scope,
+            "input":{"version":"1.0", "scope":binding.canonical_scope, "command_id":captured.request,
+                     "correlation_id":"codex-prompt", "capture_digest":context.digest(), "text":text}
+        }));
+        let outcome = &response["result"]["outcome"];
+        match outcome["status"].as_str() {
+            Some("validated") if response["status"] == "ok" => {
+                let host = GroundedHost::<_, HttpLocalInferenceAdapter>::configured(
+                    self,
+                    None,
+                    &[self.cgsl.as_bytes()],
+                )
+                .ok()?;
+                let data = host.shapes.first()?.data();
+                let revision = host.revision(captured, data.task_type);
+                if outcome["revision"] != revision.as_str() {
+                    return None;
+                }
+                Some(json!({"status":"validated", "action":data.task_type,
+                    "subject_kind":data.target.kind, "revision":revision}))
+            }
+            Some("clarification") => Some(json!({"status":"clarification"})),
+            _ => Some(json!({"status":"unverified"})),
+        }
+    }
+
     pub(crate) fn submit(
         &self,
         request: &Value,
