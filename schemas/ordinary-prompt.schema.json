@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cognitive-gateway.local/schemas/ordinary-prompt/v1/envelope.schema.json",
+  "title": "Ordinary prompt interpretation 1.0 (private helper response)",
+  "$comment": "Shape only. Origin, current binding, semantic admission and disclosure checks are external.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "outcome"],
+  "properties": {
+    "version": { "const": "1.0" },
+    "binding": { "$ref": "#/$defs/binding" },
+    "outcome": { "type": "object" }
+  },
+  "if": { "required": ["binding"] },
+  "then": {
+    "properties": {
+      "outcome": {
+        "additionalProperties": false,
+        "required": ["status", "task"],
+        "properties": {
+          "status": { "const": "validated" },
+          "task": { "$ref": "https://cognitive-gateway.local/schemas/semantic-task/v1/task.schema.json" }
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "outcome": {
+        "additionalProperties": false,
+        "required": ["status", "reason"],
+        "properties": { "status": {}, "reason": {} },
+        "oneOf": [
+          {
+            "properties": {
+              "status": { "const": "clarification" },
+              "reason": { "enum": ["ambiguous_target", "missing_evidence"] }
+            }
+          },
+          {
+            "properties": {
+              "status": { "const": "unsupported" },
+              "reason": { "const": "unsupported_intent" }
+            }
+          },
+          {
+            "properties": {
+              "status": { "const": "rejected" },
+              "reason": { "enum": ["binding_mismatch", "invalid_input", "invalid_meaning", "sensitive"] }
+            }
+          },
+          {
+            "properties": {
+              "status": { "const": "unavailable" },
+              "reason": { "enum": ["timeout", "resource_limit", "service_unavailable"] }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "id": { "$ref": "https://cognitive-gateway.local/schemas/semantic-task/v1/task.schema.json#/$defs/id" },
+    "digest": { "$ref": "https://cognitive-gateway.local/schemas/semantic-task/v1/task.schema.json#/$defs/digest" },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id", "request_id", "workspace_id", "project_id", "binding_id", "scope",
+        "source_digest", "capture_digest", "revision", "task_digest"
+      ],
+      "properties": {
+        "turn_id": { "$ref": "#/$defs/id" },
+        "request_id": { "$ref": "#/$defs/id" },
+        "workspace_id": { "$ref": "#/$defs/id" },
+        "project_id": { "$ref": "#/$defs/id" },
+        "binding_id": { "$ref": "#/$defs/id" },
+        "scope": { "$ref": "#/$defs/id" },
+        "source_digest": { "$ref": "#/$defs/digest" },
+        "capture_digest": { "$ref": "#/$defs/digest" },
+        "revision": { "$ref": "#/$defs/digest" },
+        "task_digest": { "$ref": "#/$defs/digest" }
+      }
+    }
+  }
+}
