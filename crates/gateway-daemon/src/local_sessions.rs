@@ -202,6 +202,7 @@ pub struct LocalApplication {
     cwd: String,
     repository: String,
     enabled: bool,
+    text: Option<crate::natural_language::Admission>,
 }
 impl LocalApplication {
     pub(crate) fn new(
@@ -211,6 +212,7 @@ impl LocalApplication {
         cwd: &str,
         repository: &str,
         enabled: bool,
+        text: Option<crate::natural_language::Admission>,
     ) -> Self {
         Self {
             facade,
@@ -219,6 +221,7 @@ impl LocalApplication {
             cwd: cwd.into(),
             repository: repository.into(),
             enabled,
+            text,
         }
     }
     fn host(&self) -> LocalSessionHost {
@@ -383,10 +386,16 @@ impl LocalApplication {
     }
 }
 impl CodexApplicationPort for LocalApplication {
+    fn text_enabled(&self) -> bool {
+        self.text.is_some()
+    }
     fn session_v2_enabled(&self) -> bool {
         self.enabled
     }
     fn execute(&self, operation: &str, request: &Value) -> Value {
+        if operation == crate::natural_language::OPERATION {
+            return contracts::failure("CG_INVALID_INPUT");
+        }
         if request["schema_version"] == "2.0" {
             self.execute_v2(operation, request)
                 .unwrap_or_else(boundary::failure)
@@ -400,6 +409,32 @@ impl CodexApplicationPort for LocalApplication {
         request: &Value,
         context: &RequestContext,
     ) -> Value {
+        if operation == crate::natural_language::OPERATION {
+            let Some(profile) = &self.text else {
+                return contracts::failure("CG_UNSUPPORTED_CAPABILITY");
+            };
+            let current = || {
+                context.check()?;
+                let (binding, app) = crate::codex_workspace::admit_local(
+                    &self.admission,
+                    &self.cwd,
+                    &self.repository,
+                    &self.binding.session.session_id,
+                    &self.binding.session.principal,
+                    &self.binding.scope,
+                )?;
+                if binding.canonical_scope != self.binding.canonical_scope
+                    || binding.mapping_revision != self.binding.mapping_revision
+                    || app.text.as_ref() != Some(profile)
+                {
+                    return Err(FacadeError::ScopeDenied);
+                }
+                context.check()
+            };
+            return profile
+                .submit(request, &self.binding, context, current)
+                .unwrap_or_else(|e| contracts::failure(e.code()));
+        }
         if request["schema_version"] != "2.0" {
             return self
                 .facade

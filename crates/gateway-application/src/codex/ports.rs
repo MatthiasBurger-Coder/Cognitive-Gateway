@@ -120,6 +120,9 @@ impl CodexHost for UnavailableHost {}
 
 /// Driving port used by adapters; no domain crate access is required.
 pub trait CodexApplicationPort {
+    fn text_enabled(&self) -> bool {
+        false
+    }
     fn session_v2_enabled(&self) -> bool {
         false
     }

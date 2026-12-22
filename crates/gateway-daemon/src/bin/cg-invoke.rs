@@ -1,12 +1,34 @@
 //! Operator entrypoint for the EPIC-06 capability host, without task lifecycle.
+#[path = "shared/local.rs"]
+mod local;
+use gateway_application::codex::CodexApplicationPort;
 use gateway_daemon::invocation_host::InvocationHost;
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path};
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--submit-text") {
+        if !gateway_daemon::local_mcp::environment_allowed(
+            std::env::vars_os().map(|(name, _)| name),
+        ) {
+            local::fail(
+                "CG_CREDENTIAL_ENV_DENIED",
+                "launch with an empty environment",
+            )
+        }
+        let mut launch = args[1..].to_vec();
+        launch.extend(["--operation".into(), "text.submit".into()]);
+        let local::Launch {
+            facade,
+            options,
+            binding: _binding,
+        } = local::launch(&launch, false);
+        let (request, context) = local::request(options["--request"]);
+        return local::output(facade.execute_with_context("text.submit", &request, &context));
+    }
     if args == ["--help"] {
         println!(
-            "cg-invoke --admission FILE --principal ID --invocation ID --operation invoke|replay|inspect|cancel"
+            "cg-invoke --admission FILE --principal ID --invocation ID --operation invoke|replay|inspect|cancel\ncg-invoke --submit-text --request FILE [cg-local launch options]"
         );
         return;
     }

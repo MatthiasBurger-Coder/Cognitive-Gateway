@@ -220,6 +220,12 @@ impl Server {
                         .unwrap()
                         .extend(gateway_application::sessions::boundary::tools());
                 }
+                if self.application.text_enabled() {
+                    tools
+                        .as_array_mut()
+                        .unwrap()
+                        .push(crate::natural_language::tool());
+                }
                 result(id, json!({"tools":tools}))
             }
             "resources/list"
@@ -320,6 +326,9 @@ impl Server {
                     .iter()
                     .cloned(),
             );
+        }
+        if self.application.text_enabled() {
+            catalog["tools"].as_array_mut().unwrap().push(json!({"name":crate::natural_language::TOOL,"operation":crate::natural_language::OPERATION}));
         }
         let Some(tool) = catalog["tools"]
             .as_array()

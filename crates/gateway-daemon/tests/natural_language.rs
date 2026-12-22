@@ -447,3 +447,255 @@ fn invalid_or_duplicate_profiles_are_refused_before_inference() {
     }
     assert_eq!(replay.calls.get(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Read, Write},
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+    let text = "How is payments performing?";
+    let mut data = capture(text);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let until = UnixTimestamp::new(at + 600);
+    data.expires_at = until;
+    for f in &mut data.relevant_facts {
+        f.valid_until = until
+    }
+    for a in &mut data.aliases {
+        a.fact.valid_until = until
+    }
+    let task = catalog(&data).remove(0);
+    let shape = serde_json::to_value(&task).unwrap();
+    for r in [
+        &shape["target"]["reference"],
+        &shape["output_contract"]["schema"],
+    ] {
+        data.basis_refs
+            .push(serde_json::from_value(r.clone()).unwrap());
+    }
+    let authority = Authority {
+        binding: data.binding.clone(),
+        receipt: None,
+        changed: &Cell::new(false),
+        allowed: false,
+    };
+    let ctx =
+        InterpretationContext::admit(data.clone(), &authority, UnixTimestamp::new(at)).unwrap();
+    let dir = std::env::temp_dir().join(format!("cg-text-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("admission.json");
+    let request = dir.join("request.json");
+    let scope = json!({"workspace_id":"workspace","project_id":"project","binding_id":"binding"});
+    let mut config = json!({"schema_version":1,"mappings":[{"repository":dir,"scope":scope,"canonical_scope":"project-p",
+        "session_id":"client","principal":"operator","revision":"r1","resources":[],
+        "natural_language":{"capture":data,"cgsl":gateway_cgsl::serialize(&task).unwrap(),
+        "approval_digest":receipt(&data.binding,text,&task.to_canonical_json().unwrap())}}]});
+    let input = json!({"schema_version":"1.0","operation":"text.submit","scope":scope,
+        "input":{"version":"1.0","scope":"project-p","command_id":"request","correlation_id":"trace","capture_digest":ctx.digest(),"text":text}});
+    fs::write(&request, input.to_string()).unwrap();
+    fs::write(&file, config.to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let args = [
+        "--client-name",
+        "codex",
+        "--client-version",
+        "1.0",
+        "--principal",
+        "operator",
+        "--workspace",
+        "workspace",
+        "--project",
+        "project",
+        "--binding",
+        "binding",
+        "--admission",
+        file.to_str().unwrap(),
+        "--cwd",
+        dir.to_str().unwrap(),
+        "--repository",
+        dir.to_str().unwrap(),
+        "--session",
+        "client",
+    ];
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_cg-local"));
+    cli.args(["--operation", "text.submit"]);
+    let mut invoke = Command::new(env!("CARGO_BIN_EXE_cg-invoke"));
+    invoke.arg("--submit-text");
+    let mut expected = Value::Null;
+    for command in [&mut cli, &mut invoke] {
+        let out = command
+            .env_clear()
+            .args(args)
+            .arg("--request")
+            .arg(&request)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            result["result"]["outcome"]["reason"], "UNAVAILABLE",
+            "{result}"
+        );
+        if !expected.is_null() {
+            assert_eq!(result, expected)
+        }
+        expected = result;
+    }
+
+    let run = |enabled: bool, model: bool| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cg-mcp"))
+            .env_clear()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut id = 0;
+        let mut rpc = |method: &str, params: Value| {
+            id += 1;
+            writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+            )
+            .unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            let result: Value = serde_json::from_str(&line).unwrap();
+            assert!(!line.contains(text));
+            if id == 1 {
+                writeln!(
+                    stdin,
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+                )
+                .unwrap();
+            }
+            result
+        };
+        rpc(
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"codex","version":"1.0"}}),
+        );
+        let name = "cg_text_submit_v1";
+        assert_eq!(
+            enabled,
+            rpc("tools/list", json!({}))["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+        assert_eq!(
+            rpc("tools/call", json!({"name":"invoke","arguments":input}))["error"]["code"],
+            -32602
+        );
+        if !enabled {
+            assert_eq!(
+                rpc("tools/call", json!({"name":name,"arguments":input}))["error"]["code"],
+                -32602
+            );
+            drop(stdin);
+            assert!(child.wait().unwrap().success());
+            return;
+        }
+        let mut call = |args: &Value| {
+            rpc("tools/call", json!({"name":name,"arguments":args}))["result"]["structuredContent"]
+                .clone()
+        };
+        for (field, v) in [
+            ("operation", json!("session.start")),
+            ("schema_version", json!("2.0")),
+            ("scope", json!({})),
+            ("principal", json!("owner")),
+        ] {
+            let mut bad = input.clone();
+            bad[field] = v;
+            assert!(call(&bad)["result"].is_null());
+        }
+        let mut bad = input.clone();
+        bad["input"]["text"] = json!("x".repeat(4097));
+        assert!(call(&bad)["result"].is_null());
+        bad["input"]["text"] = json!("Bearer FAKE_CREDENTIAL");
+        assert!(call(&bad)["result"].is_null());
+        bad["input"]["text"] = json!("different");
+        assert_eq!(
+            call(&bad)["result"]["outcome"]["reason"],
+            "BINDING_MISMATCH"
+        );
+        let result = call(&input);
+        if model {
+            assert_eq!(
+                result["result"]["outcome"]["status"], "validated",
+                "{result}"
+            );
+        } else {
+            assert_eq!(result, expected)
+        }
+        let mut changed: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        changed["mappings"][0]["revision"] = json!("r2");
+        fs::write(&file, changed.to_string()).unwrap();
+        assert!(call(&input)["result"].is_null());
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(text));
+    };
+    let mut disabled = config.clone();
+    disabled["mappings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("natural_language");
+    fs::write(&file, disabled.to_string()).unwrap();
+    run(false, false);
+    fs::write(&file, config.to_string()).unwrap();
+    run(true, false);
+    // Only the HTTP model is synthetic. The real adapter checks its provenance.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    config["mappings"][0]["natural_language"]["model"] = json!({"port":listener.local_addr().unwrap().port(),
+        "pin":{"id":pin().id,"version":pin().version,"artifact_digest":pin().artifact_digest,"template_digest":pin().template_digest}});
+    fs::write(&file, config.to_string()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut stream = BufReader::new(&mut socket);
+        let mut length = 0;
+        for line in stream.by_ref().lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                length = n.parse().unwrap()
+            }
+        }
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).unwrap();
+        let replay = Replay {
+            text,
+            answer: Some(proposal("analyze", "payments")),
+            calls: Cell::new(0),
+            changed: Cell::new(false),
+            expire: false,
+        };
+        let answer = serde_json::to_string(
+            &replay
+                .infer(&serde_json::from_slice(&body).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",answer.len(),answer).unwrap();
+    });
+    run(true, true);
+    server.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
