@@ -24,7 +24,7 @@ pub(crate) fn create_private(_: &Path, _: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::{create_directory, create_private, open};
+pub(crate) use unix::{create_directory, create_private, new_private_file, open};
 
 #[cfg(not(unix))]
 pub(crate) fn create_directory(_: &Path) -> io::Result<()> {
@@ -160,14 +160,18 @@ mod unix {
 
     pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use io::Write;
+        new_private_file(path)?.write_all(bytes)
+    }
+
+    pub(crate) fn new_private_file(path: &Path) -> io::Result<File> {
         let (dir, name) = parent(path)?;
         let flags = COMMON | OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY;
-        let mut file = File::from(openat(dir, name, flags, Mode::RUSR | Mode::WUSR)?);
+        let file = File::from(openat(dir, name, flags, Mode::RUSR | Mode::WUSR)?);
         let metadata = checked_metadata(&file)?;
         if !allowed(metadata.uid(), metadata.mode(), Policy::Private) {
             return Err(denied());
         }
-        file.write_all(bytes)
+        Ok(file)
     }
 
     #[cfg(test)]
