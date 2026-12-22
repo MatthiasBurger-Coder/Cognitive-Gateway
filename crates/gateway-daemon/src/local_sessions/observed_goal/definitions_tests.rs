@@ -249,6 +249,7 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         issuers: vec![PrincipalId::new("operator").unwrap()],
     };
     let host = LocalCodexHost {
+        text: None,
         binding: gateway_application::codex::ScopeBinding {
             scope: json!({"workspace_id":"workspace","project_id":"project","binding_id":"binding"}),
             canonical_scope: scope,

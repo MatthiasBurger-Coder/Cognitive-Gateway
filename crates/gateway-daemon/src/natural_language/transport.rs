@@ -1,4 +1,4 @@
-//! Private launcher admission for interpretation only. No session or invocation authority.
+//! Private launcher admission. Only a validated submission may request a session.
 use super::*;
 use crate::local_inference::HttpLocalInferenceAdapter;
 use gateway_application::{
@@ -11,10 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) const TOOL: &str = "cg_text_submit_v1";
 pub(crate) const OPERATION: &str = "text.submit";
 pub(crate) fn tool() -> Value {
-    json!({"name":TOOL,"description":"Interpret a captured request without starting a session.",
+    json!({"name":TOOL,"description":"Interpret a captured request. Set start_session to true only to start a registered read-only session.",
         "inputSchema":{"type":"object","additionalProperties":false,
         "required":["schema_version","operation","scope","input"],
-        "properties":{"schema_version":{"const":"1.0"},"operation":{"const":OPERATION},
+        "properties":{"start_session":{"type":"boolean"},"schema_version":{"const":"1.0"},"operation":{"const":OPERATION},
         "scope":gateway_application::codex::contracts::artifact("common.schema.json").unwrap()["$defs"]["scope"],
         "input":{"type":"object","additionalProperties":false,
         "required":["version","scope","command_id","correlation_id","capture_digest","text"],
@@ -27,6 +27,8 @@ pub(crate) fn tool() -> Value {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default)]
+    start_session: bool,
     schema_version: String,
     operation: String,
     scope: Value,
@@ -63,6 +65,12 @@ impl Admission {
         request: &Value,
         binding: &ScopeBinding,
         ctx: &RequestContext,
+        start: impl FnOnce(
+            &str,
+            &SemanticTaskIR,
+            &ContentDigest,
+            &ReferenceId,
+        ) -> Result<Value, &'static str>,
         current: impl Fn() -> Result<(), FacadeError>,
     ) -> Result<Value, FacadeError> {
         if !security::credential_free(request) {
@@ -116,6 +124,7 @@ impl Admission {
         .map_err(|_| FacadeError::InvalidInput)?;
         let lookup = CapturedInterpretationLookup::default();
         ctx.check()?;
+        let text = req.input.text.clone();
         let response = CompletenessValidator {
             resolver: DeterministicInterpretationResolver {
                 host: &host,
@@ -130,6 +139,12 @@ impl Admission {
             .map_err(|_| FacadeError::StaleRevision)?;
         // Keep task data, pins and question evidence inside the admitted host.
         let outcome = match response.outcome {
+            Outcome::Validated { task, revision, .. } if req.start_session => {
+                match start(&text, &task, &revision, &response.command_id) {
+                    Ok(session) => json!({"status":"started","session":session}),
+                    Err(code) => return Ok(gateway_application::codex::contracts::failure(code)),
+                }
+            }
             Outcome::Validated { revision, .. } => {
                 json!({"status":"validated","revision":revision})
             }
@@ -228,5 +243,143 @@ impl UtteranceAuthority for Admission {
         self.authenticate(b).is_ok()
             && format!("{:x}", Sha256::digest(text)) == b.input.digest.as_str()
             && format!("{:x}", Sha256::digest(bytes)) == self.approval_digest.as_str()
+    }
+}
+
+impl Admission {
+    /// Rebuild the operator-approved task without new inference. Admission
+    /// fixes one shape, the exact utterance and the entire scoped capture.
+    pub(crate) fn artifact_input(
+        &self,
+        text: &str,
+        plan: &gateway_application::sessions::RecordRef,
+    ) -> Result<(SemanticTaskIR, ContentDigest, ContentDigest), FacadeError> {
+        let context = InterpretationContext::admit(self.capture.clone(), self, now()?)
+            .map_err(|_| FacadeError::StaleRevision)?;
+        let host = GroundedHost::<_, HttpLocalInferenceAdapter>::configured(
+            self,
+            None,
+            &[self.cgsl.as_bytes()],
+        )
+        .map_err(|_| FacadeError::InvalidInput)?;
+        let task = &host.shapes[0];
+        let binding = context.binding();
+        let at = now()?;
+        // A live capture can outlast an individual target fact.
+        let mut targets = self
+            .capture
+            .aliases
+            .iter()
+            .map(|a| &a.fact)
+            .chain(&self.capture.relevant_facts)
+            .filter(
+                |f| matches!(&f.value, InterpretationValue::Target(t) if t == &task.data().target),
+            )
+            .peekable();
+        if targets.peek().is_none()
+            || targets.any(|f| self.validate_fact(f, at).is_err())
+            || !self.confirms(
+                binding,
+                text,
+                &task
+                    .to_canonical_json()
+                    .map_err(|_| FacadeError::InvalidInput)?,
+            )
+            || binding.host_basis.digest.as_str() != plan.digest().trim_start_matches("sha256:")
+            || binding.task.as_ref().is_none_or(|t| t.id != task.data().id)
+        {
+            return Err(FacadeError::StaleRevision);
+        }
+        Ok((
+            task.clone(),
+            host.revision(binding, task.data().task_type),
+            ContentDigest::new(context.digest()).map_err(|_| FacadeError::InvalidInput)?,
+        ))
+    }
+}
+
+impl gateway_application::semantic_planning::SemanticPlanningHost for Admission {
+    fn validate_source(
+        &self,
+        task: &SemanticTaskIR,
+        source: &DeclarativeContextSituationDocument,
+        capabilities: &gateway_application::PlanningCapabilitySnapshot,
+    ) -> Result<(), ValidationError> {
+        // The launcher authenticates the complete source and capability
+        // fingerprint via the registered Intent before accepting this mapping.
+        if self.capture.binding.scope == task.data().target.reference.scope
+            && capabilities.identity().strip_prefix("sha256:")
+                == Some(self.capture.binding.host_basis.digest.as_str())
+            && source
+                .intent()
+                .is_some_and(|i| Some(i.desired_state()) == task.data().desired_state.as_ref())
+        {
+            Ok(())
+        } else {
+            Err(ValidationError::InvalidStateCombination {
+                reason: "unregistered semantic source",
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_application::sessions::content_reference;
+
+    #[test]
+    fn resume_rechecks_approved_input_plan_and_target_without_inference() {
+        let text = "Inspect payments";
+        let task = SemanticTaskIR::from_json(
+            &include_str!("../../../../tests/fixtures/semantic-task-v1/minimal.json")
+                .replace("project-x", "project-p")
+                .replace("task-inspect", "task"),
+        )
+        .unwrap();
+        let plan = content_reference("plan", b"registered").unwrap();
+        let mut capture: InterpretationContextData = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/interpretation-v1/alias.json"
+        ))
+        .unwrap();
+        capture.binding.input.digest =
+            ContentDigest::new(format!("{:x}", Sha256::digest(text))).unwrap();
+        capture.binding.host_basis.digest =
+            ContentDigest::new(plan.digest().trim_start_matches("sha256:")).unwrap();
+        for pin in [&capture.binding.input, &capture.binding.host_basis] {
+            *capture
+                .basis_refs
+                .iter_mut()
+                .find(|p| p.id == pin.id)
+                .unwrap() = pin.clone();
+        }
+        capture.aliases.truncate(1);
+        capture.relevant_facts.clear();
+        capture.expires_at = UnixTimestamp::new(4_000_000_000);
+        let alias = &mut capture.aliases[0];
+        alias.kind = TargetKind::Artifact;
+        alias.fact.value = InterpretationValue::Target(task.data().target.clone());
+        alias.fact.valid_until = capture.expires_at;
+        let bytes =
+            serde_json::to_vec(&(&capture.binding, text, task.to_canonical_json().unwrap()))
+                .unwrap();
+        let mut admission = Admission {
+            capture,
+            approval_digest: ContentDigest::new(format!("{:x}", Sha256::digest(bytes))).unwrap(),
+            cgsl: gateway_cgsl::serialize(&task).unwrap(),
+            model: None,
+        };
+        assert_eq!(admission.artifact_input(text, &plan).unwrap().0, task);
+        assert!(admission.artifact_input("Change payments", &plan).is_err());
+        assert!(
+            admission
+                .artifact_input(text, &content_reference("plan", b"changed").unwrap())
+                .is_err()
+        );
+        admission.capture.aliases[0].fact.valid_until = UnixTimestamp::new(200);
+        assert_eq!(
+            admission.artifact_input(text, &plan),
+            Err(FacadeError::StaleRevision)
+        );
     }
 }

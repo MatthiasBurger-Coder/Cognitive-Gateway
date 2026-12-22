@@ -10,9 +10,9 @@ It makes no claim about installed binaries or live qualification.
 
 The shipped session transport is private stdio in **cg-mcp**. The default
 gateway-daemon binary prints a bootstrap message and exits. Both the admitted
-MCP server and cg-local require a structured Intent to start a task.
-The [#360 transport](../natural-language-ingress.md) also
-accepts text for pre-session interpretation on explicitly admitted mappings.
+MCP server and cg-local use a registered Intent to start a task.
+The [text transport](../natural-language-ingress.md) also accepts an explicit
+request to project a validated task into a registered artifact session.
 The daemon still interprets references for already registered goals separately.
 
 The diagram traces current call paths. Admission constructs the application
@@ -30,6 +30,9 @@ flowchart LR
     Invoke --> Admission
     App --> Text[Admission.submit]
     Text --> Validator
+    App --> Bridge[LocalApplication.start_artifact]
+    Bridge --> Project[SemanticArtifactV1.project]
+    Bridge --> Coordinator
     App --> Facade[CodexFacade v1]
     App --> Decode[boundary.decode v2]
     App --> Coordinator[SessionCoordinator.execute]
@@ -50,7 +53,7 @@ flowchart LR
 | Structured start only | [cg-local](../../crates/gateway-daemon/src/bin/cg-local.rs) passes operation and request to the same [LocalApplication](../../crates/gateway-daemon/src/local_sessions.rs) as MCP. Authority and result reads have separate branches. [v2 catalog](../../schemas/codex/v2/catalog.json) maps cg_session_start_v2 to session.start. [decode](../../crates/gateway-application/src/sessions/boundary.rs) validates the envelope, operation, sensitivity and input.intent.document. The host checks scope, refreshes admission and supplies owner and store. | [#294](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/294) delivered this binding. Keep [CLI/MCP restart parity](../../tests/codex-local/test_sessions.py) and [negative start cases](../../crates/gateway-application/tests/session_runtime.rs). #360 adds a distinct operation. |
 | Registration precedes interpretation | [Coordinator](../../crates/gateway-application/src/sessions/coordinator.rs) checks duplicate command, registers the goal and checks budget. The host requires configured Intent and execution equality. [start_semantics](../../crates/gateway-application/src/sessions/semantic_session.rs) optionally calls [evaluate](../../crates/gateway-daemon/src/local_sessions/semantics.rs) against pinned input, plan, target and scoped capture. [Connector definitions](../../crates/gateway-daemon/src/local_sessions/observed_goal/definitions.rs) load pinned IR independently. Neither path compiles arbitrary text. | [#271](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/271) and [#275](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/275) own pending state and replies. #361 must test changed pins, replay, restart and clarification without consent against [interaction cases](../../crates/gateway-application/tests/support/session_interaction_cases.rs). |
 | Offline and operator paths | [cg](../../crates/gateway-daemon/src/bin/cg.rs) dispatches [declarative commands](../../crates/gateway-daemon/src/declarative_cli/mod.rs) over files. [main](../../crates/gateway-daemon/src/main.rs) starts no listener. [cg-invoke](../../crates/gateway-daemon/src/bin/cg-invoke.rs) loads a principal-bound [InvocationHost](../../crates/gateway-daemon/src/invocation_host/mod.rs) for inspect, invoke, replay or cancel. It accepts operator-supplied Inspect/Analyze IR under narrow constraints, with its own journal and deterministic or model path. It bypasses the session lifecycle and cannot furnish session authority. | The separate --submit-text mode delegates to the admitted application. Preserve [host refusal tests](../../crates/gateway-daemon/tests/invocation_host.rs). |
-| Missing semantic bridge | [Inspection language](../../crates/gateway-application/src/inspection_language.rs) accepts only “Inspect artifact &lt;id&gt;” and “Inspect it” with optional final period. [Semantic planning](../../crates/gateway-application/src/semantic_planning.rs) maps CG-06 inputs **into** IR and plans and resolves validated IR. It supplies no general reverse conversion to a registered session goal. | [#177](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/177) and [#190](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/190) own [language](../../crates/gateway-application/tests/inspection_language.rs) and [planning](../../crates/gateway-application/tests/semantic_planning.rs). #359 tests novel DE/EN requests. #361 tests lossy mappings and changed capability snapshots. |
+| Semantic bridge at audit baseline | [Inspection language](../../crates/gateway-application/src/inspection_language.rs) accepts only “Inspect artifact &lt;id&gt;” and “Inspect it” with optional final period. [Semantic planning](../../crates/gateway-application/src/semantic_planning.rs) maps CG-06 inputs **into** IR and plans and resolves validated IR. It supplies no general reverse conversion to a registered session goal. | [#177](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/177) and [#190](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/190) own [language](../../crates/gateway-application/tests/inspection_language.rs) and [planning](../../crates/gateway-application/tests/semantic_planning.rs). #359 tests novel DE/EN requests. #361 tests lossy mappings and changed capability snapshots. |
 
 ## Decision and contract for the first slice
 
@@ -88,7 +91,8 @@ flowchart LR
 
 ### Compatibility and failure matrix
 
-The proposed v1 response carries a correlation ID and one of a scoped session
+The [v1 text operation](../natural-language-ingress.md)
+defaults to interpretation. An explicit start can return a scoped session
 reference with revision, a clarification outcome, or a bounded rejection.
 Session state and evidence stay authoritative in the shared store.
 
@@ -130,7 +134,8 @@ Ubuntu under WSL (Python 3.14.4, rustc 1.98.0).
 These are direct local runs. Verification memory was unavailable.
 No live host, database or production credentials were required.
 
-Production qualification remains blocked on #359–#362 and
+The [bridge verification record](../natural-language-ingress.md)
+supplements this historical baseline. Production qualification still requires #362 and
 [#363](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/363).
 Exercise real stdio with novel German and English tasks, follow-ups, injection,
 denial, restart and legacy parity. Reuse [#193](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/193)
