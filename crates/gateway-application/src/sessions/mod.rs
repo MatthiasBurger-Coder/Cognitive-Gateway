@@ -13,6 +13,11 @@ mod semantic_artifact;
 mod semantic_clarification;
 pub use semantic_artifact::*;
 mod verification;
+
+/// Keep malformed persisted input distinct from failed authority or storage checks.
+fn invalid_input<E>(_: E) -> SessionError {
+    SessionError::InvalidInput
+}
 pub use admission::*;
 pub use authority::*;
 pub use contracts::*;

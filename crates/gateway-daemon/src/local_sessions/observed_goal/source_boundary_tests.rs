@@ -273,6 +273,60 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
             );
             let valid = request(source, inventory);
             source.route(&valid, None)?;
+            let mut ambiguous = source.defs.runtime.capture(
+                &source.claim.current()?,
+                source.checkpoint.goal.as_connector().unwrap(),
+                source.checkpoint.execution,
+            )?;
+            let first = &ambiguous.normalizations[0];
+            ambiguous.normalizations.push(ReadNormalization {
+                read: first.read.clone(),
+                document: first.document.clone(),
+            });
+            for id in ["first-export", "second-export"] {
+                let mut pin = ambiguous.runtime.goal.clone();
+                pin.id = ReferenceId::new(id).unwrap();
+                pin.contract = ReferenceId::new("cg.connector-state-universe").unwrap();
+                ambiguous
+                    .documents
+                    .insert(pin.id.clone(), (pin, serde_json::Value::Null));
+            }
+            let duplicate = GoalSource::new(
+                source.claim.clone(),
+                Arc::new(ambiguous),
+                source.checkpoint.clone(),
+                source.view.clone(),
+            );
+            assert_eq!(
+                duplicate.route(&valid, None).err(),
+                Some(SessionError::InvalidInput)
+            );
+            allocation_harness::with_preparation_resources(
+                ContextScopeId::new("other-project").unwrap(),
+                ReferenceId::new("credits").unwrap(),
+                source.view.allocation().amounts().clone(),
+                |_, resources| {
+                    let foreign = resources.allocate(source.view.allocation().amounts().clone())?;
+                    assert_eq!(
+                        source.check_allocation_identity(&foreign),
+                        Err(SessionError::AuthorityDenied)
+                    );
+                    Ok(())
+                },
+            );
+            assert_eq!(duplicate.export(), Err(SessionError::InvalidInput));
+            source.begin(&valid, None)?;
+            let mut unrelated = valid.clone();
+            unrelated.correlation = NonEmptyText::new("different-read").unwrap();
+            let dispatch = ConnectorDispatch {
+                request: unrelated,
+                policy: PolicyId::new("local-test").unwrap(),
+                policy_revision: context_content_digest(b"test-revision"),
+                consent_receipt: None,
+                budget_reservation: NonEmptyText::new("test-budget").unwrap(),
+                deadline: UnixTimestamp::new(i64::MAX),
+            };
+            assert!(matches!(source.collect(&dispatch), Err(Error::Schema)));
             for field in ["target", "task", "step", "execution", "arguments", "source"] {
                 let mut changed = valid.clone();
                 match field {
@@ -380,6 +434,7 @@ fn genuine_native_claim_and_source_reject_foreign_current_bindings_before_reads(
                 source.claim.validate_durable(),
                 Err(SessionError::ExpiredInteraction)
             );
+            assert_eq!(source.current(), Err(SessionError::ExpiredInteraction));
             completed.store(true, std::sync::atomic::Ordering::SeqCst);
             Err(SessionError::UnsupportedCapability)
         }))
@@ -622,6 +677,23 @@ fn genuine_retained_verifier_reloads_owner_pg_records_and_rejects_supplied_or_cu
             .is_some()
     );
     let (_, defs) = super::super::metadata(&fixture.access, &cp).unwrap();
+    {
+        let (_, mut changed) = super::super::metadata(&fixture.access, &cp).unwrap();
+        let validate = super::super::verify::validate_reads;
+        let super::super::definitions::ReadSemantics::DirectCurrentReadProfile {
+            max_age_seconds,
+            ..
+        } = &mut changed.normalizations[0].document.acquisition.semantics;
+        *max_age_seconds += 1;
+        assert_eq!(validate(&data, &changed), Err(SessionError::StaleRevision));
+        changed.normalizations.clear();
+        assert_eq!(validate(&data, &changed), Err(SessionError::StaleRevision));
+        changed.runtime.goal_reads.clear();
+        assert_eq!(
+            validate(&data, &changed),
+            Err(SessionError::InvalidInteraction)
+        );
+    }
     let requests = data
         .reads()
         .iter()

@@ -345,6 +345,7 @@ fn atomic_definitions_reject_foreign_pins_noncanonical_bodies_empty_worlds_and_m
     }
     let fixture = Fixture::new();
     for case in [
+        "malformed-normalization",
         "foreign-root-scope",
         "selected-pin-drift",
         "empty-universe",
@@ -354,6 +355,12 @@ fn atomic_definitions_reject_foreign_pins_noncanonical_bodies_empty_worlds_and_m
         let mut defs = fixture.capture().unwrap();
         let mut admission = defs.runtime.complete_before.clone().unwrap();
         match case {
+            "malformed-normalization" => {
+                defs.documents
+                    .get_mut(&admission.read.normalization.id)
+                    .unwrap()
+                    .1 = serde_json::Value::Null;
+            }
             "foreign-root-scope" => {
                 admission.profile.scope = ContextScopeId::new("foreign").unwrap()
             }

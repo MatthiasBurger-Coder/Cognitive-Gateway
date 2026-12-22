@@ -37,7 +37,7 @@ use std::{
 };
 
 #[cfg(test)]
-fn qualification_bin_dir() -> PathBuf {
+pub(crate) fn qualification_bin_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("CG_QUALIFICATION_BIN_DIR") {
         return PathBuf::from(path);
     }
@@ -145,7 +145,7 @@ fn registered_connector_goal(
     let steps = goal
         .steps
         .iter()
-        .map(|step| PlanStepId::new(step).map_err(|_| SessionError::InvalidInput))
+        .map(|step| PlanStepId::new(step).map_err(invalid_input))
         .collect::<Result<Vec<_>, _>>()?;
     let observations = goal
         .observations
@@ -158,11 +158,9 @@ fn registered_connector_goal(
                 _ => return Err(SessionError::UnsupportedCapability),
             };
             ConditionObservationMapping::new(
-                gateway_domain::ConditionId::new(&mapping.condition)
-                    .map_err(|_| SessionError::InvalidInput)?,
-                gateway_domain::SourceId::new(&mapping.source)
-                    .map_err(|_| SessionError::InvalidInput)?,
-                CapabilityId::new(&mapping.capability).map_err(|_| SessionError::InvalidInput)?,
+                gateway_domain::ConditionId::new(&mapping.condition).map_err(invalid_input)?,
+                gateway_domain::SourceId::new(&mapping.source).map_err(invalid_input)?,
+                CapabilityId::new(&mapping.capability).map_err(invalid_input)?,
                 class,
             )
         })
@@ -181,11 +179,18 @@ fn read(path: &str, limit: u64) -> Result<String, SessionError> {
     let mut text = String::new();
     file.take(limit + 1)
         .read_to_string(&mut text)
-        .map_err(|_| SessionError::InvalidInput)?;
+        .map_err(invalid_input)?;
     if text.len() as u64 > limit {
         return Err(SessionError::LimitExceeded);
     }
     Ok(text)
+}
+// Do not forward parser or adapter details through the session boundary.
+fn invalid_input<E>(_: E) -> SessionError {
+    SessionError::InvalidInput
+}
+fn denied<E>(_: E) -> SessionError {
+    SessionError::AuthorityDenied
 }
 fn error(e: FacadeError) -> SessionError {
     match e {
@@ -340,12 +345,9 @@ impl LocalApplication {
                     .as_ref()
                     .ok_or(SessionError::Unavailable)?;
                 let historical = load_prepared_before_historical(&repository, checkpoint)?;
-                let snapshot: Value = serde_json::from_slice(
-                    &historical
-                        .encode()
-                        .map_err(|_| SessionError::InvalidInput)?,
-                )
-                .map_err(|_| SessionError::InvalidInput)?;
+                let snapshot: Value =
+                    serde_json::from_slice(&historical.encode().map_err(invalid_input)?)
+                        .map_err(invalid_input)?;
                 json!({"contract":"cg.complete-before-inspection","contract_version":"1.0",
                     "historical":true,"before":reference,"snapshot":snapshot})
             };
@@ -353,9 +355,7 @@ impl LocalApplication {
             if !security::credential_free(&frame) {
                 return Err(SessionError::AuthorityDenied);
             }
-            if serde_json::to_vec(&frame)
-                .map_err(|_| SessionError::InvalidInput)?
-                .len()
+            if serde_json::to_vec(&frame).map_err(invalid_input)?.len()
                 >= crate::local_mcp::MAX_FRAME_BYTES
             {
                 return Err(SessionError::LimitExceeded);
@@ -932,7 +932,7 @@ impl StructuredSessionHost for LocalSessionHost {
         } else {
             DeclarativeResolutionApplication
                 .resolve_plan(&snapshot, &rules)
-                .map_err(|_| SessionError::InvalidInput)?
+                .map_err(invalid_input)?
         };
         let mut projection = record(&basis.projection, "cg.context-projection")?.clone();
         let mut fragments = Vec::new();
@@ -958,8 +958,7 @@ impl StructuredSessionHost for LocalSessionHost {
         if input.projection.mapping.step != basis.step {
             return Err(SessionError::StaleRevision);
         }
-        let id = CapabilityId::new("context.artifact.persist")
-            .map_err(|_| SessionError::InvalidInput)?;
+        let id = CapabilityId::new("context.artifact.persist").map_err(invalid_input)?;
         let capability = CapabilityDefinition::new(
             id.clone(),
             if config.consent_required {
@@ -971,12 +970,11 @@ impl StructuredSessionHost for LocalSessionHost {
         let authority = PolicyAuthority {
             policies: vec![
                 PolicyDefinition::new(
-                    PolicyId::new("local-artifact-policy")
-                        .map_err(|_| SessionError::InvalidInput)?,
+                    PolicyId::new("local-artifact-policy").map_err(invalid_input)?,
                     "Trusted artifact persistence policy",
                     [id.clone()],
                 )
-                .map_err(|_| SessionError::InvalidInput)?,
+                .map_err(invalid_input)?,
             ],
             capabilities: [(id.clone(), capability.clone())].into(),
             ..Default::default()
@@ -988,7 +986,7 @@ impl StructuredSessionHost for LocalSessionHost {
         };
         let empty = std::collections::BTreeSet::new();
         let capabilities = [(id, capability)].into();
-        let step = PlanStepId::new("artifact-persist").map_err(|_| SessionError::InvalidInput)?;
+        let step = PlanStepId::new("artifact-persist").map_err(invalid_input)?;
         let action_policy = PolicyEngine::evaluate(
             &authority,
             &StepPolicyInput {

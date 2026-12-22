@@ -34,19 +34,16 @@ impl ConnectorRequestIdentity {
     /// consent record. The digest itself is checked against a live request
     /// before use.
     pub fn validate(&self) -> Result<(), SessionError> {
-        gateway_domain::NonEmptyText::new(self.connector.clone())
-            .map_err(|_| SessionError::InvalidInput)?;
-        ContextScopeId::new(self.scope.clone()).map_err(|_| SessionError::InvalidInput)?;
-        CapabilityId::new(self.capability.clone()).map_err(|_| SessionError::InvalidInput)?;
+        gateway_domain::NonEmptyText::new(self.connector.clone()).map_err(invalid_input)?;
+        ContextScopeId::new(self.scope.clone()).map_err(invalid_input)?;
+        CapabilityId::new(self.capability.clone()).map_err(invalid_input)?;
         parse_operation_class(&self.operation_class)?;
-        ContentDigest::new(self.inventory_revision.clone())
-            .map_err(|_| SessionError::InvalidInput)?;
-        ContentDigest::new(self.arguments_digest.clone())
-            .map_err(|_| SessionError::InvalidInput)?;
-        TaskId::new(self.task.clone()).map_err(|_| SessionError::InvalidInput)?;
-        PlanStepId::new(self.step.clone()).map_err(|_| SessionError::InvalidInput)?;
-        NonEmptyText::new(self.execution.clone()).map_err(|_| SessionError::InvalidInput)?;
-        NonEmptyText::new(self.correlation.clone()).map_err(|_| SessionError::InvalidInput)?;
+        ContentDigest::new(self.inventory_revision.clone()).map_err(invalid_input)?;
+        ContentDigest::new(self.arguments_digest.clone()).map_err(invalid_input)?;
+        TaskId::new(self.task.clone()).map_err(invalid_input)?;
+        PlanStepId::new(self.step.clone()).map_err(invalid_input)?;
+        NonEmptyText::new(self.execution.clone()).map_err(invalid_input)?;
+        NonEmptyText::new(self.correlation.clone()).map_err(invalid_input)?;
         Ok(())
     }
 }
@@ -106,8 +103,7 @@ struct QualityWire {
 }
 
 pub fn connector_request_digest(request: &ConnectorRequest) -> Result<ContentDigest, SessionError> {
-    let arguments =
-        serde_json::to_value(&request.arguments).map_err(|_| SessionError::InvalidInput)?;
+    let arguments = serde_json::to_value(&request.arguments).map_err(invalid_input)?;
     let preimage = serde_json::to_vec(&json!({
         "target":{"connector":request.target.connector.as_str(),"scope":request.target.scope.as_str()},
         "capability":request.capability.as_str(),
@@ -119,9 +115,8 @@ pub fn connector_request_digest(request: &ConnectorRequest) -> Result<ContentDig
         "execution":request.execution.as_str(),
         "correlation":request.correlation.as_str(),
     }))
-    .map_err(|_| SessionError::InvalidInput)?;
-    ContentDigest::new(format!("{:x}", Sha256::digest(preimage)))
-        .map_err(|_| SessionError::InvalidInput)
+    .map_err(invalid_input)?;
+    ContentDigest::new(format!("{:x}", Sha256::digest(preimage))).map_err(invalid_input)
 }
 fn request_identity(request: &ConnectorRequest) -> Result<ConnectorRequestIdentity, SessionError> {
     let identity = ConnectorRequestIdentity {
@@ -146,36 +141,31 @@ fn decode_payload(
 ) -> Result<(ConnectorObservation, ScopedObservationBatch), SessionError> {
     let o = &payload.observation;
     let read = &payload.read_request;
-    let scope =
-        ContextScopeId::new(o.target_scope.clone()).map_err(|_| SessionError::InvalidInput)?;
-    let request_scope =
-        ContextScopeId::new(read.scope.clone()).map_err(|_| SessionError::InvalidInput)?;
-    let source = SourceId::new(o.source.clone()).map_err(|_| SessionError::InvalidInput)?;
-    let source_kind =
-        SourceKind::from_str(&o.source_kind).map_err(|_| SessionError::InvalidInput)?;
+    let scope = ContextScopeId::new(o.target_scope.clone()).map_err(invalid_input)?;
+    let request_scope = ContextScopeId::new(read.scope.clone()).map_err(invalid_input)?;
+    let source = SourceId::new(o.source.clone()).map_err(invalid_input)?;
+    let source_kind = SourceKind::from_str(&o.source_kind).map_err(invalid_input)?;
     let records = ObservationEvidenceSet::from_json(&payload.scoped_batch.records)
         .map_err(|_| SessionError::InvalidInteraction)?;
     let snapshot = SourceSnapshot::new(
-        SourceId::new(payload.scoped_batch.source.clone())
-            .map_err(|_| SessionError::InvalidInput)?,
-        SourceKind::from_str(&payload.scoped_batch.source_kind)
-            .map_err(|_| SessionError::InvalidInput)?,
+        SourceId::new(payload.scoped_batch.source.clone()).map_err(invalid_input)?,
+        SourceKind::from_str(&payload.scoped_batch.source_kind).map_err(invalid_input)?,
         payload
             .scoped_batch
             .change_token
             .as_ref()
-            .map(|v| SourceTimestamp::new(v.clone()).map_err(|_| SessionError::InvalidInput))
+            .map(|v| SourceTimestamp::new(v.clone()).map_err(invalid_input))
             .transpose()?,
         payload
             .scoped_batch
             .digest
             .as_ref()
-            .map(|v| ContentDigest::new(v.clone()).map_err(|_| SessionError::InvalidInput))
+            .map(|v| ContentDigest::new(v.clone()).map_err(invalid_input))
             .transpose()?,
     )
     .map_err(|_| SessionError::InvalidInteraction)?;
-    let batch_scope = ContextScopeId::new(payload.scoped_batch.scope.clone())
-        .map_err(|_| SessionError::InvalidInput)?;
+    let batch_scope =
+        ContextScopeId::new(payload.scoped_batch.scope.clone()).map_err(invalid_input)?;
     let mut batch = ScopedObservationBatch::new(batch_scope, snapshot, records.clone())
         .map_err(|_| SessionError::InvalidInteraction)?;
     let mut quality_subjects = std::collections::BTreeSet::new();
@@ -194,12 +184,11 @@ fn decode_payload(
             .collect::<Result<Vec<gateway_domain::QualityMetadata>, SessionError>>()?;
         batch = batch.with_quality_metadata(subject, values);
     }
-    let capability =
-        CapabilityId::new(read.capability.clone()).map_err(|_| SessionError::InvalidInput)?;
-    ContentDigest::new(read.arguments_digest.clone()).map_err(|_| SessionError::InvalidInput)?;
+    let capability = CapabilityId::new(read.capability.clone()).map_err(invalid_input)?;
+    ContentDigest::new(read.arguments_digest.clone()).map_err(invalid_input)?;
     let operation = parse_operation_class(&read.operation_class)?;
-    let inventory_revision = ContentDigest::new(read.inventory_revision.clone())
-        .map_err(|_| SessionError::InvalidInput)?;
+    let inventory_revision =
+        ContentDigest::new(read.inventory_revision.clone()).map_err(invalid_input)?;
     if read.connector.is_empty()
         || read.scope != goal.scope().as_str()
         || request_scope != scope
@@ -220,8 +209,7 @@ fn decode_payload(
         || o.basis != "source_read"
         || o.verifies_request_digest.is_some()
         || o.effect != "no_mutation"
-        || SourceKind::from_str(&payload.scoped_batch.source_kind)
-            .map_err(|_| SessionError::InvalidInput)?
+        || SourceKind::from_str(&payload.scoped_batch.source_kind).map_err(invalid_input)?
             != source_kind
         || payload.scoped_batch.source != source.as_str()
         || payload.scoped_batch.digest.as_deref() != Some(o.content_digest.as_str())
@@ -252,21 +240,19 @@ fn decode_payload(
         return Err(SessionError::InvalidInteraction);
     }
     let metadata = crate::connector_results::ConnectorResultMetadata {
-        task: TaskId::new(o.task.clone()).map_err(|_| SessionError::InvalidInput)?,
-        step: PlanStepId::new(o.step.clone()).map_err(|_| SessionError::InvalidInput)?,
-        execution: NonEmptyText::new(o.execution.clone())
-            .map_err(|_| SessionError::InvalidInput)?,
-        object_reference: NonEmptyText::new(o.object_reference.clone())
-            .map_err(|_| SessionError::InvalidInput)?,
+        task: TaskId::new(o.task.clone()).map_err(invalid_input)?,
+        step: PlanStepId::new(o.step.clone()).map_err(invalid_input)?,
+        execution: NonEmptyText::new(o.execution.clone()).map_err(invalid_input)?,
+        object_reference: NonEmptyText::new(o.object_reference.clone()).map_err(invalid_input)?,
         source_kind,
         source_digest: o
             .source_digest
             .as_ref()
-            .map(|v| ContentDigest::new(v.clone()).map_err(|_| SessionError::InvalidInput))
+            .map(|v| ContentDigest::new(v.clone()).map_err(invalid_input))
             .transpose()?,
         observed_at: o.observed_at.map(UnixTimestamp::new),
         authenticated_source: NonEmptyText::new(o.authenticated_source.clone())
-            .map_err(|_| SessionError::InvalidInput)?,
+            .map_err(invalid_input)?,
         quality,
         effect: parse_effect(&o.effect)?,
         partial: o.partial,
@@ -276,21 +262,18 @@ fn decode_payload(
     let observation = ConnectorObservation {
         metadata,
         target: crate::connectors::ConnectorTarget {
-            connector: NonEmptyText::new(o.target_connector.clone())
-                .map_err(|_| SessionError::InvalidInput)?,
+            connector: NonEmptyText::new(o.target_connector.clone()).map_err(invalid_input)?,
             scope: scope.clone(),
         },
         inventory_revision,
-        correlation: NonEmptyText::new(o.correlation.clone())
-            .map_err(|_| SessionError::InvalidInput)?,
+        correlation: NonEmptyText::new(o.correlation.clone()).map_err(invalid_input)?,
         source,
         source_revision: o
             .source_revision
             .as_ref()
-            .map(|v| SourceTimestamp::new(v.clone()).map_err(|_| SessionError::InvalidInput))
+            .map(|v| SourceTimestamp::new(v.clone()).map_err(invalid_input))
             .transpose()?,
-        content_digest: ContentDigest::new(o.content_digest.clone())
-            .map_err(|_| SessionError::InvalidInput)?,
+        content_digest: ContentDigest::new(o.content_digest.clone()).map_err(invalid_input)?,
         acquired_at: UnixTimestamp::new(o.acquired_at),
         records,
         basis: ConnectorObservationBasis::SourceRead,
@@ -386,10 +369,7 @@ fn goal_source_payload(
     observation: &ConnectorObservation,
     batch: &ScopedObservationBatch,
 ) -> Result<GoalReadbackPayload, SessionError> {
-    let records = observation
-        .records
-        .to_json()
-        .map_err(|_| SessionError::InvalidInput)?;
+    let records = observation.records.to_json().map_err(invalid_input)?;
     let quality_metadata = batch
         .quality_metadata()
         .iter()
@@ -404,7 +384,7 @@ fn goal_source_payload(
                     .iter()
                     .map(serde_json::to_value)
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| SessionError::InvalidInput)?,
+                    .map_err(invalid_input)?,
             })
         })
         .collect::<Result<Vec<_>, SessionError>>()?;
@@ -425,8 +405,7 @@ fn goal_source_payload(
             .authenticated_source
             .as_str()
             .to_owned(),
-        quality: serde_json::to_value(observation.metadata.quality)
-            .map_err(|_| SessionError::InvalidInput)?,
+        quality: serde_json::to_value(observation.metadata.quality).map_err(invalid_input)?,
         effect: effect_name(observation.metadata.effect).to_owned(),
         partial: observation.metadata.partial,
         verifies_request_digest: None,
@@ -474,7 +453,7 @@ pub(super) fn encode_pre_execution_source(
     crate::connector_results::ConnectorResult::validate_for_request(request, observation)
         .map_err(|_| SessionError::InvalidInteraction)?;
     serde_json::to_value(goal_source_payload(condition, request, observation, batch)?)
-        .map_err(|_| SessionError::InvalidInput)
+        .map_err(invalid_input)
 }
 pub(super) fn decode_pre_execution_source(
     value: Value,
@@ -490,8 +469,7 @@ pub(super) fn decode_pre_execution_source(
 > {
     let p: GoalReadbackPayload =
         serde_json::from_value(value).map_err(|_| SessionError::InvalidInteraction)?;
-    let condition =
-        ConditionId::new(p.condition.clone()).map_err(|_| SessionError::InvalidInput)?;
+    let condition = ConditionId::new(p.condition.clone()).map_err(invalid_input)?;
     let request = p.read_request.clone();
     let (observation, batch) = decode_payload(&p, goal)?;
     if !mapped_conditions(
@@ -505,4 +483,39 @@ pub(super) fn decode_pre_execution_source(
         return Err(SessionError::ScopeDenied);
     }
     Ok((condition, request, observation, batch))
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn archived_operations_and_effects_round_trip_without_fallback() {
+        for class in [
+            ConnectorOperationClass::Read,
+            ConnectorOperationClass::Search,
+            ConnectorOperationClass::Inspect,
+            ConnectorOperationClass::Mutate,
+            ConnectorOperationClass::Admin,
+        ] {
+            assert_eq!(parse_operation_class(operation_class(class)), Ok(class));
+        }
+        for effect in [
+            ConnectorEffect::NotDispatched,
+            ConnectorEffect::NoMutation,
+            ConnectorEffect::Acknowledged,
+            ConnectorEffect::Unknown,
+        ] {
+            assert_eq!(parse_effect(effect_name(effect)), Ok(effect));
+        }
+        assert_eq!(
+            parse_operation_class("unknown"),
+            Err(SessionError::InvalidInput)
+        );
+        assert_eq!(parse_effect(""), Err(SessionError::InvalidInput));
+        assert_eq!(
+            basis_name(ConnectorObservationBasis::IndependentPostEffectRead),
+            "independent_post_effect_read"
+        );
+    }
 }

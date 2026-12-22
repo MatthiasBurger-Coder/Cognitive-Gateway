@@ -1,5 +1,6 @@
 //! Native MCP effects through the current fenced session and CG-09.
 use super::*;
+use crate::local_sessions::{denied, invalid_input};
 use crate::mcp_client::{
     Error, HostConfig, McpConnectorHost, ProtocolResult,
     credential_file::CredentialFileResolver,
@@ -204,7 +205,7 @@ fn acknowledgement(mapping: &MappingRecord) -> Result<NormalizationProfile, Sess
                 .expect("static subject"),
         )]),
     };
-    profile.validate().map_err(|_| SessionError::InvalidInput)?;
+    profile.validate().map_err(invalid_input)?;
     Ok(profile)
 }
 struct Collector(Arc<NativeEffect>);
@@ -257,8 +258,7 @@ fn connector_host(effect: &Arc<NativeEffect>) -> Result<McpConnectorHost, Sessio
     let factory = CredentialedStdioFactory::new(
         defs.runtime.stdio.build()?,
         Arc::new(
-            CredentialFileResolver::new(defs.runtime.credential_store.clone())
-                .map_err(|_| SessionError::AuthorityDenied)?,
+            CredentialFileResolver::new(defs.runtime.credential_store.clone()).map_err(denied)?,
         ),
         CredentialProfileRef::new(defs.runtime.access_profile.clone()),
         defs.runtime.connector.as_str(),
@@ -291,7 +291,7 @@ fn connector_host(effect: &Arc<NativeEffect>) -> Result<McpConnectorHost, Sessio
             Arc::new(Cg09ConnectorAdmission::new(Policy(effect.clone()))),
         )
     })
-    .map_err(|_| SessionError::AuthorityDenied)?;
+    .map_err(denied)?;
     let mapping = CanonicalConnectorMapping::new(
         invalid(DiscoveryMapper::new(
             effect.target.clone(),
@@ -544,5 +544,5 @@ pub(super) fn release(
     };
     ConnectorProposalDispatcher::new(CurrentBinder { run, requests }, connector)
         .dispatch_approved(ir, verified, &effect.batch, &consent)
-        .map_err(|_| SessionError::AuthorityDenied)
+        .map_err(denied)
 }

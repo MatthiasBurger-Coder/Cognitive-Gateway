@@ -2,6 +2,7 @@
 //! not evidence that a provider implements an atomic export; #408 qualifies the
 //! actual transport/profile separately. These types grant no operation.
 use super::definitions::{NormalizationDocument, Pin, ReadAdmission, ReadonlyDefinitions};
+use crate::local_sessions::invalid_input;
 use gateway_application::{
     connectors::*,
     sessions::{SessionError, scoped_snapshots::*},
@@ -71,7 +72,7 @@ fn pin(pin: &Pin, scope: &ContextScopeId, contract: Option<&str>) -> Result<(), 
     Ok(())
 }
 fn bytes(value: &impl Serialize) -> Result<Vec<u8>, SessionError> {
-    serde_json::to_vec(&serde_json::to_value(value).map_err(|_| invalid())?).map_err(|_| invalid())
+    serde_json::to_vec(&serde_json::to_value(value).map_err(invalid_input)?).map_err(invalid_input)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,7 +146,7 @@ impl Route {
         docs: &BTreeMap<ReferenceId, (Pin, Value)>,
         scope: &ContextScopeId,
     ) -> Result<SnapshotReadRoute, SessionError> {
-        let body: RouteBody = serde_json::from_value(self.body.clone()).map_err(|_| invalid())?;
+        let body: RouteBody = serde_json::from_value(self.body.clone()).map_err(invalid_input)?;
         pin(&self.pin, scope, Some("cg.scoped-snapshot-read-route"))?;
         body.definition.check(&self.pin)?;
         if document(docs, &self.pin)? != &self.body {
@@ -175,8 +176,8 @@ impl Route {
                     | ConnectorOperationClass::Inspect
             )
             || route.pin.digest
-                != context_content_digest(&route.body_bytes().map_err(|_| invalid())?)
-            || bytes(&self.body)? != route.body_bytes().map_err(|_| invalid())?
+                != context_content_digest(&route.body_bytes().map_err(invalid_input)?)
+            || bytes(&self.body)? != route.body_bytes().map_err(invalid_input)?
         {
             return Err(stale());
         }
@@ -201,7 +202,7 @@ struct Universe {
     objects: Vec<Member>,
 }
 fn subject(parts: Vec<NonEmptyText>) -> Result<SubjectPath, SessionError> {
-    SubjectPath::new(parts.iter().map(NonEmptyText::as_str)).map_err(|_| invalid())
+    SubjectPath::new(parts.iter().map(NonEmptyText::as_str)).map_err(invalid_input)
 }
 fn document<'a>(
     docs: &'a BTreeMap<ReferenceId, (Pin, Value)>,
@@ -259,7 +260,7 @@ impl AtomicBeforeAdmission {
             document(docs, root)?;
         }
         let raw = document(docs, &self.universe)?;
-        let declared: Universe = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+        let declared: Universe = serde_json::from_value(raw.clone()).map_err(invalid_input)?;
         declared.definition.check(&self.universe)?;
         if declared.objects.is_empty() || declared.objects.len() > 256 {
             return Err(SessionError::LimitExceeded);
@@ -310,12 +311,12 @@ impl AtomicBeforeAdmission {
             pin: self.universe.clone(),
             objects,
         };
-        if universe.body_bytes().map_err(|_| invalid())? != bytes(raw)? {
+        if universe.body_bytes().map_err(invalid_input)? != bytes(raw)? {
             return Err(stale());
         }
         let raw_profile = document(docs, &self.profile)?;
         let declared: Profile =
-            serde_json::from_value(raw_profile.clone()).map_err(|_| invalid())?;
+            serde_json::from_value(raw_profile.clone()).map_err(invalid_input)?;
         declared.definition.check(&self.profile)?;
         if !matches!(declared.kind, Kind::AtomicCompleteExport) {
             return Err(SessionError::UnsupportedCapability);
@@ -333,7 +334,7 @@ impl AtomicBeforeAdmission {
             membership_subject: subject(declared.membership_subject)?,
             max_age_seconds: declared.max_age_seconds,
         };
-        if profile.body_bytes().map_err(|_| invalid())? != bytes(raw_profile)?
+        if profile.body_bytes().map_err(invalid_input)? != bytes(raw_profile)?
             || profile.anchor_source_kind != SourceKind::Tool
             || profile.max_age_seconds == 0
             || profile.max_age_seconds > 3600
@@ -353,7 +354,7 @@ impl AtomicBeforeAdmission {
         }
         let provider: AtomicProviderDefinition =
             serde_json::from_value(document(docs, &self.provider)?.clone())
-                .map_err(|_| invalid())?;
+                .map_err(invalid_input)?;
         if provider.schema_version != SchemaVersion::V1
             || provider.scope != *scope
             || provider.task != *task_pin
@@ -402,7 +403,7 @@ impl AtomicBeforeAdmission {
         }
         let normalization: NormalizationDocument =
             serde_json::from_value(document(docs, &self.read.normalization)?.clone())
-                .map_err(|_| invalid())?;
+                .map_err(invalid_input)?;
         let super::definitions::ReadSemantics::DirectCurrentReadProfile {
             max_age_seconds, ..
         } = normalization.acquisition.semantics;
@@ -434,9 +435,9 @@ impl AtomicBeforeAdmission {
         }
         if universe
             .body_bytes()
-            .map_err(|_| invalid())?
+            .map_err(invalid_input)?
             .len()
-            .checked_add(profile.body_bytes().map_err(|_| invalid())?.len())
+            .checked_add(profile.body_bytes().map_err(invalid_input)?.len())
             .is_none_or(|n| n >= gateway_application::sessions::MAX_BEFORE_RECORD_BYTES)
         {
             return Err(SessionError::LimitExceeded);

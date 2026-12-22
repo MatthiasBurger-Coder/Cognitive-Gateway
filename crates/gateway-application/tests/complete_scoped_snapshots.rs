@@ -1056,3 +1056,40 @@ fn caller_and_synthetic_source_claims_cannot_be_laundered_through_report_evidenc
 }
 #[path = "support/complete_scoped_snapshot_fixture.rs"]
 mod fixture;
+
+#[test]
+fn pinned_routes_must_not_shadow_the_epoch_or_relabel_the_anchor() {
+    let base = Fixture::versioned();
+    base.validate().unwrap();
+    let mut shadow = base.clone();
+    let route = &mut shadow.universe.objects[0].route;
+    let key = route.epoch_argument.clone().unwrap();
+    route.arguments.insert(key, fixture::string("epoch-42"));
+    fixture::repin_route(route);
+    shadow.repin_universe();
+    set_membership(&mut shadow);
+    assert_denied(
+        &shadow,
+        "a caller argument must not shadow the epoch binding",
+    );
+
+    let mut foreign = base.clone();
+    foreign.profile.anchor_source = SourceId::new("other-provider").unwrap();
+    foreign.repin_profile();
+    assert_denied(
+        &foreign,
+        "repinned anchor cannot rename the observation source",
+    );
+
+    let mut unbound = base;
+    let route = &mut unbound.universe.objects[0].route;
+    let key = route.epoch_argument.take().unwrap();
+    route.arguments.insert(key, fixture::string("epoch-42"));
+    fixture::repin_route(route);
+    unbound.repin_universe();
+    set_membership(&mut unbound);
+    assert_denied(
+        &unbound,
+        "a matching literal cannot replace an epoch binding",
+    );
+}
