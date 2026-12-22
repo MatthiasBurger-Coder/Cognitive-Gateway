@@ -766,7 +766,29 @@ fn accepted_consent_is_checked_live_and_again_after_current_authority_changes() 
 fn v2_boundary_refuses_wrong_versions_claims_and_invalid_projections() {
     use serde_json::json;
     let request = json!({"schema_version":"2.0","scope":{"workspace_id":"w","project_id":"p","binding_id":"b"},"operation":"session.start","correlation":{"request_id":"r"},"execution":{"operating_mode":"HARDENING","execution_profile":"FULL_PATH"},"input":{"command_id":"start","intent":{"kind":"document","contract":"cg.intent","contract_version":"1.0","document":goal(false).intent()}}});
-    assert!(boundary::decode("session.start", &request).is_ok());
+    assert!(matches!(
+        boundary::decode("session.start", &request),
+        Ok(boundary::Decoded::Command(SessionCommand::Start { intent, .. }))
+            if &intent == goal(false).intent()
+    ));
+    let task: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/semantic-task-v1/minimal.json"
+    ))
+    .unwrap();
+    for input in [
+        json!({"command_id":"start", "text":"Inspect it"}),
+        json!({"command_id":"start", "intent":"Inspect artifact report"}),
+        json!({"command_id":"start", "intent":request["input"]["intent"], "text":"override"}),
+        json!({"command_id":"start", "intent":{"kind":"document","contract":"cg.intent",
+            "contract_version":"1.0","document":task}}),
+    ] {
+        let mut invalid = request.clone();
+        invalid["input"] = input;
+        assert!(matches!(
+            boundary::decode("session.start", &invalid),
+            Err("CG_INVALID_INPUT")
+        ));
+    }
     let mut invalid = request.clone();
     invalid["schema_version"] = json!("3.0");
     assert!(matches!(
