@@ -9,7 +9,19 @@ retains the log by revision and attempt. Require a successful run on the
 release revision before claiming this slice in CI. The broader release
 remains open for the independent evidence below.
 
-## Reproduce
+## Ordinary candidate qualification
+
+Run `python3 tests/scripts/qualify-natural-language.py --ordinary` from the
+repository root. This uses a fresh Compose registry, Ollama CPU inference,
+the dedicated candidate profile, a temporary PostgreSQL host and a synthetic
+admitted project. It exercises the real hook script and built `cg-prompt`
+with bilingual examples outside the qualification suite. It checks restrictions,
+ambiguity, input rejection, isolation from exact credentials, session absence
+and fallback with the runtime stopped. The registry is disposable. The
+printed model pins, evidence binding and timings identify this run. An
+installed Codex receiver and validation of full IR require separate checks.
+
+## Reproduce the registered path
 
 Use a trusted Linux checkout, Rust stable, Python 3.12+, system curl, Docker
 Compose v2 or later, an installed Codex CLI on PATH and access to the image

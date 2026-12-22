@@ -44,6 +44,7 @@ pub(crate) struct Admission {
     cgsl: String,
     approval_digest: ContentDigest,
     model: Option<Model>,
+    ordinary_model: Option<Model>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -62,19 +63,34 @@ fn now() -> Result<UnixTimestamp, FacadeError> {
 }
 
 impl Admission {
-    /// Never submit unrelated chat to inference. Only the exact registered
-    /// input can request interpretation. Project closed labels, never task text.
+    /// Only a digest miss may use the separate opt-in proposal path.
+    /// Never retry an exact submission following rejection or failure.
     pub(crate) fn describe(
         &self,
         text: &str,
         binding: &ScopeBinding,
+        ctx: &RequestContext,
+        current: impl Fn() -> Result<(), FacadeError>,
         submit: impl FnOnce(&Value) -> Value,
     ) -> Option<Value> {
         let captured = &self.capture.binding;
-        if text.len() > 4096
-            || format!("{:x}", Sha256::digest(text)) != captured.input.digest.as_str()
-        {
+        if text.len() > 4096 || captured.scope != binding.canonical_scope {
             return None;
+        }
+        let digest = format!("{:x}", Sha256::digest(text));
+        // Never reuse exact credentials on a shared origin, even if the
+        // mapping changed between the hook's selection and local admission.
+        let ordinary = std::env::var("CG_PROMPT_ORDINARY").as_deref() == Ok("1");
+        let exact = digest == captured.input.digest.as_str();
+        if ordinary == exact {
+            return None;
+        }
+        if ordinary {
+            let model = self.ordinary_model.as_ref()?;
+            current().ok()?;
+            let result = self.ordinary(text, digest, model, ctx);
+            current().ok()?;
+            return result;
         }
         let context = InterpretationContext::admit(self.capture.clone(), self, now().ok()?).ok()?;
         let response = submit(&json!({
@@ -101,6 +117,95 @@ impl Admission {
             }
             Some("clarification") => Some(json!({"status":"clarification"})),
             _ => Some(json!({"status":"unverified"})),
+        }
+    }
+
+    fn ordinary(
+        &self,
+        text: &str,
+        digest: String,
+        model: &Model,
+        ctx: &RequestContext,
+    ) -> Option<Value> {
+        use super::candidate::{CandidateOutcome, CandidateProfile};
+        let endpoint = format!("http://127.0.0.1:{}", model.port);
+        if model.pin.id != "qwen3-1.7b-ordinary-candidate-v1"
+            || std::env::var("CG_MODEL_TRUSTED_ORIGIN").ok()? != endpoint
+            || std::env::var_os("CG_MODEL_TOKEN_FILE").is_none()
+            || !security::credential_free(&json!({"text": text}))
+        {
+            return None;
+        }
+        let at = now().ok()?;
+        InterpretationContext::admit(self.capture.clone(), self, at).ok()?;
+        let shapes = GroundedHost::<_, HttpLocalInferenceAdapter>::configured(
+            self,
+            None,
+            &[self.cgsl.as_bytes()],
+        )
+        .ok()?;
+        let data = shapes.shapes.first()?.data();
+        let profile = CandidateProfile {
+            kind: data.target.kind,
+            output: data.output_contract.clone(),
+        };
+        // Discard previous utterance evidence. Only project aliases may be
+        // reused, with their original pins, scope and expiration intact.
+        let mut host = self.clone();
+        let capture = &mut host.capture;
+        let old = &capture.binding.input;
+        capture.aliases.retain(|a| {
+            a.fact.source != *old
+                && matches!(
+                    a.fact.tier,
+                    InterpretationTier::VerifiedMemory | InterpretationTier::RetrievedEvidence
+                )
+        });
+        if capture.aliases.is_empty() || capture.aliases.iter().any(|a| a.fact.valid_until <= at) {
+            return None;
+        }
+        capture.relevant_facts.clear();
+        capture.temporal_anchors.clear();
+        let pin = capture.basis_refs.iter_mut().find(|p| **p == *old)?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        capture.binding.request =
+            ReferenceId::new(format!("ordinary-{}-{nonce}", std::process::id())).ok()?;
+        capture.binding.input.digest = ContentDigest::new(digest).ok()?;
+        *pin = capture.binding.input.clone();
+        let context = InterpretationContext::admit(host.capture.clone(), &host, at).ok()?;
+        let timeout = ctx
+            .deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs()
+            .min(14);
+        if timeout == 0 {
+            return None;
+        }
+        let adapter = HttpLocalInferenceAdapter::new(endpoint, timeout as u32).ok()?;
+        let outcome = profile
+            .propose(&host, &context, at, text, &adapter, &model.pin)
+            .ok()?;
+        let finished = now().ok()?;
+        context.revalidate(&host, finished).ok()?;
+        if host
+            .capture
+            .aliases
+            .iter()
+            .any(|a| a.fact.valid_until <= finished)
+        {
+            return None;
+        }
+        match outcome {
+            CandidateOutcome::ClarifyTarget => Some(json!({"status":"clarification"})),
+            CandidateOutcome::Proposed { task, .. } => {
+                let task = task.data();
+                let restrictions: Vec<_> = task.inputs.iter().map(|i| i.role.as_str()).collect();
+                Some(json!({"status":"proposed","goal":task.goal.outcome,
+                    "subject_kind":task.target.kind,"restrictions":restrictions}))
+            }
         }
     }
 
@@ -548,6 +653,7 @@ mod tests {
             approval_digest: ContentDigest::new(format!("{:x}", Sha256::digest(bytes))).unwrap(),
             cgsl: gateway_cgsl::serialize(&task).unwrap(),
             model: None,
+            ordinary_model: None,
         };
         assert_eq!(admission.artifact_input(text, &plan).unwrap().0, task);
         assert!(admission.artifact_input("Change payments", &plan).is_err());

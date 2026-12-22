@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "outcome": {
+    "status": "rejected",
+    "reason": "binding_mismatch"
+  }
+}

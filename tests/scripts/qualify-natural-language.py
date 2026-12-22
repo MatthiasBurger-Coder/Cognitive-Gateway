@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Qualify production text ingress on isolated CPU inference and PostgreSQL."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,9 @@ def build():
     return {'CG_NL_FIXTURE': fixture, 'CG_QUALIFICATION_BIN_DIR': str(Path(binary).parent)}
 
 
-def qualify(directory):
+def qualify(directory, ordinary=False):
+    suite = 'ordinary-candidate-v1' if ordinary else 'natural-language-v1'
+    name = 'qwen3-1.7b-ordinary-candidate-v1' if ordinary else MODEL
     revision = execute('git', 'rev-parse', 'HEAD', capture=True).strip()
     dirty = bool(execute('git', 'status', '--porcelain', capture=True))
     print(f'EPIC-10 source {revision} dirty={dirty}', flush=True)
@@ -47,7 +50,7 @@ def qualify(directory):
     override.write_text(json.dumps({'services': {'model-service': {
         'user': f'{os.getuid()}:{os.getgid()}', 'environment': {
         'HOME': '/tmp', 'CG_MODEL_REGISTRY': '/tmp/qualification/registry.json',
-        'CG_MODEL_SUITE': '/models/suites/natural-language-v1.json'}}}}))
+        'CG_MODEL_SUITE': f'/models/suites/{suite}.json'}}}}))
     project = 'cg-text-' + secrets.token_hex(8)
 
     def compose(*args, capture=False):
@@ -64,23 +67,33 @@ def qualify(directory):
             raise RuntimeError('Expected loopback ingress and an empty model registry')
         env['CG_MODEL_TRUSTED_ORIGIN'] = 'http://' + address
         compose('exec', '-T', 'runtime', 'sh', '-c', 'ollama pull qwen3:1.7b 2>/tmp/model-pull.log || { tail -c 500 /tmp/model-pull.log >&2; exit 1; }')
-        profile = model('install', '/models/' + MODEL + '.json')
-        evidence = model('test', MODEL)
-        print('Model', profile['artifact_digest'], 'qualification', evidence['binding'], flush=True)
-        model('promote', MODEL)
+        profile = model('install', '/models/' + name + '.json')
+        evidence = model('test', name)
+        if not evidence['passed']:
+            raise RuntimeError('Model qualification failed')
+        print('Model', name, profile['artifact_digest'], profile['template_digest'],
+              'qualification', evidence['binding'], flush=True)
+        for sample in evidence['samples']:
+            print('Case', sample['case'], 'cold' if sample['cold'] else 'warm',
+                  'seconds', round(sample['metrics']['latency_seconds'], 3), flush=True)
+        model('promote', name)
         registry = directory / 'registry.json'
         registry.write_text(json.dumps(model('inspect')))
         env['CG_NL_REGISTRY'] = str(registry)
         test = [sys.executable, 'tests/scripts/cognitive-test-host.py', sys.executable,
                 'tests/codex-local/qualify_text.py', '-v']
-        execute(*test, 'LiveText', 'InstalledText', env=env)
+        execute(*test, *(['LiveCandidate'] if ordinary else ['LiveText', 'InstalledText']), env=env)
         compose('stop', 'runtime')
-        execute(*test, 'RuntimeDown', env=env)
+        execute(*test, 'CandidateDown' if ordinary else 'RuntimeDown', env=env)
     finally:
         compose('down', '--volumes', '--rmi', 'local')
-    print('EPIC-10 live stdio slice passed. Installed Codex included. External connector excluded.')
+    print('Ordinary candidate helper and hook passed with live and stopped runtime.' if ordinary else
+          'EPIC-10 live stdio slice passed. Installed Codex included. External connector excluded.')
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ordinary', action='store_true', help='Qualify ordinary proposals in an isolated registry')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='cg-text-') as tmp:
-        qualify(Path(tmp))
+        qualify(Path(tmp), args.ordinary)

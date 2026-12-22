@@ -262,13 +262,36 @@ impl LocalApplication {
             text,
         }
     }
+    fn current_text(&self, context: &RequestContext) -> Result<(), FacadeError> {
+        context.check()?;
+        let (binding, app) = crate::codex_workspace::admit_local(
+            &self.admission,
+            &self.cwd,
+            &self.repository,
+            &self.binding.session.session_id,
+            &self.binding.session.principal,
+            &self.binding.scope,
+        )?;
+        if binding.canonical_scope != self.binding.canonical_scope
+            || binding.mapping_revision != self.binding.mapping_revision
+            || app.text.as_ref() != self.text.as_ref()
+        {
+            return Err(FacadeError::ScopeDenied);
+        }
+        context.check()
+    }
+
     /// One-shot Codex advisory only. No caller-supplied operation or start flag.
     pub fn prompt_interpretation(&self, text: &str, context: &RequestContext) -> Option<Value> {
-        self.text
-            .as_ref()?
-            .describe(text, &self.binding, |request| {
+        self.text.as_ref()?.describe(
+            text,
+            &self.binding,
+            context,
+            || self.current_text(context),
+            |request| {
                 self.execute_with_context(crate::natural_language::OPERATION, request, context)
-            })
+            },
+        )
     }
 
     fn host(&self) -> LocalSessionHost {
@@ -455,24 +478,7 @@ impl CodexApplicationPort for LocalApplication {
             let Some(profile) = &self.text else {
                 return contracts::failure("CG_UNSUPPORTED_CAPABILITY");
             };
-            let current = || {
-                context.check()?;
-                let (binding, app) = crate::codex_workspace::admit_local(
-                    &self.admission,
-                    &self.cwd,
-                    &self.repository,
-                    &self.binding.session.session_id,
-                    &self.binding.session.principal,
-                    &self.binding.scope,
-                )?;
-                if binding.canonical_scope != self.binding.canonical_scope
-                    || binding.mapping_revision != self.binding.mapping_revision
-                    || app.text.as_ref() != Some(profile)
-                {
-                    return Err(FacadeError::ScopeDenied);
-                }
-                context.check()
-            };
+            let current = || self.current_text(context);
             return profile
                 .submit(
                     request,

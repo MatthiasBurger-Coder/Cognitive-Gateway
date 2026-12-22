@@ -2,6 +2,87 @@
 
 See the [live stdio qualification and release limits](natural-language-qualification.md) for #363.
 
+## Ordinary-prompt candidates
+
+[Issue #516](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/516)
+adds [CandidateProfile::propose](../crates/gateway-daemon/src/natural_language/candidate.rs)
+alongside the registered CGSL path. On a digest miss, the opted-in
+`prompt.describe` helper uses the admitted task identity and the registered
+shape's target kind and output schema. It builds a new request and input
+pin for this prompt. The previous text, target choice and approval receipt
+cannot approve the result. No sentence-specific registration is required.
+Existing exact submissions still require independent whole-input approval.
+
+The [Qwen candidate profile](../models/qwen3-1.7b-ordinary-candidate-v1.json)
+uses its own [qualification suite](../models/suites/ordinary-candidate-v1.json).
+The checked-in profile is installation input. Each registry derives its
+own pins and records qualification. The port sends the bounded source prompt and
+the extraction contract. After provenance checks, the model can propose
+an action, a verbatim name and ambiguity. The source check covers single
+German and English requests for inspection, analysis, optimization or a
+JSON output question. It checks word order and explicit trailing restrictions.
+Unsupported clauses fail closed. For example, “Liefert die IR JSON?” maps
+to an inspection with the goal `json-output` and no restrictions.
+
+The resolver looks up the proposed span as an exact alias in the capture.
+Multiple aliases can point to the same pinned target. A pronoun or tied
+targets require clarification. A fabricated ID cannot populate a reference.
+The completeness compiler rechecks the decision and task references.
+Only the domain builder supplies the goal, inputs and verification checks.
+
+| Source restriction | Required Boolean input set to true |
+| --- | --- |
+| ohne Push / without pushing | `no-push` |
+| ohne die API zu ändern / without changing the API | `preserve-api` |
+
+These are semantic requirements. Task 1.0 has no corresponding execution
+constraint kinds. Downstream validation must preserve both inputs and
+decline any execution mapping that cannot enforce them. A proposed task
+and its resolution basis carry no validated status, permission or session.
+The hook renders only an advisory `proposed` status, fixed goal, subject
+kind and restriction labels, or a clarification signal. Independent validation
+(#517), full IR delivery (#518) and installed receiver qualification (#519)
+remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
+
+### Enable ordinary proposals
+
+1. Use a separate loopback model service with `CG_MODEL_SUITE` set to
+   `/models/suites/ordinary-candidate-v1.json`. Install, test and promote
+   `qwen3-1.7b-ordinary-candidate-v1` there. See the
+   [isolated qualification procedure](natural-language-qualification.md).
+2. In the private workspace mapping, add `natural_language.ordinary_model`
+   with the same structure as `natural_language.model`. Set `port` and
+   populate `pin.id`, `pin.version`, `pin.artifact_digest` and
+   `pin.template_digest` from that registry's active model ID, model
+   version and digests. Keep the existing exact model separate. Provide
+   fresh verified-memory or retrieved-evidence aliases with pinned references.
+   The helper never extends their validity or the capture lifetime.
+3. Pass `CG_ORDINARY_MODEL_TRUSTED_ORIGIN=http://127.0.0.1:<port>` and
+   `CG_ORDINARY_MODEL_TOKEN_FILE` (absolute private file) to the hook process.
+   This opts in to sending ordinary prompts of up to 4096 UTF-8 bytes to
+   that local service. Keep secrets out of prompts. A denial on the exact
+   path never retries as ordinary inference. Missing pins, expired evidence,
+   an unsupported clause or service outage leave ordinary work available.
+   Remove `ordinary_model` to disable this route.
+
+### Project installation alongside an existing rewrite service
+
+For an installed WSL launcher without a `natural_language` mapping,
+`python3 -I scripts/install_codex_ordinary.py` creates a private copy
+of the admission with an advisory profile. The installer expects a qualified
+local service on port 18093 and a private `ordinary/` directory beside
+the original admission containing `cg-prompt`, `token` and
+`state/registry.json`. It never changes the MCP admission or installs grants.
+
+The hook checks launcher identity and both admission digests. Only current
+resource names (`plan`, `process`, `rules`, `projection`) occurring as
+whole, case-sensitive words select this profile. Other prompts retain the
+existing route. Review the project references and rerun the installer
+after an admission change or 30 days. Remove `ordinary/enabled.json`
+to disable the profile immediately.
+
+## Registered submissions
+
 [Issue #359](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/359)
 implements the application boundary in [ADR-028](adr/ADR-028-semantic-to-session.md).
 Call [CompletenessValidator::submit_text](../crates/gateway-application/src/natural_language.rs)

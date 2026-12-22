@@ -24,6 +24,11 @@ jobs:
         with:
           node-version: '24'
       - run: npm install --global @openai/codex@0.179.0
+      - name: Qualify ordinary Qwen proposals through the hook
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 tests/scripts/qualify-natural-language.py --ordinary 2>&1 | tee "$RUNNER_TEMP/ordinary.log"
       - name: Run isolated CPU model, PostgreSQL and MCP stdio tests
         shell: bash
         run: |
@@ -33,5 +38,7 @@ jobs:
         if: always()
         with:
           name: text-stdio-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification.log
+          path: |
+            ${{ runner.temp }}/qualification.log
+            ${{ runner.temp }}/ordinary.log
           if-no-files-found: error
