@@ -685,3 +685,93 @@ fn repository_handles_partial_terms_nontext_and_scope_boundaries() {
             .is_empty()
     );
 }
+
+#[test]
+fn aliases_of_one_fragment_share_one_result_and_explain_the_duplicate() {
+    struct Aliases(RepositoryLexicalAdapter);
+    impl RetrievalSourceAdapter for Aliases {
+        fn source(&self) -> &RetrievalSourceId {
+            self.0.source()
+        }
+        fn strategy(&self) -> &RetrievalStrategyId {
+            self.0.strategy()
+        }
+        fn retrieve(
+            &self,
+            request: &RetrievalRequest,
+        ) -> Result<Vec<HybridCandidate>, RetrievalError> {
+            let mut candidates = self.0.retrieve(request)?;
+            let original = &candidates[0];
+            let mut alias = original.result().clone();
+            alias.fragment.id = ReferenceId::new("alias").unwrap();
+            candidates.push(HybridCandidate::new(
+                alias,
+                original.location.clone(),
+                original.exact_match,
+                original.lexical_score,
+                original.semantic_score,
+            )?);
+            Ok(candidates)
+        }
+    }
+    let fixture = Fixture::new();
+    let repo = Aliases(repository(&fixture.0));
+    let port = FederatedRetrievalPort {
+        adapters: vec![&repo],
+        fusion: fusion(),
+        reranker: None,
+    };
+    let request = plan("ADR-011", false);
+    let batch = port
+        .retrieve(&request, RetrievalRound(n(1)), &usage())
+        .unwrap();
+    assert_eq!(batch.input().results.len(), 1);
+    assert!(
+        batch
+            .input()
+            .explanations
+            .iter()
+            .any(|e| !e.selected && e.reason == RetrievalReason::Duplicate)
+    );
+}
+
+#[test]
+fn matching_files_with_distinct_provenance_consume_separate_result_slots() {
+    let fixture = Fixture::new();
+    fs::copy(
+        fixture.0.join("docs/ADR-011.md"),
+        fixture.0.join("docs/mirror.md"),
+    )
+    .unwrap();
+    let repo = repository(&fixture.0);
+    let port = FederatedRetrievalPort {
+        adapters: vec![&repo],
+        fusion: fusion(),
+        reranker: None,
+    };
+    let request = plan("ADR-011", false);
+    let batch = port
+        .retrieve(&request, RetrievalRound(n(1)), &usage())
+        .unwrap();
+    assert_eq!(batch.input().results.len(), 2);
+    let mut last_slot = usage();
+    last_slot.results = request.request().input().budget.results.0.get() - 1;
+    let limited = port
+        .retrieve(&request, RetrievalRound(n(1)), &last_slot)
+        .unwrap();
+    assert_eq!(limited.input().results.len(), 1);
+    assert_eq!(limited.input().usage.results, last_slot.results + 1);
+
+    let mut previous = usage();
+    previous.tokens = request.request().input().budget.tokens.0 - 1;
+    assert_eq!(
+        port.retrieve(&request, RetrievalRound(n(1)), &previous),
+        Err(RetrievalError::BudgetExceeded)
+    );
+    previous.tokens -= 10;
+    let filtered = port
+        .retrieve(&request, RetrievalRound(n(1)), &previous)
+        .unwrap();
+    assert!(filtered.input().results.is_empty());
+    assert_eq!(filtered.input().reason, RetrievalReason::BudgetReached);
+}
