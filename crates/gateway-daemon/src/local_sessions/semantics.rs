@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 pub(super) struct SemanticAdmission {
     capture: InterpretationContextData,
     field: SubjectPath,
-    target: SemanticTarget,
+    pub(super) target: SemanticTarget,
 }
 
 impl SemanticClarificationPort for LocalSessionHost {
@@ -59,6 +59,11 @@ impl SemanticClarificationPort for LocalSessionHost {
             if target != admission.target {
                 return Err(SessionError::StaleRevision);
             }
+        } else if super::SemanticArtifactV1::recognizes(&session.intent) {
+            let Some(OriginalInput::Inline(text)) = session.intent.original_input() else {
+                return Err(SessionError::InvalidInput);
+            };
+            current.current_artifact_intent(text.as_str(), None)?;
         }
         let at = i64::try_from(self.now_ms()? / 1000).map_err(|_| SessionError::InvalidInput)?;
         admission.evaluate(checkpoint, replies, UnixTimestamp::new(at))

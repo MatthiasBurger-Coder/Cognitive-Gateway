@@ -148,6 +148,7 @@ impl LocalWorkspaceResolver {
         Ok(LocalCodexHost {
             binding: binding.clone(),
             resources: mapping.resources.clone(),
+            text: mapping.natural_language.clone(),
             canonical: mapping.canonical.clone(),
             sessions: mapping.sessions.clone(),
         })
@@ -191,6 +192,7 @@ impl WorkspaceResolver for LocalWorkspaceResolver {
 pub struct LocalCodexHost {
     pub(crate) binding: ScopeBinding,
     pub(crate) resources: Vec<Value>,
+    pub(crate) text: Option<crate::natural_language::Admission>,
     pub(crate) canonical: Option<crate::codex_canonical::CanonicalAdmission>,
     pub(crate) sessions: Option<crate::local_sessions::SessionAdmission>,
 }

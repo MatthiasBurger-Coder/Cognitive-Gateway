@@ -17,6 +17,18 @@ fn failure(error: CliError) -> FacadeError {
         _ => FacadeError::InvalidInput,
     }
 }
+pub(crate) fn planning_rules(
+    document: Value,
+) -> Result<gateway_application::semantic_planning::SemanticPlanningRules, FacadeError> {
+    let rules: Rules = decode(document).map_err(failure)?;
+    Ok(
+        gateway_application::semantic_planning::SemanticPlanningRules {
+            capabilities: rules.planning.build(),
+            ..Default::default()
+        },
+    )
+}
+
 pub(crate) fn capture(
     catalog: &Path,
     documents: &[Value],

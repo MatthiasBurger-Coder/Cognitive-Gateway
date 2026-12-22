@@ -8,6 +8,7 @@ mod boundary_tests;
 mod definition_json;
 mod experience;
 mod observed_goal;
+mod semantic_artifact;
 mod semantics;
 mod trace;
 use crate::{
@@ -432,7 +433,16 @@ impl CodexApplicationPort for LocalApplication {
                 context.check()
             };
             return profile
-                .submit(request, &self.binding, context, current)
+                .submit(
+                    request,
+                    &self.binding,
+                    context,
+                    |text, task, revision, command| {
+                        self.start_artifact(text, task, revision, command, context)
+                            .map_err(|e| e.0)
+                    },
+                    current,
+                )
                 .unwrap_or_else(|e| contracts::failure(e.code()));
         }
         if request["schema_version"] != "2.0" {
@@ -728,7 +738,10 @@ impl StructuredSessionHost for LocalSessionHost {
                 .register(owner, intent, execution)
                 .map(|(goal, budget)| (goal.into(), budget)),
             (None, Some(_), Some(runtime)) => {
-                if config.intent != intent || config.execution != execution {
+                if SemanticArtifactV1::recognizes(&intent)
+                    || config.intent != intent
+                    || config.execution != execution
+                {
                     return Err(SessionError::UnsupportedCapability);
                 }
                 if config.ttl_ms == 0 || config.ttl_ms > 86_400_000 {
@@ -909,9 +922,18 @@ impl StructuredSessionHost for LocalSessionHost {
         {
             return Err(SessionError::ScopeDenied);
         }
-        let resolved = DeclarativeResolutionApplication
-            .resolve_plan(&snapshot, &rules)
-            .map_err(|_| SessionError::InvalidInput)?;
+        let resolved = if SemanticArtifactV1::recognizes(&config.intent) {
+            let Some(gateway_domain::OriginalInput::Inline(text)) = config.intent.original_input()
+            else {
+                return Err(SessionError::InvalidInput);
+            };
+            host.project_artifact(text.as_str(), None, &snapshot, &rules)?
+                .1
+        } else {
+            DeclarativeResolutionApplication
+                .resolve_plan(&snapshot, &rules)
+                .map_err(|_| SessionError::InvalidInput)?
+        };
         let mut projection = record(&basis.projection, "cg.context-projection")?.clone();
         let mut fragments = Vec::new();
         for source in &basis.sources {

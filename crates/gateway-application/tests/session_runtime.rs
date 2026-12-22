@@ -18,6 +18,8 @@ mod composition;
 mod fixture;
 #[path = "support/session_interaction_cases.rs"]
 mod interaction;
+#[path = "support/semantic_artifact.rs"]
+mod semantic_artifact;
 mod support;
 
 fn owner() -> OwnerBinding {
@@ -227,6 +229,10 @@ struct Host {
     consent: AtomicUsize,
     connector: Option<ConnectorRegistration>,
     semantic: Option<interaction::SemanticHost>,
+    mapped: Option<(
+        SupportedArtifactGoal,
+        gateway_application::resolution_snapshot::ResolutionSnapshotInput,
+    )>,
 }
 impl Host {
     fn new(sources: bool) -> Self {
@@ -241,6 +247,7 @@ impl Host {
             consent: AtomicUsize::new(0),
             connector: None,
             semantic: None,
+            mapped: None,
         }
     }
 }
@@ -292,7 +299,11 @@ impl StructuredSessionHost for Host {
         execution: RequestedExecution,
     ) -> Result<(SupportedArtifactGoal, SessionBudget), SessionError> {
         self.disclose(authenticated, &SessionId::new("start").unwrap())?;
-        let goal = goal(self.sources);
+        let goal = self
+            .mapped
+            .as_ref()
+            .map(|m| m.0.clone())
+            .unwrap_or_else(|| goal(self.sources));
         if intent != *goal.intent() || execution != selection() {
             return Err(SessionError::UnsupportedCapability);
         }
@@ -342,7 +353,11 @@ impl StructuredSessionHost for Host {
         let n = self.prepares.fetch_add(1, Ordering::SeqCst) + 1;
         let changed =
             n >= self.change_at.load(Ordering::SeqCst) && self.change_at.load(Ordering::SeqCst) > 0;
-        let mut f = fixture::Fixture::new();
+        let mut f = self
+            .mapped
+            .as_ref()
+            .map(|m| fixture::Fixture::from_input(m.1.clone()))
+            .unwrap_or_else(fixture::Fixture::new);
         let change = if changed {
             self.change.load(Ordering::SeqCst)
         } else {

@@ -119,7 +119,49 @@ For a processed submission, `result` contains the version, both IDs and
 `clarification` requiring fresh evidence, or `rejected` with a bounded
 reason. The outer status is `ok` for the first two and `rejected` for the
 last. Transport failures use existing diagnostics. The projection omits
-prompts, task bodies and evidence. No outcome starts a session.
+prompts, task bodies and evidence. The default submission ends here.
+
+## Starting a registered artifact session
+
+For [#361](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/361),
+set `"start_session": true` alongside `operation` in the text envelope.
+Only a validated outcome reaches the [daemon bridge](../crates/gateway-daemon/src/local_sessions/semantic_artifact.rs).
+A successful response has `result.outcome.status` equal to `started` and
+`result.outcome.session` containing `id`, `revision` and `state`. Use the
+[existing v2 operations](shared-session-implementation.md) to inspect,
+clarify, approve, continue or cancel. Inspect by command ID after an uncertain
+start. The coordinator rejects duplicates. Starting never issues a continue.
+
+The launcher must enable v2 with a working PostgreSQL store and register
+one exact artifact goal. To construct the registration offline, use
+[SemanticArtifactV1::project](../crates/gateway-application/src/sessions/semantic_artifact.rs)
+with the admitted task, original text, capture digest, semantic revision,
+artifact basis, execution settings and consent requirement. Register the
+returned Intent after independently checking the source and output pins.
+The revision is SHA-256 over the typed JSON tuple
+`("grounded/1.0", binding, task_type, [task])`. The Intent carries the
+inline text and the task's desired state. Its ID reserves `semantic-v1-`
+followed by 64 lowercase SHA-256 hex digits. It binds the complete task,
+capture, revision, artifact basis, execution settings, consent requirement
+and serialized resolution. The daemon repeats this projection from current
+admission during preparation, including after restart. A changed binding
+requires fresh registration. Keep the approved capture valid through release.
+
+* Use an Inspect or Analyze task with one context and current state matching
+  the plan assessment. Pin the capture's host basis to the plan digest.
+  The target must be the exact artifact projection (`cg.context-projection`
+  1.0). Use the admitted `ExecutionContextIR` output schema and only the
+  output-schema and unresolved-reference checks. The sole supported desired
+  condition is the existing verified projection goal.
+* The [#190 handoff](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/190)
+  derives the plan again with the canonical planning rules and resolves the
+  same snapshot. Only resolved inspect capabilities qualify. Extra constraints,
+  unsupported fields, mutations and connector goals fail closed.
+* Missing information before registration requires a new submission.
+  For [#275 clarification](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/275)
+  after registration, bind the separate clarification capture to the
+  registered Intent ID, plan, input and same target. Replies leave policy,
+  live consent, budgets and artifact verification with the shared coordinator.
 
 ## Open prerequisites
 
@@ -134,6 +176,39 @@ remain behind governed execution. Live qualification and
 remain outstanding.
 
 ## Local verification
+
+### #361 bridge verification
+
+On 2026-12-22 the working tree based on
+[5d46c61](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/tree/5d46c614117a79b222beca3546c1a74e856d320e)
+passed 116 application integration tests, 46 daemon integration tests,
+one daemon unit test for resume and three architecture checks. Clippy and
+formatting passed. Rust ran under WSL with rustc 1.98.0. Verification
+memory was unavailable. The following Git blobs identify the tested changes.
+
+| Source | Git blob |
+|---|---|
+| [Projection](../crates/gateway-application/src/sessions/semantic_artifact.rs) | `496f76662f4ee7345a3cdf4a4b94049a3badc941` |
+| [Daemon handoff](../crates/gateway-daemon/src/local_sessions/semantic_artifact.rs) | `d2b75c57b3a9600abed6422a437f690d3c76a747` |
+| [Text admission](../crates/gateway-daemon/src/natural_language/transport.rs) | `6a7c1ff38d4fc359e229b26b553ec32d93a387c0` |
+| [Runtime test](../crates/gateway-application/tests/support/semantic_artifact.rs) | `dd1be8bbe66fa3b3094389d4710091969af5b7cb` |
+
+The runtime test submits “Inspect it” against a scoped focus, validates
+the task, derives the plan, checks resolution and projects the registered
+Intent. It exercises policy denial, cancellation, duplicate start,
+pending consent with zero actions and completion after approval. The test
+uses an in-memory repository and fixture authority. The [stdio test](../crates/gateway-daemon/tests/natural_language.rs)
+uses synthetic inference and checks refusal without session admission.
+Live model and PostgreSQL qualification remain open under
+[#363](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/363).
+
+```sh
+cargo test --locked -p gateway-application --test completeness --test inspection_language --test interpretation --test semantic_planning --test session_runtime -p gateway-daemon --test natural_language --test local_mcp --test codex_isolation --test codex_local_cli --test codex_contracts --test invocation_host --no-fail-fast
+cargo test --locked -p gateway-daemon --lib natural_language::transport
+python3 -m unittest discover -s tests/architecture -p test_ingress.py
+cargo clippy --locked -p gateway-application --test session_runtime -p gateway-daemon --lib --test natural_language -- -D warnings
+cargo fmt --all -- --check
+```
 
 See the [RCA359 decision and candidate evidence](incident-resolutions/RCA359.md)
 and [daemon component cases](../crates/gateway-daemon/tests/natural_language.rs).

@@ -633,13 +633,21 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
             call(&bad)["result"]["outcome"]["reason"],
             "BINDING_MISMATCH"
         );
+        let mut start = input.clone();
+        start["start_session"] = json!(true);
         let result = call(&input);
         if model {
             assert_eq!(
                 result["result"]["outcome"]["status"], "validated",
                 "{result}"
             );
+            let denied = call(&start);
+            assert_eq!(
+                denied["diagnostics"][0]["code"], "CG_UNSUPPORTED_CAPABILITY",
+                "{denied}"
+            );
         } else {
+            assert_eq!(call(&start), expected);
             assert_eq!(result, expected)
         }
         let mut changed: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -666,34 +674,36 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
         "pin":{"id":pin().id,"version":pin().version,"artifact_digest":pin().artifact_digest,"template_digest":pin().template_digest}});
     fs::write(&file, config.to_string()).unwrap();
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut stream = BufReader::new(&mut socket);
-        let mut length = 0;
-        for line in stream.by_ref().lines() {
-            let line = line.unwrap();
-            if line.is_empty() {
-                break;
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut stream = BufReader::new(&mut socket);
+            let mut length = 0;
+            for line in stream.by_ref().lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("Content-Length: ") {
+                    length = n.parse().unwrap()
+                }
             }
-            if let Some(n) = line.strip_prefix("Content-Length: ") {
-                length = n.parse().unwrap()
-            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            let replay = Replay {
+                text,
+                answer: Some(proposal("analyze", "payments")),
+                calls: Cell::new(0),
+                changed: Cell::new(false),
+                expire: false,
+            };
+            let answer = serde_json::to_string(
+                &replay
+                    .infer(&serde_json::from_slice(&body).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",answer.len(),answer).unwrap();
         }
-        let mut body = vec![0; length];
-        stream.read_exact(&mut body).unwrap();
-        let replay = Replay {
-            text,
-            answer: Some(proposal("analyze", "payments")),
-            calls: Cell::new(0),
-            changed: Cell::new(false),
-            expire: false,
-        };
-        let answer = serde_json::to_string(
-            &replay
-                .infer(&serde_json::from_slice(&body).unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",answer.len(),answer).unwrap();
     });
     run(true, true);
     server.join().unwrap();
