@@ -59,7 +59,8 @@ pinned extractor. The helper can return the following outcomes.
 
 These are closed labels outside the validated IR contract. The issue
 number stays in the source-derived `issues` list. No issue lookup occurs.
-The installed capture contains no chat history or current task focus.
+These examples assume no admitted conversation focus. The installed
+profile contains no chat history or current task state.
 Ask for the missing referent when needed. A project alias alone cannot
 supply it. Ambiguity can yield a bare clarification. Unsupported operations
 can yield `unsupported`. Service failures and invalid evidence omit the
@@ -112,6 +113,57 @@ for the registered shape. Rerun without the flag to restore named prompts
 only. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
+
+### One-turn artifact focus
+
+[#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
+adds an optional host decision for ordinary follow-ups. Install the matching
+`cg-prompt` helper and run
+`python3 -I scripts/install_codex_ordinary.py --conversation-focus`.
+This includes the broader local inference scope of `--all-ordinary`.
+Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
+
+1. In a trusted local Codex session, the user explicitly names one admitted
+   artifact in a direct inspection, analysis or optimization request.
+   The hook checks the whole command, its restrictions, the unique literal
+   alias, the referenced artifact and the successful proposal. Neither a
+   model suggestion alone nor an event ID confirms a target.
+2. The private hook stores a short focus record in
+   `ordinary/focus-<session hash>.json` (0600). Its scope digest covers
+   the installation generation, launcher identity, principal, project,
+   workspace, binding and both admission digests including the revision.
+   The Codex session identifies the conversation. The local hook and
+   owner-private configuration are trusted. Do not expose this entry
+   point to remote callers or share the OS account with untrusted clients.
+3. The next turn consumes that record under a file lock before inference.
+   The hook binds the source turn, target, limits, conversation, current
+   turn and input digest into a conversation pin via a private temporary
+   admission. The helper rebuilds the fact from the still-admitted artifact
+   and checks source, permissions and expiry. Qwen receives the current
+   prompt only. A matching singular pronoun in a supported action can now
+   use `ReferenceExpression::Focus`. Only the four installed artifact
+   names can appear as `focus_target` in a `proposed` outline.
+4. The hook rechecks scope and rejects superseded completions. A new named
+   request can replace focus. A follow-up cannot renew it. Validity ends
+   after one turn or five minutes, sooner if the source expires. Inspections
+   and oversized prompts clear the pending focus. Replays consume any pending
+   focus and cannot set a new one. The private file retains hashed turn IDs
+   for replay detection, with a limit of 4096 per conversation. At the limit
+   ordinary work continues without focus. Expired records are discarded on
+   the next access. No transcript or raw event IDs are stored.
+
+For example, after `Analyze projection.`, the request
+`Mach das schneller, ohne Push!` can propose `improve-performance` for
+`projection` with `no-push`. The current request retains applicable
+`no-push` and `preserve-api` restrictions. A prior statement, issue or
+active execution task is a different kind of referent. The hook cannot
+supply those from an artifact. `Wie meinst du das?` and `Ohne Push!`
+still require clarification. A bare confirmation grants no authority.
+
+Run `python3 -I tests/codex-local/qualify_focus.py` from the trusted
+checkout to exercise the installed profile with synthetic Codex events
+and real inference. This checks hook output. Receiver verification belongs
+to #519.
 
 ## Registered submissions
 
