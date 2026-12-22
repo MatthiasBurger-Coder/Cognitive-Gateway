@@ -165,6 +165,36 @@ checkout to exercise the installed profile with synthetic Codex events
 and real inference. This checks hook output. Receiver verification belongs
 to #519.
 
+#### Installed focus evidence for [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514) and [#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
+
+On 2026-12-22 from 20:41:53 to 20:42:03 UTC, the WSL hook at
+`f41d7691b25721fafc2107fc1e99c1160651519f` passed the 18 synthetic
+events in [qualify_focus.py](../tests/codex-local/qualify_focus.py)
+with the installed stripped debug helper and real local Qwen inference.
+A and B denote distinct synthetic conversations. Numbers identify turns
+within the test and the second A6 reuses the original turn ID.
+
+| Turns in order | Observed hook result |
+| --- | --- |
+| A1, B2, A3, A4 | Named projection proposal, foreign session clarification, German follow-up resolved to projection with no-push, consumed focus clarification |
+| A5, A6 | Named proposal, English follow-up resolved to projection with no-push |
+| A7, repeated A6 | Named proposal, replay clarification |
+| A8, A9, A10 | Projection replaced by plan, English follow-up resolved to plan with inherited no-push |
+| A11–A18 | Each pair began with a named proposal. The statement question, standalone prohibition and bare confirmation required clarification. The question about pushing carried no prohibition. |
+
+| Component | SHA-256 |
+| --- | --- |
+| Hook | `2de65fdd9cf09ca16e2a83c0b6cf28722033228a4d21e11c824b5648e3a9bf0a` |
+| Installed helper | `2de9c1cb720b54796e50396f47725ad56791141d7a9b50e319b3b000a934e9f2` |
+| qwen3-1.7b-ordinary-candidate-v1, version 3-1.7b | `f42932f659ba6dc704bef0c9fc374a891f1faf95eca05a4792c5f226c43c6171` |
+| Model template | `7d324826d81029e9cc04696166b97b66637ec0178f32f85c8c56ab61dc4141a1` |
+
+The event responses contained advisory context only. The separate
+`LiveCandidate` run checked for no session start on the direct ordinary
+route. The installed test writes local replay records. It did not observe
+a live Codex receiver or audit all host side effects. Independent task
+validation and receiver evidence remain under #517–#519.
+
 ## Registered submissions
 
 [Issue #359](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/359)
