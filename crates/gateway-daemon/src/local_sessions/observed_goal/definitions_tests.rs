@@ -720,6 +720,11 @@ fn genuine_native_capture_rejects_re_pinned_foreign_task_route_and_verifier_defi
         Err(SessionError::StaleRevision)
     ));
     for case in [
+        "goal-decode",
+        "task-decode",
+        "manifest-decode",
+        "quotes-decode",
+        "verifier-decode",
         "different-goal",
         "task-identity",
         "task-reference",
@@ -742,6 +747,11 @@ fn genuine_native_capture_rejects_re_pinned_foreign_task_route_and_verifier_defi
         let mut host = fixture.access().current().unwrap();
         let mut runtime = original.clone();
         let selected = match case {
+            "goal-decode" => runtime.goal.clone(),
+            "task-decode" => runtime.task.clone(),
+            "manifest-decode" => runtime.manifest.clone(),
+            "quotes-decode" => runtime.quotes.clone(),
+            "verifier-decode" => runtime.verifier.clone(),
             "different-goal" => runtime.goal.clone(),
             "task-identity" | "task-reference" | "task-desired" => runtime.task.clone(),
             "manifest-connector" => runtime.manifest.clone(),
@@ -763,6 +773,8 @@ fn genuine_native_capture_rejects_re_pinned_foreign_task_route_and_verifier_defi
         let bytes = std::fs::read(&document.path).unwrap();
         let mut body: Value = serde_json::from_slice(&bytes).unwrap();
         match case {
+            "goal-decode" | "task-decode" | "manifest-decode" | "quotes-decode"
+            | "verifier-decode" => body = json!({}),
             "different-goal" => {
                 body["desired_state"]["conditions"][0]["expected"]["value"] = json!(false)
             }
@@ -800,6 +812,11 @@ fn genuine_native_capture_rejects_re_pinned_foreign_task_route_and_verifier_defi
         let path = document.path.clone();
         std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
         match case {
+            "goal-decode" => runtime.goal = replacement,
+            "task-decode" => runtime.task = replacement,
+            "manifest-decode" => runtime.manifest = replacement,
+            "quotes-decode" => runtime.quotes = replacement,
+            "verifier-decode" => runtime.verifier = replacement,
             "different-goal" => runtime.goal = replacement,
             "task-identity" | "task-reference" | "task-desired" => runtime.task = replacement,
             "manifest-connector" => runtime.manifest = replacement,

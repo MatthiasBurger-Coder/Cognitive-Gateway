@@ -5,6 +5,7 @@ use super::{
     read_association::*,
     source::{EffectReadback, GoalSource, PolicySource},
 };
+use crate::local_sessions::{denied, invalid_input};
 use crate::{
     local_sessions::LocalSessionAccess,
     mcp_client::{
@@ -58,7 +59,7 @@ pub(super) fn rules(defs: &ReadonlyDefinitions) -> Result<LoopRules, SessionErro
                 .as_str(),
             PlanningIrVersion::V1,
         )
-        .map_err(|_| SessionError::InvalidInput)?,
+        .map_err(invalid_input)?,
         requirements: CapabilityRequirementRules::default(),
         planner: PlannerRules::default(),
         max_iterations: defs.verifier.max_iterations,
@@ -69,8 +70,7 @@ fn session_error(f: ConnectorFailure) -> SessionError {
     if matches!(
         f.effect,
         ConnectorEffect::Unknown | ConnectorEffect::Acknowledged
-    ) || f.code == ConnectorFailureCode::MutationUncertain
-    {
+    ) {
         return SessionError::OutcomeUnknown;
     }
     match f.code {
@@ -128,8 +128,7 @@ fn bind_inventory(
     }
     let association = ReadAssociation::from_json(
         &defs.runtime.association,
-        &serde_json::to_vec(defs.document(&defs.runtime.association)?)
-            .map_err(|_| SessionError::InvalidInput)?,
+        &serde_json::to_vec(defs.document(&defs.runtime.association)?).map_err(invalid_input)?,
     )?;
     for pin in association.reference_bindings() {
         defs.document(&pin)?;
@@ -139,10 +138,7 @@ fn bind_inventory(
         .values()
         .filter(|(pin, _)| pin.contract.as_str() == "cg.connector-object")
         .map(|(pin, body)| {
-            ScopeObjectDocument::from_json(
-                pin,
-                &serde_json::to_vec(body).map_err(|_| SessionError::InvalidInput)?,
-            )
+            ScopeObjectDocument::from_json(pin, &serde_json::to_vec(body).map_err(invalid_input)?)
         })
         .collect::<Result<Vec<_>, _>>()?;
     for object in &objects {
@@ -171,7 +167,7 @@ fn bind_inventory(
                     .goal_reads
                     .iter()
                     .filter(|r| r.read == n.read)
-                    .map(|r| ConditionId::new(&r.condition).map_err(|_| SessionError::InvalidInput))
+                    .map(|r| ConditionId::new(&r.condition).map_err(invalid_input))
                     .collect::<Result<_, _>>()?,
             })
         })
@@ -287,7 +283,7 @@ fn capture_preparation(
     };
     let allocation = resources.allocate(amounts)?;
     let context = CallContext::new(
-        NonEmptyText::new("goal-discovery").map_err(|_| SessionError::InvalidInput)?,
+        NonEmptyText::new("goal-discovery").map_err(invalid_input)?,
         allocation.deadline(),
     );
     let mut captured = None;
@@ -330,8 +326,8 @@ fn capture_preparation(
             discovery_cost_microunits,
             operation_cost_microunits,
         } = defs.quotes.tariff;
-        let credentials = CredentialFileResolver::new(defs.runtime.credential_store.clone())
-            .map_err(|_| SessionError::AuthorityDenied)?;
+        let credentials =
+            CredentialFileResolver::new(defs.runtime.credential_store.clone()).map_err(denied)?;
         let factory = CredentialedStdioFactory::new(
             defs.runtime.stdio.build()?,
             Arc::new(credentials),
@@ -342,16 +338,13 @@ fn capture_preparation(
         // The source already authenticates the durable owner/claim. Build the
         // derived allowlist only from the captured operator-owned runtime pin.
         let binding = ConnectorScopeBinding {
-            project: NonEmptyText::new(checkpoint.owner.project.as_str())
-                .map_err(|_| SessionError::InvalidInput)?,
+            project: NonEmptyText::new(checkpoint.owner.project.as_str()).map_err(invalid_input)?,
             scope: source.target().scope,
             session: Some(
-                NonEmptyText::new(checkpoint.snapshot.session.as_str())
-                    .map_err(|_| SessionError::InvalidInput)?,
+                NonEmptyText::new(checkpoint.snapshot.session.as_str()).map_err(invalid_input)?,
             ),
             request: Some(
-                NonEmptyText::new(checkpoint.snapshot.run.as_str())
-                    .map_err(|_| SessionError::InvalidInput)?,
+                NonEmptyText::new(checkpoint.snapshot.run.as_str()).map_err(invalid_input)?,
             ),
         };
         let registry = ConnectorRegistry::rebuild(
@@ -362,14 +355,14 @@ fn capture_preparation(
             }],
             &defs.runtime.compatibility.build(),
         )
-        .map_err(|_| SessionError::AuthorityDenied)?;
+        .map_err(denied)?;
         let admission = registry
             .bind(
                 &binding,
                 &source.target(),
                 Arc::new(Cg09ConnectorAdmission::new(PolicySource(source.clone()))),
             )
-            .map_err(|_| SessionError::AuthorityDenied)?;
+            .map_err(denied)?;
         let bundle = qualified_scalar_host(
             QualifiedScalarConfig {
                 allocation: view,
@@ -514,7 +507,7 @@ fn initial_goal_candidate(
         data.readset(),
         rules(defs)?,
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     source.current()?;
     proof
         .map(|receipt| PreExecutionGoalCandidate::new(data, &receipt))
@@ -547,7 +540,7 @@ fn read_one(
         step: defs.native.step.clone(),
         execution: execution.clone(),
         correlation: NonEmptyText::new(format!("goal-read-{}", correlation.as_str()))
-            .map_err(|_| SessionError::InvalidInput)?,
+            .map_err(invalid_input)?,
     };
     let selected = if record.kind == InventoryKind::Resource {
         Some(&n.read.source)

@@ -1,5 +1,6 @@
 //! Operator-admitted EPIC-05 capture for a registered session goal.
 use super::{LocalSessionHost, SessionCheckpoint, SessionError};
+use crate::local_sessions::invalid_input;
 use gateway_application::{
     completeness::{CompletenessHost, CompletenessResult, CompletenessValidator, SemanticField},
     interpretation::{
@@ -65,7 +66,7 @@ impl SemanticClarificationPort for LocalSessionHost {
             };
             current.current_artifact_intent(text.as_str(), None)?;
         }
-        let at = i64::try_from(self.now_ms()? / 1000).map_err(|_| SessionError::InvalidInput)?;
+        let at = i64::try_from(self.now_ms()? / 1000).map_err(invalid_input)?;
         admission.evaluate(checkpoint, replies, UnixTimestamp::new(at))
     }
 }
@@ -116,22 +117,19 @@ impl SemanticAdmission {
                 return Err(SessionError::InvalidInput);
             }
             let mut answer = exemplar.clone();
-            answer.id = ReferenceId::new(reply.question.as_str())
-                .map_err(|_| SessionError::InvalidInput)?;
+            answer.id = ReferenceId::new(reply.question.as_str()).map_err(invalid_input)?;
             answer.tier = InterpretationTier::CurrentInput;
             answer.source = binding.input.clone();
             answer.span = Some(span);
             answer.required_pin = true;
             answer.supersedes = None;
             answer.provenance = Provenance::new(
-                ProvenanceId::new(reply.question.as_str())
-                    .map_err(|_| SessionError::InvalidInput)?,
+                ProvenanceId::new(reply.question.as_str()).map_err(invalid_input)?,
                 SourceKind::Caller,
-                SourceId::new(checkpoint.owner.principal.as_str())
-                    .map_err(|_| SessionError::InvalidInput)?,
+                SourceId::new(checkpoint.owner.principal.as_str()).map_err(invalid_input)?,
                 reply.pending.id.as_str(),
             )
-            .map_err(|_| SessionError::InvalidInput)?;
+            .map_err(invalid_input)?;
             capture.relevant_facts.push(answer);
         } else if !replies.is_empty() {
             return Err(SessionError::InvalidInput);
@@ -173,7 +171,7 @@ impl SemanticAdmission {
             std::slice::from_ref(&host.field),
             at,
         )
-        .map_err(|_| SessionError::InvalidInput)?;
+        .map_err(invalid_input)?;
         if result.is_complete() && replies.is_empty() {
             return Err(SessionError::InvalidInput);
         }

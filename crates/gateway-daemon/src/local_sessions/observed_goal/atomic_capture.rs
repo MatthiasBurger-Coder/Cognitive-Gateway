@@ -1,5 +1,6 @@
 //! Convert one genuine atomic root acquisition into complete Before DATA.
 use super::{claim::now_ms, source::GoalSource, world_definitions::AtomicBeforeDefinitions};
+use crate::local_sessions::invalid_input;
 use gateway_application::{
     ScopedObservationBatch,
     connectors::*,
@@ -20,7 +21,7 @@ pub(super) fn capture(
         observation,
         batch,
     };
-    let reference = acquisition.reference().map_err(|_| invalid())?;
+    let reference = acquisition.reference().map_err(invalid_input)?;
     let observed = |subject: &SubjectPath| {
         acquisition
             .batch
@@ -36,9 +37,9 @@ pub(super) fn capture(
     };
     let anchor = SnapshotAnchor {
         domain: world.profile.authority_domain.clone(),
-        epoch: SourceTimestamp::new(text(&world.profile.epoch_subject)?).map_err(|_| invalid())?,
+        epoch: SourceTimestamp::new(text(&world.profile.epoch_subject)?).map_err(invalid_input)?,
         membership: ContentDigest::new(text(&world.profile.membership_subject)?)
-            .map_err(|_| invalid())?,
+            .map_err(invalid_input)?,
         acquisition: reference.clone(),
         epoch_observation: observed(&world.profile.epoch_subject)?.id().clone(),
         membership_observation: observed(&world.profile.membership_subject)?.id().clone(),
@@ -84,6 +85,6 @@ pub(super) fn capture(
         SnapshotConsistency::Atomic { anchor },
         now_ms()?,
     )
-    .map_err(|_| invalid())?;
+    .map_err(invalid_input)?;
     Ok(snapshot)
 }

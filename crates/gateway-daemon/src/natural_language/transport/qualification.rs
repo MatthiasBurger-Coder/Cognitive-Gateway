@@ -136,7 +136,7 @@ fn registration() {
 #[ignore = "requires installed test binaries and disposable PostgreSQL"]
 fn offline_text_session_round_trip() {
     let fixture = std::env::current_exe().unwrap();
-    let binaries = fixture.parent().unwrap().parent().unwrap();
+    let binaries = crate::local_sessions::qualification_bin_dir();
     let driver =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codex-local/component_text.py");
     let result = std::process::Command::new("python3")

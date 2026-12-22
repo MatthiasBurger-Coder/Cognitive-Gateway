@@ -1,5 +1,6 @@
 //! Explicit operator handoff to EPIC-03 governed memory.
 use super::{LocalSessionHost, PostgresSessionStore};
+use crate::local_sessions::invalid_input;
 use crate::{
     postgres_experience::{PostgresExperienceError, PostgresExperienceStore, RetentionPolicy},
     postgres_memory::PostgresMemoryStore,
@@ -52,7 +53,7 @@ pub(super) fn record(
     if content_reference(evidence.id().as_str(), &bytes)? != *evidence {
         return Err(SessionError::InvalidInput);
     }
-    let receipt: Value = serde_json::from_slice(&bytes).map_err(|_| SessionError::InvalidInput)?;
+    let receipt: Value = serde_json::from_slice(&bytes).map_err(invalid_input)?;
     let scope = checkpoint.goal.scope();
     if receipt["contract"] != "cg.connector-post-effect-goal-verification"
         || receipt["contract_version"] != "1.0"
@@ -90,19 +91,17 @@ pub(super) fn record(
     if now < observed || now >= expires {
         return Err(SessionError::StaleRevision);
     }
-    let reference = |value: &str| ReferenceId::new(value).map_err(|_| SessionError::InvalidInput);
+    let reference = |value: &str| ReferenceId::new(value).map_err(invalid_input);
     let source = reference(evidence.id().as_str())?;
     let id = reference(&format!("experience-{}", checkpoint.snapshot.run.as_str()))?;
-    let digest =
-        ContentDigest::new(&evidence.digest()[7..]).map_err(|_| SessionError::InvalidInput)?;
+    let digest = ContentDigest::new(&evidence.digest()[7..]).map_err(invalid_input)?;
     let record = ExperienceRecord {
         schema_version: MEMORY_SCHEMA_VERSION,
         id: id.clone(),
         scope: scope.clone(),
-        provenance: ProvenanceId::new(source.as_str()).map_err(|_| SessionError::InvalidInput)?,
+        provenance: ProvenanceId::new(source.as_str()).map_err(invalid_input)?,
         source_snapshot: source.clone(),
-        source_version: NonEmptyText::new(evidence.revision().as_str())
-            .map_err(|_| SessionError::InvalidInput)?,
+        source_version: NonEmptyText::new(evidence.revision().as_str()).map_err(invalid_input)?,
         source_digest: digest,
         created_at: UnixTimestamp::new(now),
         observed_at: UnixTimestamp::new(observed),
@@ -112,12 +111,12 @@ pub(super) fn record(
         quality: QualityMetadata::new(
             TrustClass::DerivedAssessment,
             SensitivityClass::Normal,
-            Confidence::score(1.0).map_err(|_| SessionError::InvalidInput)?,
+            Confidence::score(1.0).map_err(invalid_input)?,
             FreshnessStatus::Fresh,
             Uncertainty::None,
         ),
         validation: Some(reference(validation)?),
-        outcome: Some(NonEmptyText::new("SUCCESS").map_err(|_| SessionError::InvalidInput)?),
+        outcome: Some(NonEmptyText::new("SUCCESS").map_err(invalid_input)?),
         label_basis: Some(reference(label)?),
         payload: Some(MemoryPayload::Reference(source)),
     };
@@ -171,16 +170,14 @@ pub(super) fn record(
             label_basis: reference(label)?,
             evidence: references("evidence")?
                 .into_iter()
-                .map(|value| {
-                    EvidenceId::new(value.as_str()).map_err(|_| SessionError::InvalidInput)
-                })
+                .map(|value| EvidenceId::new(value.as_str()).map_err(invalid_input))
                 .collect::<Result<Vec<_>, _>>()?,
             signals: references("facts")?
                 .into_iter()
                 .map(|value| {
                     FactId::new(value.as_str())
                         .map(FingerprintSignal::Fact)
-                        .map_err(|_| SessionError::InvalidInput)
+                        .map_err(invalid_input)
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             semantic_hint: None,
@@ -206,14 +203,7 @@ pub(super) fn record(
                 .map_err(|_| SessionError::StorageUnavailable)?;
         store
             .record_verified(&memory, scope, at, execution)
-            .map_err(|error| match error {
-                PostgresExperienceError::Ineligible | PostgresExperienceError::Unverified => {
-                    SessionError::AuthorityDenied
-                }
-                PostgresExperienceError::Conflict => SessionError::StaleRevision,
-                PostgresExperienceError::Capacity => SessionError::LimitExceeded,
-                _ => SessionError::StorageUnavailable,
-            })?;
+            .map_err(experience_error)?;
     }
     Ok(experience_receipt(&entry, inserted, evidence))
 }
@@ -227,9 +217,7 @@ fn memory_error(error: MemoryError) -> SessionError {
 }
 
 fn seconds(milliseconds: u64) -> Result<i64, SessionError> {
-    (milliseconds / 1000)
-        .try_into()
-        .map_err(|_| SessionError::InvalidInput)
+    (milliseconds / 1000).try_into().map_err(invalid_input)
 }
 
 fn experience_receipt(
@@ -240,4 +228,41 @@ fn experience_receipt(
     json!({"contract":"cg.session-experience-handoff","contract_version":"1.0",
            "experience":entry.record.id,"revision":entry.revision,"inserted":inserted,
            "pending_curation":entry.state == CurationState::Pending,"evidence":evidence})
+}
+
+fn experience_error(error: PostgresExperienceError) -> SessionError {
+    match error {
+        PostgresExperienceError::Ineligible | PostgresExperienceError::Unverified => {
+            SessionError::AuthorityDenied
+        }
+        PostgresExperienceError::Conflict => SessionError::StaleRevision,
+        PostgresExperienceError::Capacity => SessionError::LimitExceeded,
+        _ => SessionError::StorageUnavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persistence_diagnostics_distinguish_denial_conflict_capacity_and_storage() {
+        use PostgresExperienceError as P;
+        use SessionError as S;
+        for (error, expected) in [
+            (P::Conflict, S::StaleRevision),
+            (P::Capacity, S::LimitExceeded),
+            (P::Storage, S::StorageUnavailable),
+            (P::Ineligible, S::AuthorityDenied),
+            (P::Unverified, S::AuthorityDenied),
+        ] {
+            assert_eq!(experience_error(error), expected);
+        }
+        assert_eq!(memory_error(MemoryError::ScopeMismatch), S::AuthorityDenied);
+        assert_eq!(
+            memory_error(MemoryError::RevisionConflict),
+            S::StaleRevision
+        );
+        assert_eq!(memory_error(MemoryError::Storage), S::StorageUnavailable);
+    }
 }
