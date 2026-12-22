@@ -102,7 +102,7 @@ sys.exit(int(os.environ.get('CG_SHELL_TEST_EXIT', '0')))
             ({'CARGO_ENCODED_RUSTFLAGS':''},
              {'RUSTFLAGS':None, 'CARGO_ENCODED_RUSTFLAGS':'-C\x1flink-dead-code'}),
         ]
-        for runner in ('shared-sessions', 'before-journal', 'atomic-before'):
+        for runner in ('shared-sessions', 'observed-goal-sessions', 'before-journal', 'atomic-before'):
             for inherited, expected in cases:
                 with self.subTest(runner=runner, flags=inherited):
                     result = self.run_script('tests/scripts/qualify-' + runner + '.sh',
@@ -112,7 +112,7 @@ sys.exit(int(os.environ.get('CG_SHELL_TEST_EXIT', '0')))
                     self.assertEqual(result.returncode, 17, result.stderr)
                     self.assertEqual(self.calls()[-1]['compiler_flags'], expected)
 
-    def test_single_cargo_qualifications_use_the_shared_compiler_environment(self):
+    def test_qualifications_preserve_compiler_flags_after_clean(self):
         self.env.pop('CARGO_ENCODED_RUSTFLAGS', None)
         for runner in ('observed-goal-sessions', 'complete-snapshots'):
             with self.subTest(runner=runner):
@@ -121,6 +121,8 @@ sys.exit(int(os.environ.get('CG_SHELL_TEST_EXIT', '0')))
                     CARGO_LLVM_COV_TARGET_DIR=str(self.root / 'coverage'),
                     RUSTFLAGS='-C debuginfo=1', CG_SHELL_TEST_CLEAN_EXIT='0', CG_SHELL_TEST_EXIT='17')
                 self.assertEqual(result.returncode, 17, result.stderr)
+                if runner == 'observed-goal-sessions':
+                    self.assertEqual(self.calls()[-1]['args'], ['llvm-cov', 'show-env', '--sh'])
                 self.assertEqual(self.calls()[-1]['compiler_flags'],
                                  {'RUSTFLAGS':'-C debuginfo=1 -C link-dead-code',
                                   'CARGO_ENCODED_RUSTFLAGS':None})
