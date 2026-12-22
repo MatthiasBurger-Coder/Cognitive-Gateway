@@ -24,7 +24,7 @@ class CanonicalHost(unittest.TestCase):
         self.assertIn('result', client.initialize())
         return client
 
-    def prepare(self, scope="external-project"):
+    def prepare(self, scope="external-project", intent=None):
         repository = Path(self.launch[15])
         catalog = repository / 'catalog'
         shutil.copytree(FIXTURE / 'catalog', catalog)
@@ -34,8 +34,10 @@ class CanonicalHost(unittest.TestCase):
             return json.loads(result.stdout)
         context = json.loads((FIXTURE / 'context.json').read_text())
         context['scope'] = scope
+        if intent is not None:
+            context["unknown_subjects"] = [intent["desired_state"]["conditions"][0]["subject"]]
         assessment = canonical('assess', '--context', json.dumps(context))
-        plan = canonical('plan', '--context', json.dumps(assessment), '--intent', str(FIXTURE / 'intent.json'),
+        plan = canonical('plan', '--context', json.dumps(assessment), '--intent', str(FIXTURE / 'intent.json') if intent is None else json.dumps(intent),
                          '--catalog', str(catalog), '--rules', str(FIXTURE / 'rules.json'))
         admission_path = Path(self.launch[13])
         admission = json.loads(admission_path.read_text())
