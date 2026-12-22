@@ -154,19 +154,18 @@ fn durable_worker_restart_fencing_duplicate_commit_and_competing_coordinators() 
     }
     // Hash corruption and malformed journals fail before any work can dispatch.
     let mut client = postgres::Client::connect(&connection, postgres::NoTls).unwrap();
-    client
-        .execute("UPDATE cg_cognitive_journals SET digest='corrupt'", &[])
-        .unwrap();
+    assert_eq!(client.execute(
+        "UPDATE cg_cognitive_journals SET digest='corrupt' WHERE scope=$1 AND kind='worker-fabric-v1'",
+        &[&scope("project-a").as_str()],
+    ).unwrap(), 1);
     assert_eq!(
         reloaded.claim(&advertisement(), 24),
         Err(FabricError::Storage)
     );
-    client
-        .execute(
-            "UPDATE cg_cognitive_journals SET payload='not-json',digest=$1",
-            &[&digest(b"not-json")],
-        )
-        .unwrap();
+    assert_eq!(client.execute(
+        "UPDATE cg_cognitive_journals SET payload='not-json',digest=$1 WHERE scope=$2 AND kind='worker-fabric-v1'",
+        &[&digest(b"not-json"), &scope("project-a").as_str()],
+    ).unwrap(), 1);
     assert_eq!(reloaded.recover(25), Err(FabricError::Storage));
 }
 

@@ -44,7 +44,10 @@ class ModelAdaptersArchitecture(unittest.TestCase):
             'CG-16 retrieval pipeline coverage gate',
         })
         for gate in integration_gates:
-            # Shared coverage cannot restart the server or drop its schema.
+            # The durable recovery fixtures deliberately corrupt their own journals.
+            # Keep each coverage epoch separate from the final release evidence.
+            self.assertIn('python3 tests/scripts/cognitive-test-host.py -- '
+                          'tests/scripts/with-coverage-env.sh cargo llvm-cov', gate['command'])
             self.assertIn('--include-ignored --skip live_adapter_profile', gate['command'])
             self.assertEqual(gate['command'].count('--skip '), 4)
             self.assertIn('--skip natural_language::transport::qualification::registration', gate['command'])

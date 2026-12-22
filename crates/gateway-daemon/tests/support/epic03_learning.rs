@@ -756,16 +756,15 @@ fn durable_cpu_release_restart_inference_supersession_and_rollback() {
     let raw = serde_json::to_string(&bad).unwrap();
     use sha2::{Digest, Sha256};
     let checksum = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    client
-        .execute(
-            "UPDATE cg_cognitive_journals SET payload=$1,digest=$2",
-            &[&raw, &checksum],
-        )
-        .unwrap();
+    assert_eq!(client.execute(
+        "UPDATE cg_cognitive_journals SET payload=$1,digest=$2 WHERE scope=$3 AND kind='model-releases-v1'",
+        &[&raw, &checksum, &scope().as_str()],
+    ).unwrap(), 1);
     assert_eq!(releases.active(&auth), Err(LearningError::ScopeMismatch));
-    client
-        .execute("UPDATE cg_cognitive_journals SET digest='corrupt'", &[])
-        .unwrap();
+    assert_eq!(client.execute(
+        "UPDATE cg_cognitive_journals SET digest='corrupt' WHERE scope=$1 AND kind='model-releases-v1'",
+        &[&scope().as_str()],
+    ).unwrap(), 1);
     assert_eq!(releases.active(&auth), Err(LearningError::Storage));
     let store =
         gateway_daemon::cognitive_store::CognitiveStore::connect(&connection, scope()).unwrap();
