@@ -136,7 +136,8 @@ independent After evidence before advancing to another step. An interrupted
 mutation or a spent After claim stops at `outcome_unknown`.
 
 PostgreSQL permits eight dispatching sessions per project scope, with 64
-retained sessions and 4,096 retained command outcomes. A full dispatch pool
+live sessions and 4,096 live command outcomes. Settled terminal sessions move
+to [indexed archives under pressure](session-operations.md#session-capacity-and-retention). A full dispatch pool
 returns `CG_LIMIT_EXCEEDED` without committing a claim or consuming its command
 ID. Inspect with the current revision and retry after work settles. An expired
 dispatch with a durable claim needs trusted recovery to release the slot.

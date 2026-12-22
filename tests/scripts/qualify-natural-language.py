@@ -20,7 +20,7 @@ def execute(*command, env=None, capture=False, timeout=900):
 def build():
     common = ['--locked', '-p', 'gateway-daemon', '--message-format=json']
     tests = execute('cargo', 'test', *common, '--lib', '--no-run', capture=True)
-    bins = execute('cargo', 'build', *common, '--bin', 'cg', '--bin', 'cg-local', '--bin', 'cg-mcp',
+    bins = execute('cargo', 'build', *common, '--bin', 'cg', '--bin', 'cg-local', '--bin', 'cg-mcp', '--bin', 'cg-prompt',
                    capture=True)
     artifacts = [json.loads(line) for line in (tests + bins).splitlines()]
     for item in artifacts:
@@ -73,12 +73,12 @@ def qualify(directory):
         env['CG_NL_REGISTRY'] = str(registry)
         test = [sys.executable, 'tests/scripts/cognitive-test-host.py', sys.executable,
                 'tests/codex-local/qualify_text.py', '-v']
-        execute(*test, 'LiveText', env=env)
+        execute(*test, 'LiveText', 'InstalledText', env=env)
         compose('stop', 'runtime')
         execute(*test, 'RuntimeDown', env=env)
     finally:
         compose('down', '--volumes', '--rmi', 'local')
-    print('EPIC-10 live stdio slice passed. External connector and installed client excluded.')
+    print('EPIC-10 live stdio slice passed. Installed Codex included. External connector excluded.')
 
 
 if __name__ == '__main__':

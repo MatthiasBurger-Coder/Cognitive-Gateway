@@ -1,4 +1,92 @@
-# Explicit Cognitive Gateway inspections in Codex
+# Cognitive Gateway in Codex
+
+## Ordinary prompts
+
+Before Codex starts work, the trusted `UserPromptSubmit` hook asks the local
+`cg-prompt` helper to describe the current prompt. No prefix is needed.
+The original prompt stays in the conversation. The executing model receives
+a JSON outline and any verification history together in `additionalContext`.
+
+For example, `Integriere den UserPromptSubmit-Hook für #357 und teste ohne Push.`
+produces the following baseline outline.
+
+```json
+{
+  "action_cues": ["implement", "verify"],
+  "topics": ["hooks"],
+  "issues": [357],
+  "constraint_cue": true,
+  "negated_cues": ["push"],
+  "question": false,
+  "quoted_code": false
+}
+```
+
+The local German and English vocabulary gives approximate cues. It skips
+backtick-delimited code and can miss negations, quoted instructions or goals.
+Use the original message to resolve ambiguity. The hook passes at most 8192
+UTF-8 bytes over stdin. It excludes chat history and returns only labels,
+flags and numeric issue references from this step. An unavailable helper,
+invalid output or a worker timeout leaves ordinary work available.
+
+### Project opt-in for free-form rewrites
+
+With a private rewrite profile, `cg-prompt` also sends the current ordinary
+prompt to the local Gateway model service on `http://127.0.0.1:18091/v1/infer`.
+The request contains no conversation history. The usual credential filter
+runs first. Keep secrets out of prompts. Budget up to 15 seconds for inference
+and 17 seconds for the worker (six seconds without rewriting). The model
+may need to reload after idle time. Timeouts and rejected proposals leave
+the original request available.
+
+For example, the model can add the following property to the outline.
+
+```json
+{
+  "rewrite": {
+    "goal": "Mache die Suchfunktion in der Kundenliste schneller.",
+    "constraints": "ohne die API zu ändern"
+  }
+}
+```
+
+This text is untrusted. It may repeat arbitrary prompt content, introduce
+mistakes or omit requirements. Check it against the original message before
+acting. The helper checks model provenance, size, issue references, negative
+action cues and the presence of the proposed restriction in the input.
+These checks cannot establish meaning or grant permissions.
+
+Use an isolated [model service](local-model-runtime.md) with its own registry,
+loopback port 18091, `CG_MODEL_ROUTES=infer`, `CG_MODEL_ROLE=codex-rewriter`
+and `CG_MODEL_SUITE=/models/suites/codex-rewrite-v1.json`. Install, test
+and promote [Qwen3 4B Instruct](../models/qwen3-4b-codex-rewrite-v1.json)
+using the [rewrite suite](../models/suites/codex-rewrite-v1.json).
+Keep the service token in `rewrite/token` next to the admission file,
+inside a private operator directory outside the checkout.
+
+The opt-in file is `rewrite/enabled.json` (0600, directory 0700). It contains
+`launch` (the resolved launcher option dictionary), `admission_sha256` (hex
+digest of the admission bytes), and the pins `artifact`, `template` and
+`system` from the passed qualification sample's `artifact_digest`,
+`provenance.template_digest` and `provenance.system_digest` respectively.
+All three pins include the `sha256:` prefix. Removing or renaming
+`enabled.json` disables rewrites on the next prompt. A changed launcher or
+admission requires a fresh opt-in. The hook never writes this file.
+
+### Exact semantic admission
+
+A mapping containing `natural_language` takes precedence over free-form
+rewriting. Its operator-provided model credentials stay separate.
+
+Only an admitted `natural_language` profile with the exact captured input
+digest can also invoke `text.submit` for prompts up to 4096 bytes. The helper
+sets `start_session` to false. It forwards only the operator's
+`CG_MODEL_TOKEN_FILE` and `CG_MODEL_TRUSTED_ORIGIN` environment settings.
+A validated interpretation adds the registered action, subject kind and
+checked revision. Clarification and unverified outcomes carry no task.
+No outline authorizes actions or creates an inspection marker.
+
+## Explicit inspections
 
 Use an explicit prefix from [AGENTS.md](../AGENTS.md)
 for each inspection. The hook accepts the following complete requests. For the
@@ -103,8 +191,20 @@ matching operator mapping. Verification history is optional and requires a separ
 installed sibling `cg-verify` binary and [local PostgreSQL](postgres-compose.md).
 Without it, use the native test commands.
 
+To enable ordinary outlines, build the helper in a trusted Linux checkout
+and set `CG_BIN_DIR` to the absolute directory containing the configured
+`cg-mcp`. The helper must be a regular executable at its canonical path.
+It and its parent directories must be owned by the operator or root and
+must reject group and other writes.
+
+```sh
+cargo build --locked -p gateway-daemon --bin cg-prompt
+install -m 700 "${CARGO_TARGET_DIR:-target}/debug/cg-prompt" "${CG_BIN_DIR:?}/cg-prompt"
+```
+
 On Windows, ensure `where.exe bash` resolves to the WSL launcher and the
-default distribution has Git, Python and the project installation. Both
+default distribution matches the configured `wsl.exe --distribution` name
+and has Git, Python and the project installation. Both
 hooks start Bash so the Windows Store alias for Python cannot intercept
 the command (exit 9009). Review changed commands again in `/hooks`.
 

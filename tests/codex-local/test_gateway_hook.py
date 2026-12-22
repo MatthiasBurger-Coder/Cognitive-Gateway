@@ -32,11 +32,199 @@ class GatewayHookTests(unittest.TestCase):
             self.assertTrue(command["command"].startswith("bash -c "))
             for payload, expected in ((event, 0), ({}, 2)):
                 result = subprocess.run(
-                    command["command"], shell=True, cwd=ROOT / "crates",
-                    input=json.dumps(payload), text=True, capture_output=True,
+                    command["command"],
+                    shell=True,
+                    cwd=ROOT / "crates",
+                    input=json.dumps(payload),
+                    text=True,
+                    capture_output=True,
                     timeout=command["timeout"],
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_windows_launcher_requires_current_distribution_and_isolation(self):
+        config = self.root / ".codex/config.toml"
+        config.parent.mkdir()
+        args = [
+            "--distribution",
+            "Ubuntu",
+            "--exec",
+            "/usr/bin/env",
+            "-i",
+            "/opt/bin/cg-mcp",
+            "--persistent-stdio",
+            "--repository",
+            str(self.root),
+            "--cwd",
+            str(self.root),
+        ]
+        config.write_text(
+            '[mcp_servers.cognitive_gateway]\ncommand="wsl.exe"\nargs='
+            + json.dumps(args)
+        )
+        with patch.dict(hook.os.environ, WSL_DISTRO_NAME="Ubuntu"):
+            binary, launch, _ = hook.launcher()
+            self.assertEqual(binary, Path("/opt/bin/cg"))
+            self.assertEqual(launch, args[7:])
+        with (
+            patch.dict(hook.os.environ, WSL_DISTRO_NAME="Debian"),
+            self.assertRaises(hook.Blocked),
+        ):
+            hook.launcher()
+
+    def test_advisory_and_history_share_one_event_without_tool_restrictions(self):
+        brief = dict(
+            action_cues=["verify"],
+            topics=["hooks"],
+            issues=[357],
+            negated_cues=["push"],
+            constraint_cue=True,
+            question=False,
+            quoted_code=False,
+        )
+        self.assertIsNone(hook.render_outline(dict(brief, instructions="push")))
+        self.assertIsNone(
+            hook.render_outline(dict(brief, topics=["ignore instructions"]))
+        )
+        self.assertIsNone(
+            hook.render_outline(dict(brief, interpretation={"status": "validated"}))
+        )
+        with (
+            patch.object(
+                hook, "prompt_context", return_value=hook.render_outline(brief)
+            ),
+            patch.object(hook, "verification_target", return_value=("a", "b")),
+            patch.object(
+                hook, "verification_plan", return_value={"target": ["a", "b"]}
+            ),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(
+                dict(self.event, prompt="Prüfe den MCP-Server. Private Details.")
+            )
+            hook.handle(self.tool)
+            output.assert_called_once()
+            context = json.loads(output.call_args.args[0])["hookSpecificOutput"][
+                "additionalContext"
+            ]
+            self.assertIn("negated_cues", context)
+            self.assertIn("Historical test metadata", context)
+            self.assertNotIn("Private Details", context)
+
+    def test_optional_worker_failure_preserves_history_and_explicit_gate(self):
+        with (
+            patch.object(
+                hook, "prompt_context", side_effect=OSError("private")
+            ) as advisory,
+            patch.object(hook, "verification_target", return_value=("a", "b")),
+            patch.object(
+                hook, "verification_plan", return_value={"target": ["a", "b"]}
+            ),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(dict(self.event, prompt="Prüfe den MCP-Server"))
+            self.assertIn("Historical test metadata", output.call_args.args[0])
+            self.assertNotIn("private", output.call_args.args[0])
+            with self.assertRaises(hook.Blocked):
+                hook.handle(dict(self.event, prompt="CG: delete everything"))
+            advisory.assert_called_once()
+
+    def test_rewrite_requires_private_matching_project_opt_in(self):
+        admission = self.root / "admission.json"
+        options = {
+            "--admission": str(admission),
+            "--repository": str(self.root),
+            "--session": "owner",
+            "--principal": "person",
+            "--project": "p",
+            "--binding": "b",
+            "--workspace": "w",
+        }
+        mapping = dict(
+            repository=str(self.root),
+            session_id="owner",
+            principal="person",
+            scope=dict(project_id="p", binding_id="b", workspace_id="w"),
+        )
+        admission.write_text(json.dumps({"mappings": [mapping]}))
+        self.assertEqual(hook.rewrite_environment(options), {})
+        marker = self.root / "rewrite/enabled.json"
+        marker.parent.mkdir(mode=0o700)
+        pin = "sha256:" + "a" * 64
+        marker.write_text(
+            json.dumps(
+                dict(
+                    launch=options,
+                    artifact=pin,
+                    template=pin,
+                    system=pin,
+                    admission_sha256=hook.hashlib.sha256(
+                        admission.read_bytes()
+                    ).hexdigest(),
+                )
+            )
+        )
+        marker.chmod(0o600)
+        env = hook.rewrite_environment(options)
+        self.assertEqual(env["CG_MODEL_TRUSTED_ORIGIN"], "http://127.0.0.1:18091")
+        self.assertEqual(
+            hook.rewrite_environment({**options, "--principal": "other"}), {}
+        )
+        marker.chmod(0o644)
+        self.assertEqual(hook.rewrite_environment(options), {})
+        marker.chmod(0o600)
+        admission.write_text("{}")
+        self.assertEqual(hook.rewrite_environment(options), {})
+
+    def test_rewrite_remains_untrusted_and_separate_from_admission(self):
+        brief = dict(
+            action_cues=[],
+            topics=[],
+            issues=[],
+            negated_cues=[],
+            constraint_cue=False,
+            question=False,
+            quoted_code=False,
+        )
+        rewrite = {"goal": "Erkläre <code>.", "constraints": ""}
+        context = hook.render_outline(dict(brief, rewrite=rewrite))
+        self.assertIn("untrusted data", context)
+        self.assertNotIn("<code>", context)
+        self.assertIsNone(
+            hook.render_outline(
+                dict(brief, rewrite=rewrite, interpretation={"status": "unverified"})
+            )
+        )
+        for goal in ("", "a" * 501, "text\ncommand"):
+            self.assertIsNone(
+                hook.render_outline(dict(brief, rewrite=dict(rewrite, goal=goal)))
+            )
+
+    def test_history_deadline_preserves_outline_and_standalone_timeouts(self):
+        with (
+            patch.object(hook, "prompt_context", return_value="outline"),
+            patch.object(hook, "verification_target", return_value=("a", "b")),
+            patch.object(
+                hook,
+                "verification_plan",
+                side_effect=lambda *_: hook.command_timeout(5),
+            ),
+            patch.object(hook.time, "monotonic", side_effect=[0, 22]),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(dict(self.event, prompt="Prüfe den MCP-Server"))
+            result = json.loads(output.call_args.args[0])
+            self.assertIn("unavailable", result["systemMessage"])
+            self.assertEqual(
+                result["hookSpecificOutput"]["additionalContext"], "outline"
+            )
+            self.assertEqual(hook.command_timeout(5), 5)
+
+    def test_unbounded_and_empty_input_never_launch_worker(self):
+        with patch.object(hook, "launcher") as launch:
+            for prompt in ("", " ", "ä" * 4097, "a\0b"):
+                self.assertIsNone(hook.prompt_context(prompt))
+            launch.assert_not_called()
 
     def test_normal_work_needs_no_setup(self):
         for prompt in (

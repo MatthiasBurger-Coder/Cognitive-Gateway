@@ -8,6 +8,12 @@ use std::sync::{Arc, Mutex};
 #[path = "session_store_observation_audit.rs"]
 mod observation_audit;
 use observation_audit::ObservationPolicyAudit;
+#[path = "session_store_retention.rs"]
+mod retention;
+use retention::Lookup;
+
+const MAX_SESSIONS: usize = 64;
+const MAX_ENTRIES: usize = 4096;
 
 impl From<StoreError> for SessionError {
     fn from(error: StoreError) -> Self {
@@ -321,6 +327,8 @@ struct Record {
 #[serde(deny_unknown_fields)]
 struct Journal {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retention: Option<retention::Retention>,
     sessions: Vec<StoredSession>,
     commands: Vec<Ledger>,
     records: Vec<Record>,
@@ -332,6 +340,7 @@ impl Journal {
     fn initial() -> Self {
         Self {
             schema_version: 2,
+            retention: None,
             sessions: vec![],
             commands: vec![],
             records: vec![],
@@ -345,10 +354,10 @@ impl Journal {
         authority: &ConsentAuthority,
     ) -> Result<(), SessionError> {
         if self.schema_version != 2
-            || self.sessions.len() > 64
-            || self.commands.len() > 4096
-            || self.records.len() > 4096
-            || self.grants.len() > 4096
+            || self.sessions.len() > MAX_SESSIONS
+            || self.commands.len() > MAX_ENTRIES
+            || self.records.len() > MAX_ENTRIES
+            || self.grants.len() > MAX_ENTRIES
         {
             return Err(SessionError::StorageUnavailable);
         }
@@ -509,8 +518,9 @@ impl Journal {
                 }
             }
         }
-        for (i, c) in self.commands.iter().enumerate() {
-            if self.commands[..i].iter().any(|p| p.key == c.key)
+        let mut command_keys = std::collections::BTreeSet::new();
+        for c in &self.commands {
+            if !command_keys.insert(&c.key)
                 || c.key.command != c.outcome.command
                 || !self.sessions.iter().any(|s| {
                     s.checkpoint.owner == c.key.owner
@@ -673,13 +683,7 @@ impl PostgresSessionStore {
         &self,
         operation: impl FnOnce(&mut Journal) -> Result<R, SessionError>,
     ) -> Result<R, SessionError> {
-        self.store
-            .transact("task-sessions-v2", &Journal::initial(), |journal| {
-                journal.validate(self.store.scope(), &self.consent_authority)?;
-                let result = operation(journal)?;
-                journal.validate(self.store.scope(), &self.consent_authority)?;
-                Ok(result)
-            })
+        self.update(None, operation)
     }
     fn verify_locked(
         &self,
@@ -700,7 +704,7 @@ impl PostgresSessionStore {
         owner: &OwnerBinding,
         reference: &ConsentRecordRef,
     ) -> Result<ConsentStatus, SessionError> {
-        self.read(|j| {
+        self.lookup(Lookup::Consent(owner, reference), |j| {
             let g = j
                 .grants
                 .iter()
@@ -748,7 +752,7 @@ impl PostgresSessionStore {
             return Err(SessionError::AuthorityDenied);
         }
         let authority = &self.consent_authority;
-        self.run(|j| {
+        self.update(Some(session), |j| {
             let i = j.index(owner, session)?;
             let current = j.sessions[i].typed()?;
             if current.checkpoint.snapshot.state.terminal() {
@@ -806,7 +810,7 @@ impl PostgresSessionStore {
                 if j.grants.iter().any(|g| g.binding == binding) {
                     return Err(SessionError::Duplicate);
                 }
-                if j.grants.len() == 4096 {
+                if j.grants.len() == MAX_ENTRIES {
                     return Err(SessionError::LimitExceeded);
                 }
                 let row = authority.sign(binding.clone(), issuer.clone(), status)?;
@@ -872,10 +876,12 @@ impl SessionJournalPort for PostgresSessionStore {
         owner: &OwnerBinding,
         session: &SessionId,
     ) -> Result<FencedSession, SessionError> {
-        self.read(|j| j.sessions[j.index(owner, session)?].typed())
+        self.lookup(Lookup::Session(session), |j| {
+            j.sessions[j.index(owner, session)?].typed()
+        })
     }
     fn command_outcome(&self, key: &CommandKey) -> Result<CommandOutcome, SessionError> {
-        self.read(|j| {
+        self.lookup(Lookup::Command(key), |j| {
             j.commands
                 .iter()
                 .find(|c| c.key == *key)
@@ -921,7 +927,7 @@ impl SessionJournalPort for PostgresSessionStore {
             {
                 return Err(SessionError::Duplicate);
             }
-            if j.sessions.len() == 64 || j.commands.len() == 4096 {
+            if j.sessions.len() == MAX_SESSIONS || j.commands.len() == MAX_ENTRIES {
                 return Err(SessionError::LimitExceeded);
             }
             let outcome = initial
@@ -945,7 +951,8 @@ impl SessionJournalPort for PostgresSessionStore {
         owner: &OwnerBinding,
         transition: JournalAppend,
     ) -> Result<FencedSession, SessionError> {
-        self.run(|j| {
+        let session = transition.session.clone();
+        self.update(Some(&session), |j| {
             let i = j.index(owner, &transition.session)?;
             let current = j.sessions[i].typed()?;
             if let Some(command) = &transition.command
@@ -980,8 +987,8 @@ impl SessionJournalPort for PostgresSessionStore {
                 return Err(SessionError::LimitExceeded);
             }
             if transition.records.len() > 2
-                || j.records.len() + transition.records.len() > 4096
-                || (transition.command.is_some() && j.commands.len() == 4096)
+                || j.records.len() + transition.records.len() > MAX_ENTRIES
+                || (transition.command.is_some() && j.commands.len() == MAX_ENTRIES)
             {
                 return Err(SessionError::LimitExceeded);
             }
@@ -1077,7 +1084,7 @@ impl ArtifactStoragePort for PostgresSessionStore {
         owner: &OwnerBinding,
         reference: &RecordRef,
     ) -> Result<Vec<u8>, SessionError> {
-        self.read(|j| {
+        self.lookup(Lookup::Record(owner, reference), |j| {
             j.records
                 .iter()
                 .find(|r| r.owner == *owner && r.reference == *reference)
@@ -1092,7 +1099,7 @@ impl SessionRepositoryPort for PostgresSessionStore {
         owner: &OwnerBinding,
         reference: &RecordRef,
     ) -> Result<RecordKind, SessionError> {
-        self.read(|j| {
+        self.lookup(Lookup::Record(owner, reference), |j| {
             j.records
                 .iter()
                 .find(|r| r.owner == *owner && r.reference == *reference)

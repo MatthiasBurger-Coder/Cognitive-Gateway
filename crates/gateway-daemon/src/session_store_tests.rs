@@ -534,6 +534,12 @@ fn terminal_revocation_updates_authority_audit_without_revising_the_task() {
     transition.next.snapshot.pending = None;
     transition.next.pending = None;
     let terminal = repo.append(&owner(), transition).unwrap();
+    // Force the withdrawal through the archived authority path.
+    for i in 0..63 {
+        start_session(&repo, &format!("other-{i}")).unwrap();
+    }
+    start_session(&repo, "reclaimed").unwrap();
+    assert_eq!(repo.read(|j| Ok(j.grants.len())).unwrap(), 0);
     repo.issue(
         &owner(),
         &terminal.checkpoint.snapshot.session,
@@ -937,4 +943,216 @@ fn postgres_consent_reauthenticates_after_restart_and_rejects_journal_substituti
         reopen().consent(&owner(), &reference),
         Err(SessionError::AuthorityDenied)
     );
+}
+
+fn start_session(repo: &PostgresSessionStore, name: &str) -> Result<FencedSession, SessionError> {
+    repo.create(&CommandId::new(name).unwrap(), checkpoint(repo, name))
+}
+
+fn reconnect(repo: &PostgresSessionStore) -> PostgresSessionStore {
+    let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+    PostgresSessionStore::new(
+        CognitiveStore::connect(&connection, repo.store.scope().clone()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn cancel_session(repo: &PostgresSessionStore, current: &FencedSession) -> FencedSession {
+    let mut stop = append(current);
+    stop.next.snapshot.state = SessionState::Cancelled;
+    repo.append(&owner(), stop).unwrap()
+}
+
+#[test]
+fn postgres_session_saturation_reclaims_exactly_one_slot_across_hosts() {
+    let Some(repo) = repository() else { return };
+    let pending = repo
+        .append(&owner(), pause(&start_session(&repo, "waiting").unwrap()))
+        .unwrap();
+    let mut claim = append(&start_session(&repo, "running").unwrap());
+    claim.next.budget.reserve(1, false).unwrap();
+    claim.next.snapshot.state = SessionState::Dispatching;
+    claim.next.snapshot.dispatch = Some(DispatchId::new("reserved").unwrap());
+    claim.next.snapshot.dispatch_knowledge = DispatchKnowledge::Reserved;
+    claim.next.lease_until_ms = Some(100);
+    let running = repo.append(&owner(), claim).unwrap();
+    let first = start_session(&repo, "retire").unwrap();
+    for i in 0..61 {
+        start_session(&repo, &format!("protected-{i}")).unwrap();
+    }
+    assert_eq!(
+        start_session(&repo, "retry"),
+        Err(SessionError::LimitExceeded)
+    );
+    let terminal = cancel_session(&repo, &first);
+    // Duplicate admission rolls the split and its indexes back together.
+    assert_eq!(start_session(&repo, "retire"), Err(SessionError::Duplicate));
+    assert!(repo.read(|j| Ok(j.retention.is_none())).unwrap());
+    let peer = reconnect(&repo);
+    let (a, b) = std::thread::scope(|threads| {
+        let a = threads.spawn(|| start_session(&repo, "retry"));
+        let b = threads.spawn(|| start_session(&peer, "competing"));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(
+        matches!(
+            (&a, &b),
+            (Ok(_), Err(SessionError::LimitExceeded)) | (Err(SessionError::LimitExceeded), Ok(_))
+        ),
+        "{a:?} {b:?}"
+    );
+    for expected in [pending, running, terminal] {
+        assert_eq!(
+            peer.load(&owner(), &expected.checkpoint.snapshot.session)
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn postgres_terminal_churn_preserves_records_and_replay_after_reconnect() {
+    let Some(repo) = repository() else { return };
+    let mut write = append(&start_session(&repo, "original").unwrap());
+    let record = content_reference("compile", b"{}").unwrap();
+    write.next.artifact = Some(record.clone());
+    write.next.snapshot.dispatch = Some(DispatchId::new("compile").unwrap());
+    write.next.snapshot.dispatch_knowledge = DispatchKnowledge::Stopped;
+    write.records.push(RecordWrite {
+        reference: record.clone(),
+        kind: RecordKind::Artifact,
+        bytes: b"{}".to_vec(),
+    });
+    let terminal = cancel_session(&repo, &repo.append(&owner(), write).unwrap());
+    for i in 1..=192 {
+        cancel_session(&repo, &start_session(&repo, &format!("churn-{i}")).unwrap());
+    }
+    let peer = reconnect(&repo);
+    peer.read(|j| {
+        assert_eq!(j.sessions.len(), 1);
+        assert_eq!(j.commands.len(), 1);
+        assert!(j.records.is_empty());
+        let metrics = serde_json::to_value(j.retention).unwrap();
+        assert_eq!(metrics["batches"], 3);
+        assert_eq!(metrics["archived_sessions"], 192);
+        Ok(())
+    })
+    .unwrap();
+    let id = &terminal.checkpoint.snapshot.session;
+    assert_eq!(peer.load(&owner(), id).unwrap(), terminal);
+    let key = CommandKey {
+        owner: owner(),
+        command: CommandId::new("original").unwrap(),
+    };
+    assert_eq!(peer.command_outcome(&key).unwrap().session, *id);
+    assert_eq!(peer.load_artifact(&owner(), &record).unwrap(), b"{}");
+    assert_eq!(
+        peer.record_kind(&owner(), &record).unwrap(),
+        RecordKind::Artifact
+    );
+    let mut other = owner();
+    other.principal = PrincipalId::new("foreign").unwrap();
+    assert_eq!(peer.load(&other, id), Err(SessionError::ScopeDenied));
+    assert_eq!(
+        peer.load_artifact(&other, &record),
+        Err(SessionError::Unavailable)
+    );
+    let mut collision = checkpoint(&peer, "different");
+    collision.snapshot.command_outcome.as_mut().unwrap().command = key.command.clone();
+    assert_eq!(
+        peer.create(&key.command, collision),
+        Err(SessionError::Duplicate)
+    );
+    let mut db = peer.database().get().unwrap();
+    assert_eq!(db.execute("UPDATE cg_cognitive_journals SET digest='invalid' WHERE scope=$1 AND kind='task-archive-v2-1'", &[&peer.store.scope().as_str()]).unwrap(),1);
+    assert_eq!(
+        peer.load(&owner(), id),
+        Err(SessionError::StorageUnavailable)
+    );
+}
+
+#[test]
+fn postgres_durable_quota_stops_only_starts_and_recovers_after_operator_increase() {
+    let Some(repo) = repository() else { return };
+    let configured = |limit: u64| {
+        let connection = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+        let connection = format!("{connection} options='-c cg.max_retained_sessions={limit}'");
+        PostgresSessionStore::new(
+            CognitiveStore::connect(&connection, repo.store.scope().clone()).unwrap(),
+        )
+        .unwrap()
+    };
+    let limited = configured(1);
+    let first = start_session(&limited, "first").unwrap();
+    assert_eq!(
+        start_session(&limited, "second"),
+        Err(SessionError::LimitExceeded)
+    );
+    let cancelled = cancel_session(&limited, &first);
+    assert_eq!(limited.archive_terminal().unwrap(), 1);
+    assert_eq!(
+        start_session(&configured(1), "second"),
+        Err(SessionError::LimitExceeded)
+    );
+    let expanded = configured(2);
+    start_session(&expanded, "second").unwrap();
+    assert_eq!(
+        expanded
+            .load(&owner(), &first.checkpoint.snapshot.session)
+            .unwrap(),
+        cancelled
+    );
+}
+
+#[test]
+fn postgres_full_command_ledger_reserves_cancellation_and_archives_replay_keys() {
+    let Some(repo) = repository() else { return };
+    let initial = start_session(&repo, "long-running").unwrap();
+    let id = initial.checkpoint.snapshot.session.clone();
+    // Seed a long, validated history in one transaction to avoid 4095 full rewrites.
+    repo.run(|j| {
+        for revision in 2..MAX_ENTRIES as u64 {
+            let command = CommandId::new(format!("history-{revision}")).unwrap();
+            let outcome = CommandOutcome {
+                command: command.clone(),
+                session: id.clone(),
+                revision: Revision::new(revision)?,
+            };
+            let current = &mut j.sessions[0];
+            current.checkpoint.snapshot.revision = outcome.revision;
+            current.checkpoint.snapshot.command_outcome = Some(outcome.clone());
+            current.fence = revision;
+            j.commands.push(Ledger {
+                key: CommandKey {
+                    owner: owner(),
+                    command,
+                },
+                outcome,
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        start_session(&repo, "next"),
+        Err(SessionError::LimitExceeded)
+    );
+    let current = repo.load(&owner(), &id).unwrap();
+    let mut stop = append(&current);
+    let command = CommandId::new("last-cancel").unwrap();
+    stop.command = Some(command.clone());
+    stop.next.snapshot.command_outcome = Some(CommandOutcome {
+        command: command.clone(),
+        session: id.clone(),
+        revision: stop.next.snapshot.revision,
+    });
+    stop.next.snapshot.state = SessionState::Cancelled;
+    repo.append(&owner(), stop).unwrap();
+    start_session(&repo, "next").unwrap();
+    assert_eq!(repo.read(|j| Ok(j.commands.len())).unwrap(), 1);
+    let key = CommandKey {
+        owner: owner(),
+        command,
+    };
+    assert_eq!(reconnect(&repo).command_outcome(&key).unwrap().session, id);
 }
