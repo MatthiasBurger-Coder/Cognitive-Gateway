@@ -161,7 +161,7 @@ impl Admission {
                     InterpretationTier::VerifiedMemory | InterpretationTier::RetrievedEvidence
                 )
         });
-        if capture.aliases.is_empty() || capture.aliases.iter().any(|a| a.fact.valid_until <= at) {
+        if capture.aliases.iter().any(|a| a.fact.valid_until <= at) {
             return None;
         }
         capture.relevant_facts.clear();
@@ -185,9 +185,7 @@ impl Admission {
             return None;
         }
         let adapter = HttpLocalInferenceAdapter::new(endpoint, timeout as u32).ok()?;
-        let outcome = profile
-            .propose(&host, &context, at, text, &adapter, &model.pin)
-            .ok()?;
+        let outcome = profile.propose(&host, &context, at, text, &adapter, &model.pin);
         let finished = now().ok()?;
         context.revalidate(&host, finished).ok()?;
         if host
@@ -199,8 +197,20 @@ impl Admission {
             return None;
         }
         match outcome {
-            CandidateOutcome::ClarifyTarget => Some(json!({"status":"clarification"})),
-            CandidateOutcome::Proposed { task, .. } => {
+            Err(Rejection::UnsupportedIntent) => Some(json!({"status":"unsupported"})),
+            Err(_) => None,
+            Ok(CandidateOutcome::Advisory(hint)) => {
+                let status = if hint.reference == "unspecified" {
+                    "interpreted"
+                } else {
+                    "clarification"
+                };
+                Some(
+                    json!({"status":status,"intent":hint.intent,"reference":hint.reference,"restrictions":hint.restrictions}),
+                )
+            }
+            Ok(CandidateOutcome::ClarifyTarget) => Some(json!({"status":"clarification"})),
+            Ok(CandidateOutcome::Proposed { task, .. }) => {
                 let task = task.data();
                 let restrictions: Vec<_> = task.inputs.iter().map(|i| i.role.as_str()).collect();
                 Some(json!({"status":"proposed","goal":task.goal.outcome,

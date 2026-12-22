@@ -347,11 +347,80 @@ fn json_question_has_no_invented_restriction_or_change() {
 }
 
 #[test]
+fn ordinary_speech_acts_keep_unresolved_references_and_explicit_restrictions() {
+    for (text, intent, reference, limits) in [
+        ("Wie meinst du das?", "question", "conversation", vec![]),
+        (
+            "Wenn ich das hier eingebe, was kommt dann raus?",
+            "question",
+            "conversation",
+            vec![],
+        ),
+        (
+            "What do you mean by that?",
+            "question",
+            "conversation",
+            vec![],
+        ),
+        ("Why does this not work?", "analyze", "conversation", vec![]),
+        (
+            "Warum funktioniert das nicht?",
+            "analyze",
+            "conversation",
+            vec![],
+        ),
+        ("What is a compiler?", "question", "unspecified", vec![]),
+        (
+            "Mach das schneller, ohne Push!",
+            "optimize",
+            "conversation",
+            vec!["no-push"],
+        ),
+        ("Make it faster.", "optimize", "conversation", vec![]),
+        ("Inspect it.", "inspect", "conversation", vec![]),
+        ("Prüfe das.", "inspect", "conversation", vec![]),
+        ("Implementiere #517.", "implement", "issue", vec![]),
+        ("Please implement #932.", "implement", "issue", vec![]),
+        ("Ohne Push!", "restriction", "current_task", vec!["no-push"]),
+        (
+            "Without pushing.",
+            "restriction",
+            "current_task",
+            vec!["no-push"],
+        ),
+        ("Ohne Push?", "question", "unspecified", vec![]),
+    ] {
+        let answer = json!({"action":"unknown","target":null,"ambiguous":true});
+        let Ok(candidate::CandidateOutcome::Advisory(hint)) = ordinary(text, answer, false) else {
+            panic!("{text}");
+        };
+        assert_eq!((hint.intent, hint.reference), (intent, reference), "{text}");
+        assert_eq!(hint.restrictions, limits, "{text}");
+    }
+    let Ok(candidate::CandidateOutcome::Advisory(hint)) =
+        ordinary("Inspect invented.", proposal("inspect", "invented"), false)
+    else {
+        panic!("source name should remain unresolved");
+    };
+    assert_eq!(hint.reference, "unknown_target");
+    for text in [
+        "Implementiere #517 nicht.",
+        "Do not implement #517.",
+        "Implement #0.",
+        "`Implement #517.`",
+    ] {
+        assert!(matches!(
+            ordinary(text, proposal("unknown", "payments"), false),
+            Err(Rejection::UnsupportedIntent)
+        ));
+    }
+}
+
+#[test]
 fn unclear_targets_need_clarification_and_invented_proposals_fail_closed() {
     for (text, answer, ambiguous) in [
-        ("Inspect it.", proposal("inspect", "it"), false),
         (
-            "Prüfe das.",
+            "Prüfe.",
             json!({"action":"unknown","target":null,"ambiguous":true}),
             false,
         ),
@@ -364,7 +433,6 @@ fn unclear_targets_need_clarification_and_invented_proposals_fail_closed() {
     }
     for (text, answer) in [
         ("Inspect payments.", proposal("inspect", "B")),
-        ("Inspect invented.", proposal("inspect", "invented")),
         ("Inspect thepayments.", proposal("inspect", "payments")),
         (
             "Inspect payments.",

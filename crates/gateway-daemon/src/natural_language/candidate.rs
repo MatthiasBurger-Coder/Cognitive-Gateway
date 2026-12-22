@@ -16,6 +16,126 @@ pub enum CandidateOutcome {
         basis: Box<CompletenessResult>,
     },
     ClarifyTarget,
+    Advisory(Advisory),
+}
+
+/// Source-grounded hints. No target, task or authority is attached.
+#[derive(serde::Serialize)]
+pub struct Advisory {
+    pub intent: &'static str,
+    pub reference: &'static str,
+    pub restrictions: Vec<String>,
+}
+
+fn hint(
+    intent: &'static str,
+    reference: &'static str,
+    inputs: &[SemanticTaskInput],
+) -> CandidateOutcome {
+    CandidateOutcome::Advisory(Advisory {
+        intent,
+        reference,
+        restrictions: inputs.iter().map(|i| i.role.as_str().to_owned()).collect(),
+    })
+}
+
+fn unresolved(
+    action: Intent,
+    reference: &'static str,
+    inputs: &[SemanticTaskInput],
+) -> CandidateOutcome {
+    let intent = match action {
+        Intent::Inspect => "inspect",
+        Intent::Analyze => "analyze",
+        Intent::Optimize => "optimize",
+        Intent::AsksJson => "asks_json",
+        Intent::Unknown => return CandidateOutcome::ClarifyTarget,
+    };
+    hint(intent, reference, inputs)
+}
+
+// The pinned extractor only understands named operations. Identify other
+// speech acts from the current input before attempting project resolution.
+fn speech_act(text: &str, proposal: &Proposal) -> Option<CandidateOutcome> {
+    let lower = text.to_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '?' | '!'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let question = text.trim_end().ends_with('?');
+    let core = words
+        .strip_prefix(&["please"])
+        .or_else(|| words.strip_prefix(&["bitte"]))
+        .unwrap_or(&words);
+    if let ["implement" | "implementiere", number] = core
+        && number.strip_prefix('#').is_some_and(|s| {
+            s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok_and(|n| n > 0)
+        })
+        && !question
+    {
+        return Some(hint("implement", "issue", &[]));
+    }
+    if !question
+        && matches!(core.first(), Some(&"without" | &"ohne"))
+        && let Ok(inputs) = restrictions(core)
+    {
+        return Some(hint("restriction", "current_task", &inputs));
+    }
+    let mut contextual = false;
+    let missing =
+        proposal.action == Intent::Unknown || proposal.ambiguous || proposal.target.is_none();
+    // Try only a single literal operand when the extractor abstains. This
+    // can retain an intent but can never create a task or supply a target.
+    let mut offset = 0;
+    for (index, token) in text.split_whitespace().enumerate() {
+        let start = offset + text[offset..].find(token)?;
+        offset = start + token.len();
+        let token = token.trim_end_matches([',', '.', '?', '!']);
+        let personal = pronoun(&token.to_lowercase());
+        contextual |= personal;
+        if (personal || (missing && index == 1 && token.chars().all(char::is_alphanumeric)))
+            && !token.is_empty()
+            && let Ok((intent, inputs)) = source_inputs(text, (start, start + token.len()))
+        {
+            let reference = if personal {
+                "conversation"
+            } else {
+                "unknown_target"
+            };
+            return Some(unresolved(intent, reference, &inputs));
+        }
+    }
+    let diagnostic = matches!(
+        core.first(),
+        Some(&"why" | &"warum" | &"wieso" | &"weshalb")
+    );
+    if question
+        && (diagnostic
+            || missing
+            || matches!(
+                core.first(),
+                Some(&"what" | &"was" | &"wie" | &"how" | &"wenn" | &"if" | &"ohne" | &"without")
+            ))
+    {
+        let intent = if diagnostic { "analyze" } else { "question" };
+        return Some(hint(
+            intent,
+            if contextual {
+                "conversation"
+            } else {
+                "unspecified"
+            },
+            &[],
+        ));
+    }
+    None
+}
+
+fn pronoun(word: &str) -> bool {
+    matches!(
+        word,
+        "it" | "that" | "this" | "them" | "das" | "es" | "sie" | "ihn" | "diese" | "dies"
+    )
 }
 
 #[derive(Deserialize)]
@@ -66,6 +186,9 @@ impl CandidateProfile {
         context
             .revalidate(host, at)
             .map_err(|_| Rejection::InvalidContext)?;
+        if let Some(outcome) = speech_act(text, &proposal) {
+            return Ok(outcome);
+        }
         if proposal.ambiguous {
             return Ok(CandidateOutcome::ClarifyTarget);
         }
@@ -75,17 +198,18 @@ impl CandidateProfile {
         let Some(label) = proposal.target else {
             return Ok(CandidateOutcome::ClarifyTarget);
         };
-        if matches!(
-            label.to_lowercase().as_str(),
-            "it" | "that" | "this" | "them" | "das" | "es" | "sie" | "ihn" | "diese" | "dies"
-        ) {
+        if pronoun(&label.to_lowercase()) {
             return Ok(CandidateOutcome::ClarifyTarget);
         }
         let query = match target_query(binding, text, label, self.kind) {
             Err(Rejection::AmbiguousInput) => return Ok(CandidateOutcome::ClarifyTarget),
             result => result?,
         };
-        let inputs = source_inputs(text, query.span, proposal.action)?;
+        let (intent, inputs) = source_inputs(text, query.span)?;
+        if intent != proposal.action {
+            return Err(Rejection::InvalidMeaning);
+        }
+        let missing = unresolved(intent, "unknown_target", &inputs);
         let bytes = serde_json::to_vec(&(
             "ordinary/1.0",
             context.digest(),
@@ -125,6 +249,9 @@ impl CandidateProfile {
             }),
             None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Ambiguous(_))) => {
                 Ok(CandidateOutcome::ClarifyTarget)
+            }
+            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Unresolved(_))) => {
+                Ok(missing)
             }
             None => Err(Rejection::InvalidMeaning),
         }
@@ -190,8 +317,7 @@ impl CandidateProfile {
 fn source_inputs(
     text: &str,
     (start, end): (usize, usize),
-    action: Intent,
-) -> Result<Vec<SemanticTaskInput>, Rejection> {
+) -> Result<(Intent, Vec<SemanticTaskInput>), Rejection> {
     // A proposed name must occupy a whole operand. Do not let a substring
     // of a different identifier consume an action or a qualifier.
     let boundary = |c: char| c.is_whitespace() || matches!(c, ',' | '?' | '.' | '!');
@@ -213,7 +339,11 @@ fn source_inputs(
         .iter()
         .position(|w| matches!(*w, "ohne" | "without"))
         .unwrap_or(words.len());
-    let (request, mut restrictions) = words.split_at(split);
+    let (request, rest) = words.split_at(split);
+    Ok((verify_relation(request)?, restrictions(rest)?))
+}
+
+fn restrictions(mut restrictions: &[&str]) -> Result<Vec<SemanticTaskInput>, Rejection> {
     let mut inputs = vec![];
     while !restrictions.is_empty() {
         let (role, rest) = match restrictions {
@@ -231,13 +361,13 @@ fn source_inputs(
             _ => rest,
         };
     }
-    verify_relation(request, action)?;
+
     Ok(inputs)
 }
 
 // Independently account for the action, its operand and the question.
 // Politeness and word order can vary without admitting arbitrary extra verbs.
-fn verify_relation(request: &[&str], action: Intent) -> Result<(), Rejection> {
+fn verify_relation(request: &[&str]) -> Result<Intent, Rejection> {
     let words: Vec<_> = request
         .iter()
         .copied()
@@ -282,10 +412,7 @@ fn verify_relation(request: &[&str], action: Intent) -> Result<(), Rejection> {
         (property, [verb]) => property_intent(verb, property)?,
         _ => return Err(Rejection::UnsupportedIntent),
     };
-    if expected != action {
-        return Err(Rejection::InvalidMeaning);
-    }
-    Ok(())
+    Ok(expected)
 }
 
 fn predicate_intent(words: &[&str]) -> Result<Intent, Rejection> {

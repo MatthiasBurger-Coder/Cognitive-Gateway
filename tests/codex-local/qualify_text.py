@@ -218,11 +218,14 @@ class CandidateFixture(HookFixture):
         self.save()
         self.install_hook()
 
-    def interpretation(self, text):
+    def outline(self, text):
         context = self.describe(text)
         self.assertNotIn('"validated"', context)
         self.assertNotIn('payments', context)
-        return json.JSONDecoder().raw_decode(context[context.index('{'):])[0].get('interpretation')
+        return json.JSONDecoder().raw_decode(context[context.index('{'):])[0]
+
+    def interpretation(self, text):
+        return self.outline(text).get('interpretation')
 
 
 class LiveCandidate(CandidateFixture, unittest.TestCase):
@@ -245,9 +248,26 @@ class LiveCandidate(CandidateFixture, unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.interpretation(text), dict(status='proposed', goal=goal,
                                  subject_kind='ARTIFACT', restrictions=restrictions))
-        self.assertEqual(self.interpretation('Inspect it.'), {'status': 'clarification'})
-        for text in ('Delete payments.', 'Inspect payments and push.', 'Inspect invented.'):
-            self.assertIsNone(self.interpretation(text))
+        for text, intent, reference, restrictions in [
+                ('Inspect it.', 'inspect', 'conversation', []),
+                ('Wie meinst du das?', 'question', 'conversation', []),
+                ('Wenn ich das hier eingebe, was kommt dann raus?', 'question', 'conversation', []),
+                ('Warum funktioniert das nicht?', 'analyze', 'conversation', []),
+                ('Make it faster without pushing.', 'optimize', 'conversation', ['no-push']),
+                ('Mach das schneller.', 'optimize', 'conversation', []),
+                ('Implementiere #517.', 'implement', 'issue', []),
+                ('Why does this not work?', 'analyze', 'conversation', []),
+                ('Ohne Push!', 'restriction', 'current_task', ['no-push']),
+                ('Inspect invented.', 'inspect', 'unknown_target', [])]:
+            with self.subTest(text=text):
+                outline = self.outline(text)
+                self.assertEqual(outline.get('interpretation'), dict(status='clarification', intent=intent,
+                                 reference=reference, restrictions=restrictions))
+                self.assertEqual(outline['constraint_cue'], bool(restrictions))
+                self.assertEqual(outline['negated_cues'], ['push'] if restrictions else [])
+                self.assertEqual(outline['issues'], [517] if reference == 'issue' else [])
+        for text in ('Delete payments.', 'Inspect payments and push.'):
+            self.assertEqual(self.interpretation(text), {'status': 'unsupported'})
         self.assertEqual(self.interpretation('Inspect the properties of payments.'), {'status': 'unverified'})
         aliases = self.profile['capture']['aliases']
         alternative = copy.deepcopy(aliases[0])
@@ -266,6 +286,7 @@ class LiveCandidate(CandidateFixture, unittest.TestCase):
 
 class CandidateDown(CandidateFixture, unittest.TestCase):
     def test_no_proposal(self):
+        self.assertIsNone(self.interpretation('Wie meinst du das?'))
         self.assertIsNone(self.interpretation('Analyze payments.'))
         self.no_start(self.connect())
 

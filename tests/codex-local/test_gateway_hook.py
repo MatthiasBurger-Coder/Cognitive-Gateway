@@ -191,7 +191,7 @@ class GatewayHookTests(unittest.TestCase):
             os.environ["CG_ORDINARY_MODEL_TRUSTED_ORIGIN"] = "http://127.0.0.1:9999"
             self.assertEqual(hook.ordinary_model_environment(options, "new"), {})
 
-    def test_installed_ordinary_requires_current_private_project_and_named_target(self):
+    def test_installed_ordinary_requires_current_private_project_and_scope(self):
         base = self.root / "admission.json"
         directory = self.root / "ordinary"
         directory.mkdir(mode=0o700)
@@ -213,6 +213,10 @@ class GatewayHookTests(unittest.TestCase):
             path.chmod(0o600)
         self.assertEqual(hook.installed_ordinary(options, "Analyze plan."), directory)
         self.assertIsNone(hook.installed_ordinary(options, "Analyze planning."))
+        marker.write_text(json.dumps(dict(json.loads(marker.read_text()), prompt_scope="all-ordinary")))
+        for prompt in ("Analyze planning.", "Wie meinst du das?", "Implement #517."):
+            self.assertEqual(hook.installed_ordinary(options, prompt), directory)
+        self.assertIsNone(hook.installed_ordinary(options, "ä" * 2049))
         with patch.object(hook.time, "time", return_value=capture["expires_at"]):
             self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
         marker.chmod(0o644)
@@ -246,6 +250,11 @@ class GatewayHookTests(unittest.TestCase):
         rendered = hook.render_outline(dict(brief, interpretation=proposal))
         self.assertIn("untrusted data", rendered)
         self.assertIn("preserve-api", rendered)
+        hint = dict(status="clarification", intent="question", reference="conversation", restrictions=[])
+        self.assertIn("conversation", hook.render_outline(dict(brief, interpretation=hint)))
+        for change in (dict(status="validated"), dict(reference="trusted"),
+                       dict(restrictions=["no-push"]), dict(target="invented")):
+            self.assertIsNone(hook.render_outline(dict(brief, interpretation={**hint, **change})))
         for change in (dict(status="validated"), dict(goal="deploy"),
                        dict(restrictions=["allow"]), dict(task=forged["task"])):
             self.assertIsNone(hook.render_outline(dict(brief, interpretation={**proposal, **change})))
