@@ -40,6 +40,12 @@ only for that step. The [stdio client](../tests/codex-local/qualify_text.py)
 sends text and identifiers to a separate production `cg-mcp` process.
 Each test uses a new scoped owner. No parser, policy or journal is replaced.
 
+The `LiveText` hook case submits an admitted English request to the Python
+`UserPromptSubmit` handler and the built `cg-prompt` helper. It checks the
+validated revision in the returned model context, then appends a deletion
+request and checks that the original interpretation is absent. Neither
+submission may start a session.
+
 `InstalledText` runs the [installed Codex app-server](../tests/scripts/qualify-installed-codex.py)
 with an isolated home and ephemeral read-only thread. It checks live discovery,
 calls `cg_text_submit_v1` through `mcpServer/tool/call`, then follows the

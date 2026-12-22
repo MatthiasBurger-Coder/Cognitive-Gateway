@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -165,6 +166,33 @@ class SharedTextCases(TextFixture):
 
 
 class LiveText(SharedTextCases, unittest.TestCase):
+    def test_user_prompt_submit_validates_without_starting(self):
+        text = 'Can you report the properties of payments?'
+        self.register(text)
+        repo = Path(self.launch[self.launch.index('--repository') + 1])
+        (repo / 'scripts').mkdir(exist_ok=True)
+        hook = repo / 'scripts/codex_gateway_hook.py'
+        shutil.copyfile(existing.ROOT / 'scripts/codex_gateway_hook.py', hook)
+        (repo / '.codex').mkdir(exist_ok=True)
+        args = ['-i', str(existing.BIN / 'cg-mcp'), *self.launch]
+        (repo / '.codex/config.toml').write_text(
+            '[mcp_servers.cognitive_gateway]\ncommand = "/usr/bin/env"\nargs = ' + json.dumps(args))
+        env = {k: os.environ[k] for k in ('CG_MODEL_TOKEN_FILE', 'CG_MODEL_TRUSTED_ORIGIN')}
+        for message in (text, text + ' Also delete it.'):
+            event = dict(hook_event_name='UserPromptSubmit', prompt=message, session_id='hook', turn_id='one')
+            result = subprocess.run([sys.executable, '-I', str(hook)], cwd=repo, env=env,
+                                    input=json.dumps(event), text=True, capture_output=True, timeout=12, check=True)
+            context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+            self.assertNotIn('payments', context)
+            if message == text:
+                self.assertIn(self.revision, context)
+                self.assertIn('"action": "INSPECT"', context)
+                self.assertIn('"status": "validated"', context)
+            else:
+                self.assertNotIn(self.revision, context)
+                self.assertNotIn('"interpretation"', context)
+        self.no_start(self.connect())
+
     def test_english_analysis_completes(self):
         self.register('Could you analyze the performance of payments?', action='analyze')
         client = self.connect()
