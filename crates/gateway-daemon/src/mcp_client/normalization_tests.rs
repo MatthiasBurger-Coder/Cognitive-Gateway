@@ -822,6 +822,26 @@ fn normalization_route_construction_rejects_ambiguous_or_foreign_selectors() {
         profile: profile(),
     };
     assert!(matches!(
+        CanonicalResultNormalizer::new_qualified_routes(vec![], Box::new(Collector(acquisition()))),
+        Err(Error::Configuration)
+    ));
+    let qualified = CanonicalResultNormalizer::new_qualified_routes(
+        vec![route("one")],
+        Box::new(Collector(acquisition())),
+    )
+    .unwrap();
+    assert_eq!(
+        qualified.validate_mapping_binding(&cap, &SourceId::new("other").unwrap()),
+        Err(Error::Configuration)
+    );
+    let single =
+        CanonicalResultNormalizer::new_qualified(profile(), Box::new(Collector(acquisition())))
+            .unwrap();
+    assert_eq!(
+        single.validate_mapping_binding(&cap, &SourceId::new("other").unwrap()),
+        Err(Error::Configuration)
+    );
+    assert!(matches!(
         CanonicalResultNormalizer::new_qualified_routes(
             vec![route("same"), route("same")],
             Box::new(Collector(acquisition()))

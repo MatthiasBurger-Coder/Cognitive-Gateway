@@ -131,3 +131,23 @@ fn registration() {
         json!({"profile":profile,"intent":intent,"capture_digest":digest,"revision":revision})
     );
 }
+
+#[test]
+#[ignore = "requires installed test binaries and disposable PostgreSQL"]
+fn offline_text_session_round_trip() {
+    let fixture = std::env::current_exe().unwrap();
+    let binaries = fixture.parent().unwrap().parent().unwrap();
+    let driver =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codex-local/component_text.py");
+    let result = std::process::Command::new("python3")
+        .arg(driver)
+        .env("CG_NL_FIXTURE", &fixture)
+        .env("CG_QUALIFICATION_BIN_DIR", binaries)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
