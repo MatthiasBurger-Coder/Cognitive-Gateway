@@ -191,6 +191,36 @@ class GatewayHookTests(unittest.TestCase):
             os.environ["CG_ORDINARY_MODEL_TRUSTED_ORIGIN"] = "http://127.0.0.1:9999"
             self.assertEqual(hook.ordinary_model_environment(options, "new"), {})
 
+    def test_installed_ordinary_requires_current_private_project_and_named_target(self):
+        base = self.root / "admission.json"
+        directory = self.root / "ordinary"
+        directory.mkdir(mode=0o700)
+        options = {"--admission": str(base), "--session": "owner", "--principal": "person",
+                   "--project": "p", "--binding": "b", "--workspace": "w"}
+        mapping = dict(repository=str(self.root), session_id="owner", principal="person",
+                       scope=dict(project_id="p", binding_id="b", workspace_id="w"))
+        base.write_text(json.dumps({"mappings": [mapping]}))
+        capture = dict(expires_at=4_000_000_000, aliases=[dict(label="plan")])
+        mapping["natural_language"] = dict(ordinary_model=dict(port=18093), capture=capture)
+        overlay = directory / "admission.json"
+        overlay.write_text(json.dumps({"mappings": [mapping]}))
+        marker = directory / "enabled.json"
+        marker.write_text(json.dumps(dict(
+            launch=options, admission_sha256=hook.hashlib.sha256(base.read_bytes()).hexdigest(),
+            overlay_sha256=hook.hashlib.sha256(overlay.read_bytes()).hexdigest())))
+        for path in (base, overlay, marker, directory / "token", directory / "cg-prompt"):
+            path.touch()
+            path.chmod(0o600)
+        self.assertEqual(hook.installed_ordinary(options, "Analyze plan."), directory)
+        self.assertIsNone(hook.installed_ordinary(options, "Analyze planning."))
+        with patch.object(hook.time, "time", return_value=capture["expires_at"]):
+            self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
+        marker.chmod(0o644)
+        self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
+        marker.chmod(0o600)
+        base.write_text("{}")
+        self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
+
     def test_rewrite_remains_untrusted_and_separate_from_admission(self):
         brief = dict(
             action_cues=[],

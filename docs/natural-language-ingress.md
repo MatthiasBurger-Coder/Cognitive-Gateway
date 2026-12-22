@@ -65,6 +65,22 @@ remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognit
    an unsupported clause or service outage leave ordinary work available.
    Remove `ordinary_model` to disable this route.
 
+### Project installation alongside an existing rewrite service
+
+For an installed WSL launcher without a `natural_language` mapping,
+`python3 -I scripts/install_codex_ordinary.py` creates a private copy
+of the admission with an advisory profile. The installer expects a qualified
+local service on port 18093 and a private `ordinary/` directory beside
+the original admission containing `cg-prompt`, `token` and
+`state/registry.json`. It never changes the MCP admission or installs grants.
+
+The hook checks launcher identity and both admission digests. Only current
+resource names (`plan`, `process`, `rules`, `projection`) occurring as
+whole, case-sensitive words select this profile. Other prompts retain the
+existing route. Review the project references and rerun the installer
+after an admission change or 30 days. Remove `ordinary/enabled.json`
+to disable the profile immediately.
+
 ## Registered submissions
 
 [Issue #359](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/359)

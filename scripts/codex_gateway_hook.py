@@ -680,12 +680,53 @@ def ordinary_model_environment(options, prompt):
     }
 
 
+def installed_ordinary(options, prompt):
+    """Select a private advisory overlay without changing the MCP admission."""
+    base = Path(options["--admission"])
+    directory = base.parent / "ordinary"
+    marker = directory / "enabled.json"
+    overlay = directory / "admission.json"
+    if not marker.is_file() or len(prompt.encode()) > 4096:
+        return None
+    for path in (base, directory, marker, overlay, directory / "token", directory / "cg-prompt"):
+        if path.resolve() != path:
+            return None
+        st = path.stat()
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return None
+    if max(p.stat().st_size for p in (base, marker, overlay)) >= 1_048_576:
+        return None
+    enabled = json.loads(marker.read_bytes())
+    source, candidate = base.read_bytes(), overlay.read_bytes()
+    if (
+        enabled.get("launch") != options
+        or enabled.get("admission_sha256") != hashlib.sha256(source).hexdigest()
+        or enabled.get("overlay_sha256") != hashlib.sha256(candidate).hexdigest()
+    ):
+        return None
+    document = json.loads(candidate)
+    profile = select_mapping(document, options).pop("natural_language")
+    if document != json.loads(source) or profile.get("model") is not None:
+        return None
+    if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
+        return None
+    # Keep unrelated prompts on their existing rewrite route.
+    words = {word.strip(".") for word in re.findall(r"[\w.-]+", prompt)}
+    if not any(a["label"] in words for a in profile["capture"]["aliases"]):
+        return None
+    return directory
+
+
 def prompt_context(prompt):
     """Only call the installed advisory binary. No session operation or chat log."""
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
         return None
     cg, args, options = launcher()
-    binary = cg.with_name("cg-prompt")
+    try:
+        ordinary = installed_ordinary(options, prompt)
+    except OPTIONAL_ERRORS:
+        ordinary = None
+    binary = ordinary / "cg-prompt" if ordinary else cg.with_name("cg-prompt")
     if not binary.is_file() or binary.resolve() != binary:
         return None
     for path in (binary, *binary.parents):
@@ -697,10 +738,16 @@ def prompt_context(prompt):
         for key in ("CG_MODEL_TOKEN_FILE", "CG_MODEL_TRUSTED_ORIGIN")
         if key in os.environ
     }
-    try:
-        env.update(rewrite_environment(options) or ordinary_model_environment(options, prompt))
-    except OPTIONAL_ERRORS:
-        pass
+    if ordinary:
+        args = list(args)
+        args[args.index("--admission") + 1] = str(ordinary / "admission.json")
+        env = dict(CG_PROMPT_ORDINARY="1", CG_MODEL_TOKEN_FILE=str(ordinary / "token"),
+                   CG_MODEL_TRUSTED_ORIGIN="http://127.0.0.1:18093")
+    else:
+        try:
+            env.update(rewrite_environment(options) or ordinary_model_environment(options, prompt))
+        except OPTIONAL_ERRORS:
+            pass
     with subprocess.Popen(
         [binary, "--operation", "prompt.describe", "--request", "/dev/stdin", *args],
         cwd=ROOT,
