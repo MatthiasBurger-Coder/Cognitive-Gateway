@@ -1,0 +1,63 @@
+RCA359 · 2026-12-22 · WSL · rustc 1.98.0 · Python 3.14.4
+Git blob IDs for source, tests, model assets and dependencies
+fa3fd9266b60a00629d97f0330bc6c19d2222b20  crates/gateway-application/src/natural_language.rs
+3ddef8a0724c6c6f2df7002a0fdfb9f30b07f744  crates/gateway-application/src/interpretation_adapters.rs
+d5e00315c8bfc36560a62889075c48783d58cdf4  crates/gateway-application/tests/support/natural_language.rs
+5de97447c3cd1d305e7b74bbd82eb637ceb1d118  crates/gateway-daemon/Cargo.toml
+52c8ccdd319f6c537f71d846bb8e37a18e672127  Cargo.lock
+50fc1dfb20063b53f0cabd960439ac565b501283  crates/gateway-daemon/src/lib.rs
+ae0a0ad2b484f3b92b74e832c4966dd415d0a952  crates/gateway-daemon/src/natural_language.rs
+6871ab537c653609da0dd4b027d3b394350ba52f  crates/gateway-daemon/tests/natural_language.rs
+09dbd15fcf2e91388bd9d843d300afac9c4e3203  tests/scripts/check-dependencies.py
+334d5101d85d695e7037b095fd6815bfeeeaa20a  tests/architecture/test_dependencies.py
+e01e389a408edda5b625ee2c8a8ef9f8f047def7  models/suites/natural-language-v1.json
+0189b9dcf83687d86cdef1e116001e8bbbdb2b76  models/qwen3-1.7b-natural-language-v1.json
+4b157b28ae1a237f94810998c8f605e6f986ec86  tests/local-model/test_service.py
+b9c683d0c8d32c7437c73d3f6d50111f093cd215  crates/gateway-application/src/lib.rs
+15f654b7d2df8ac6775e7388ec453fa2872ffa95  crates/gateway-application/tests/completeness.rs
+ba28a0a48d40ae9a4e3b4fa9ff627e58f4ccd346  crates/gateway-application/tests/support/interpretation_adapters.rs
+
+Commands run from the repository root with CARGO_TARGET_DIR=$HOME/.cache/cg-359
+cargo test --locked -p gateway-daemon --test natural_language --test local_inference
+python3 tests/scripts/check-dependencies.py && python3 -m unittest discover -s tests/architecture -p test_dependencies.py
+cargo test --locked -p gateway-application --test completeness --test inspection_language --test interpretation --test semantic_planning --test session_runtime
+python3 -m unittest discover -s tests/local-model -p test_service.py
+cargo clippy --locked -p gateway-daemon --test natural_language -p gateway-application --test completeness -- -D warnings
+cargo fmt --all -- --check
+
+Selected output in command order. Paths removed. The load test uses a subprocess.
+test unavailable_service_and_invalid_requests_are_bounded ... ok
+test provider_neutral_proposals_and_failures ... ok
+test silent_server_hits_transport_deadline ... ok
+test bounded_inference_under_load ... ok
+test bounded_inference_under_load ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+test invalid_or_duplicate_profiles_are_refused_before_inference ... ok
+test ambiguous_alias_requires_clarification_even_with_approved_task ... ok
+test same_plausible_proposal_cannot_replace_independent_whole_input_evidence ... ok
+test model_failures_and_basis_changes_fail_closed ... ok
+test bilingual_paraphrases_preserve_meaning_and_distinguish_action_and_target ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Cargo dependency graph passed (normal, dev, build and target dependencies)
+...........
+----------------------------------------------------------------------
+Ran 11 tests in 0.019s
+
+OK
+     Running tests/completeness.rs
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/inspection_language.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/interpretation.rs
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/semantic_planning.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/session_runtime.rs
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.56s
+----------------------------------------------------------------------
+Ran 19 tests in 1.516s
+
+OK
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 06s
+
+Formatting exited 0 with no output.

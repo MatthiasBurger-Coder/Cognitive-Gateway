@@ -4,6 +4,8 @@ use std::cell::Cell;
 
 #[path = "support/interpretation_adapters.rs"]
 mod interpretation_adapters;
+#[path = "support/natural_language.rs"]
+mod natural_language;
 
 fn id(s: &str) -> ReferenceId {
     ReferenceId::new(s).unwrap()

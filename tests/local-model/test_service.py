@@ -81,6 +81,29 @@ class LifecycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(s.ModelError, 'contract_invalid'):
                     self.install('invalid-cpu-'+str(index), resources={**self.profile['resources'], 'cpu_threads': invalid})
 
+    def test_natural_language_suite_requires_separate_qualification(self):
+        source = ROOT / 'models/qwen3-1.7b-natural-language-v1.json'
+        model_id = s.load(source)['model_id']
+        suite = ROOT / 'models/suites/natural-language-v1.json'
+        with self.registry.locked() as registry:
+            registry.install(source)
+            with self.assertRaisesRegex(s.ModelError, 'suite_mismatch'):
+                registry.qualify(model_id)
+            with patch.object(s, 'SUITE', suite):
+                registry.qualify(model_id)
+                registry.promote(model_id)
+                spec = s.load(suite)
+                for case in spec['cases']:
+                    s.validate(spec['output_schema'], case['expected'])
+                    result = registry.infer({
+                        'schema_version': '1.0', 'role': 'semantic-interpreter',
+                        'prompt': case['prompt'], 'output_schema': spec['output_schema'],
+                        'input_contract': spec['input_contract'], 'output_contract': spec['output_contract'],
+                    })
+                    self.assertEqual(result['proposal'], case['expected'])
+            with self.assertRaises(s.ModelError):
+                registry.active('semantic-interpreter')
+
     def test_upgrade_rollback_and_audit_survive_restart(self):
         with self.registry.locked() as r:
             self.install('old')

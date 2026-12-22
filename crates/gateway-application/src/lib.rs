@@ -29,6 +29,7 @@ pub mod interpretation_adapters;
 pub mod invocation_resilience;
 pub mod memory;
 pub mod model_releases;
+pub mod natural_language;
 pub mod offline_learning;
 pub mod parallel_execution;
 pub mod planning_application;

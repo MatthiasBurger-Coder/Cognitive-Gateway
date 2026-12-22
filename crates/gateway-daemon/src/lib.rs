@@ -18,6 +18,7 @@ pub mod retrieval;
 
 mod curl;
 pub mod local_inference;
+pub mod natural_language;
 
 pub mod worker_fabric;
 

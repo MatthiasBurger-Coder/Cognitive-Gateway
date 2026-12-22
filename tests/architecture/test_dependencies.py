@@ -72,6 +72,14 @@ class DependencyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Workspace membership changed"):
             guard.check(self.metadata)
 
+    def test_daemon_cgsl_compiler_is_a_normal_dependency(self):
+        daemon = next(p for p in self.metadata["packages"] if p["name"] == "gateway-daemon")
+        for kind in ["dev", "build"]:
+            daemon["dependencies"] = [{"name": "gateway-cgsl", "kind": kind,
+                                       "path": "/repo/crates/gateway-cgsl"}]
+            with self.assertRaisesRegex(ValueError, "normal dependency"):
+                guard.check(self.metadata)
+
     def test_cgsl_application_edge_is_dev_only(self):
         application = next(p for p in self.metadata["packages"] if p["name"] == "gateway-application")
         for kind in [None, "build", "dev"]:

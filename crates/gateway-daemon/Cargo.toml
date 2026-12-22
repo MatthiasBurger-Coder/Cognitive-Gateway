@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 gateway-catalog-fs = { path = "../gateway-catalog-fs" }
 gateway-application = { path = "../gateway-application" }
+gateway-cgsl = { path = "../gateway-cgsl" }
 gateway-context = { path = "../gateway-context" }
 gateway-domain = { path = "../gateway-domain" }
 gateway-policy = { path = "../gateway-policy" }
