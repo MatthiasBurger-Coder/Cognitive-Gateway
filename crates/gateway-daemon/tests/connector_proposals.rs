@@ -556,6 +556,35 @@ fn exact_session_consent_is_checked_before_authorization_and_again_before_the_fi
         authority: &active,
         now_ms: &|| Ok(100),
     };
+    struct OfflineAuthority;
+    impl InteractionAuthorityPort for OfflineAuthority {
+        fn load_consent(
+            &self,
+            _: &OwnerBinding,
+            _: &ConsentRecordRef,
+        ) -> Result<ConsentStatus, SessionError> {
+            Err(SessionError::Unavailable)
+        }
+        fn live_status(&self, _: &VerifiedConsent) -> Result<ConsentStatus, SessionError> {
+            Err(SessionError::Unavailable)
+        }
+    }
+    for unavailable in [
+        ConnectorBatchConsent {
+            authority: &OfflineAuthority,
+            ..consent
+        },
+        ConnectorBatchConsent {
+            now_ms: &|| Err(SessionError::Unavailable),
+            ..consent
+        },
+    ] {
+        assert_eq!(
+            dispatcher.dispatch_approved(&f.ir, &verified, &prepared, &unavailable),
+            Err(ProposalError::PolicyDenied)
+        );
+        assert_eq!(f.policy.lock().unwrap().audits, 0);
+    }
     let mut stale_binding = binding.clone();
     stale_binding.authority = content_reference("current-authority", b"changed policy").unwrap();
     let stale = ConnectorBatchConsent {
