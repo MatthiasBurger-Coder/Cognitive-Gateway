@@ -230,7 +230,14 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
         repo.run(|j| {
             // Recompute the outer content reference to exercise the journal joins
             // independently of the byte-integrity check. Never write these copies.
-            for field in ["ordinal", "contract", "claim_revision", "fence"] {
+            for field in [
+                "ordinal",
+                "contract",
+                "claim_revision",
+                "fence",
+                "encoding",
+                "reference",
+            ] {
                 let mut copy = serde_json::to_value(&*j).unwrap();
                 let entry = &mut copy["observation_policy_audits"][0];
                 let bytes: Vec<u8> = serde_json::from_value(entry["bytes"].clone()).unwrap();
@@ -241,12 +248,18 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
                     "claim_revision" => serde_json::json!(body[field].as_u64().unwrap() + 1),
                     _ => serde_json::json!(u64::MAX),
                 };
-                let bytes = serde_json::to_vec(&body).unwrap();
+                let bytes = if field == "encoding" {
+                    b"{".to_vec()
+                } else {
+                    serde_json::to_vec(&body).unwrap()
+                };
                 let hash = context_content_digest(&bytes);
                 let reference =
                     content_reference(&format!("observation-policy-{}", hash.as_str()), &bytes)?;
                 entry["bytes"] = serde_json::json!(bytes);
-                entry["reference"] = serde_json::json!(reference);
+                if field != "reference" {
+                    entry["reference"] = serde_json::json!(reference);
+                }
                 let journal: Journal = serde_json::from_value(copy).unwrap();
                 assert_eq!(
                     observation_audit::validate(&journal, repo.store.scope()),

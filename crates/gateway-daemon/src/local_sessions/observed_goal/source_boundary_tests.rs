@@ -680,6 +680,10 @@ fn genuine_retained_verifier_reloads_owner_pg_records_and_rejects_supplied_or_cu
     {
         let (_, mut changed) = super::super::metadata(&fixture.access, &cp).unwrap();
         let validate = super::super::verify::validate_reads;
+        let connector = changed.runtime.connector.clone();
+        changed.runtime.connector = NonEmptyText::new("other-connector").unwrap();
+        assert_eq!(validate(&data, &changed), Err(SessionError::StaleRevision));
+        changed.runtime.connector = connector;
         let super::super::definitions::ReadSemantics::DirectCurrentReadProfile {
             max_age_seconds,
             ..

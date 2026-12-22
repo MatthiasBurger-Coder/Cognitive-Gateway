@@ -3,6 +3,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+import subprocess
 import threading
 import unittest
 
@@ -62,6 +63,18 @@ class TextComponent(qualify_text.TextFixture, unittest.TestCase):
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             try:
+                # A project hint must leave the registered command available
+                # for the first explicit session start.
+                hint = subprocess.run(
+                    [str(existing.BIN / 'cg-prompt'), *self.launch,
+                     '--operation', 'prompt.describe', '--request', '/dev/stdin'],
+                    input=json.dumps(text), text=True, capture_output=True, timeout=35,
+                    env={k: os.environ[k] for k in ('LLVM_PROFILE_FILE',) if k in os.environ})
+                self.assertEqual(hint.returncode, 0, hint.stderr)
+                result = json.loads(hint.stdout)['result']
+                self.assertEqual(result['interpretation']['status'], 'validated', result)
+                self.assertNotIn('session', result)
+                self.assertEqual(server.calls, 1)
                 client = self.connect()
                 started = self.begin(client)
                 self.assertEqual(client.close(), 0)
@@ -74,7 +87,7 @@ class TextComponent(qualify_text.TextFixture, unittest.TestCase):
                 self.assertEqual(done['status'], 'ok', done)
                 self.assertEqual(done['result']['budget']['actions'], 1)
                 self.assert_result(client, done['result']['session'], 'verified')
-                self.assertEqual(server.calls, 2)
+                self.assertEqual(server.calls, 3)
             finally:
                 server.shutdown()
                 worker.join()

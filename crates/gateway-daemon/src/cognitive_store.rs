@@ -17,17 +17,21 @@ pub enum StoreError {
     Limit,
     CommitUnknown,
 }
+fn storage_error<E>(_: E) -> StoreError {
+    StoreError::Storage
+}
+
 impl CognitiveStore {
     pub fn connect(connection: &str, scope: ContextScopeId) -> Result<Self, StoreError> {
-        let pool = Database::parse(connection).map_err(|_| StoreError::Storage)?;
-        pool.get().map_err(|_| StoreError::Storage)?;
+        let pool = Database::parse(connection).map_err(storage_error)?;
+        pool.get().map_err(storage_error)?;
         Ok(Self { pool, scope })
     }
     pub(crate) fn consent_authority(
         &self,
     ) -> Result<gateway_application::sessions::ConsentAuthority, StoreError> {
-        let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
-        let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
+        let mut client = self.pool.get().map_err(storage_error)?;
+        let mut tx = client.transaction().map_err(storage_error)?;
         // Keep the scope key outside the serialized journal and its digest.
         tx.execute(
             "INSERT INTO cg_consent_keys(scope, secret) VALUES ($1,
@@ -35,17 +39,17 @@ impl CognitiveStore {
              ON CONFLICT (scope) DO NOTHING",
             &[&self.scope.as_str()],
         )
-        .map_err(|_| StoreError::Storage)?;
+        .map_err(storage_error)?;
         let secret: Vec<u8> = tx
             .query_one(
                 "SELECT secret FROM cg_consent_keys WHERE scope=$1",
                 &[&self.scope.as_str()],
             )
-            .map_err(|_| StoreError::Storage)?
+            .map_err(storage_error)?
             .try_get(0)
-            .map_err(|_| StoreError::Storage)?;
-        let key = secret.try_into().map_err(|_| StoreError::Storage)?;
-        tx.commit().map_err(|_| StoreError::Storage)?;
+            .map_err(storage_error)?;
+        let key = secret.try_into().map_err(storage_error)?;
+        tx.commit().map_err(storage_error)?;
         Ok(gateway_application::sessions::ConsentAuthority::new(key))
     }
     pub fn scope(&self) -> &ContextScopeId {
@@ -60,17 +64,17 @@ impl CognitiveStore {
     where
         E: From<StoreError>,
     {
-        let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
-        let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
+        let mut client = self.pool.get().map_err(storage_error)?;
+        let mut tx = client.transaction().map_err(storage_error)?;
         let row = tx
             .query_opt(
                 "SELECT payload,digest FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR SHARE",
                 &[&self.scope.as_str(), &kind],
             )
-            .map_err(|_| StoreError::Storage)?;
+            .map_err(storage_error)?;
         let verified = row.as_ref().map(verified_payload).transpose()?;
         let result = operation(verified)?;
-        tx.commit().map_err(|_| StoreError::Storage)?;
+        tx.commit().map_err(storage_error)?;
         Ok(result)
     }
     /// Row lock serializes coordinators. Projection and routing change commit
@@ -101,19 +105,19 @@ impl CognitiveStore {
     {
         let raw = serde_json::to_string(initial).map_err(|_| StoreError::InvalidJournal)?;
         let hash = format!("{:x}", Sha256::digest(raw.as_bytes()));
-        let mut client = self.pool.get().map_err(|_| StoreError::Storage)?;
-        let mut tx = client.transaction().map_err(|_| StoreError::Storage)?;
+        let mut client = self.pool.get().map_err(storage_error)?;
+        let mut tx = client.transaction().map_err(storage_error)?;
         // A successful journal acknowledgement must survive a PostgreSQL
         // process restart even when the connection default is asynchronous.
         tx.batch_execute("SET LOCAL synchronous_commit = on")
-            .map_err(|_| StoreError::Storage)?;
+            .map_err(storage_error)?;
         tx.execute(
             "INSERT INTO cg_cognitive_journals VALUES ($1,$2,0,$3,$4) ON CONFLICT DO NOTHING",
             &[&self.scope.as_str(), &kind, &raw, &hash],
         )
-        .map_err(|_| StoreError::Storage)?;
+        .map_err(storage_error)?;
         let row = tx.query_one("SELECT payload,digest,revision FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR UPDATE",
-            &[&self.scope.as_str(), &kind]).map_err(|_| StoreError::Storage)?;
+            &[&self.scope.as_str(), &kind]).map_err(storage_error)?;
         let (payload, _) = verified_payload(&row)?;
         let revision: i64 = row.get(2);
         let mut state: T = serde_json::from_str(payload).map_err(|_| StoreError::InvalidJournal)?;
@@ -126,7 +130,7 @@ impl CognitiveStore {
             let revision = revision.checked_add(1).ok_or(StoreError::Limit)?;
             let hash = format!("{:x}", Sha256::digest(next.as_bytes()));
             tx.execute("UPDATE cg_cognitive_journals SET payload=$3,digest=$4,revision=$5 WHERE scope=$1 AND kind=$2",
-                &[&self.scope.as_str(), &kind, &next, &hash, &revision]).map_err(|_| StoreError::Storage)?;
+                &[&self.scope.as_str(), &kind, &next, &hash, &revision]).map_err(storage_error)?;
         }
         tx.commit().map_err(|_| StoreError::CommitUnknown)?;
         Ok(result)

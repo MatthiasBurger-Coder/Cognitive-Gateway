@@ -189,6 +189,10 @@ fn read(path: &str, limit: u64) -> Result<String, SessionError> {
 fn invalid_input<E>(_: E) -> SessionError {
     SessionError::InvalidInput
 }
+fn invalid_interaction<E>(_: E) -> SessionError {
+    SessionError::InvalidInteraction
+}
+
 fn denied<E>(_: E) -> SessionError {
     SessionError::AuthorityDenied
 }

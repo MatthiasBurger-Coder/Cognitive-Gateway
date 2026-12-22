@@ -37,10 +37,10 @@ export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
 cargo llvm-cov clean --workspace
 eval "$(cargo llvm-cov show-env --sh)"
 cargo test --no-fail-fast -p gateway-application -p gateway-daemon --lib --bin cg --bin cg-mcp --bin cg-local \
-  --test session_contracts --test session_runtime --test context_application --test connector_resilience --test local_mcp --test codex_facade --test codex_isolation \
+  --test complete_scoped_snapshots --test session_contracts --test session_runtime --test context_application --test connector_resilience --test local_mcp --test codex_facade --test codex_isolation \
   --test codex_local_cli --test codex_qualification --test codex_canonical --test codex_sessions --test natural_language --test declarative_cli \
   --test observed_goal_sessions --test complete_before_sessions --locked -- --test-threads=1
-cargo build -p gateway-daemon --bin cg --bin cg-mcp --bin cg-local --locked
+cargo build -p gateway-daemon --bin cg --bin cg-mcp --bin cg-local --bin cg-prompt --locked
 export CG_QUALIFICATION_BIN_DIR="${CARGO_TARGET_DIR:-$CARGO_LLVM_COV_TARGET_DIR}/debug"
 cargo test -p gateway-daemon --lib --locked natural_language::transport::qualification::offline_text_session_round_trip -- --ignored --exact
 python3 -m unittest discover -s tests/codex-local -p test_sessions.py -v

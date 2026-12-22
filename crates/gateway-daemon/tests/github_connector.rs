@@ -843,3 +843,26 @@ fn github_connector_shipped_commands_export_config_resolve_references_and_reject
         assert!(!String::from_utf8_lossy(&result.stderr).contains("unit-secret"));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn github_connector_reports_failed_output_even_for_buffered_references() {
+    for args in [
+        vec!["describe", "owner/repo"],
+        vec!["resolve", "owner/repo", "owner/repo#233"],
+    ] {
+        let sink = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_cg-github-mcp"))
+            .args(args)
+            .env_clear()
+            .envs(coverage_environment())
+            .stdout(sink)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("cg-github-mcp failed"));
+    }
+}
