@@ -586,7 +586,7 @@ fn guarded_discovery_reports_late_revocation_and_rechecks_target_before_frames()
     // Each case revokes a different authority without changing the other.
     // This covers empty early rejection, factory callbacks before initialize,
     // completed handshake before list, and resource revocation after mapping.
-    for stage in ["early", "factory", "ready", "page", "mapping"] {
+    for stage in ["early", "factory", "ready", "preflight", "page", "mapping"] {
         let target_allowed = Arc::new(AtomicBool::new(stage != "early"));
         let resource_allowed = Arc::new(AtomicBool::new(true));
         let methods = Arc::new(Mutex::new(Vec::new()));
@@ -624,8 +624,15 @@ fn guarded_discovery_reports_late_revocation_and_rechecks_target_before_frames()
                 Err(Error::SessionDenied(ConnectorFailureCode::PermissionDenied))
             }
         }));
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
         let error = host
-            .discover_with_context_and_preflight(&target, &context, &|| Ok(()))
+            .discover_with_context_and_preflight(&target, &context, &|| {
+                if stage == "preflight" && attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                    return Err(Error::SessionDenied(ConnectorFailureCode::PermissionDenied)
+                        .failure(&context.correlation, ConnectorEffect::NotDispatched));
+                }
+                Ok(())
+            })
             .unwrap_err();
         let sent = methods.lock().unwrap();
         if matches!(stage, "early" | "factory") {

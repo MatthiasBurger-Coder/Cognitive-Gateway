@@ -534,9 +534,11 @@ def revoke_semantics_during_claim(scope, admission_file, client, release, root):
             config = json.loads(original)
             profile = config['mappings'][0]['sessions']['semantic_clarification']
             profile['target'] = profile['capture']['relevant_facts'][1]['value']['value']
-            temporary = admission_file.with_suffix('.next')
-            temporary.write_bytes(before.encoded(config))
-            temporary.replace(admission_file)
+            # Keep the replacement private so the test revokes semantics,
+            # without also invalidating the trusted file permissions.
+            with tempfile.NamedTemporaryFile(dir=admission_file.parent, delete=False) as staged:
+                staged.write(before.encoded(config))
+            Path(staged.name).replace(admission_file)
             rejected = pending.result(timeout=30)
             assert rejected['diagnostics'] == [{'code': 'CG_STALE_REVISION'}], rejected
     finally:

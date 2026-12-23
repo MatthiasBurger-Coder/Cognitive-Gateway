@@ -1,5 +1,6 @@
 //! Operator-admitted EPIC-05 capture for a registered session goal.
 use super::{LocalSessionHost, SessionCheckpoint, SessionError};
+use crate::local_sessions::invalid_input;
 use gateway_application::{
     completeness::{CompletenessHost, CompletenessResult, CompletenessValidator, SemanticField},
     interpretation::{
@@ -65,7 +66,7 @@ impl SemanticClarificationPort for LocalSessionHost {
             };
             current.current_artifact_intent(text.as_str(), None)?;
         }
-        let at = i64::try_from(self.now_ms()? / 1000).map_err(|_| SessionError::InvalidInput)?;
+        let at = i64::try_from(self.now_ms()? / 1000).map_err(invalid_input)?;
         admission.evaluate(checkpoint, replies, UnixTimestamp::new(at))
     }
 }
@@ -116,22 +117,19 @@ impl SemanticAdmission {
                 return Err(SessionError::InvalidInput);
             }
             let mut answer = exemplar.clone();
-            answer.id = ReferenceId::new(reply.question.as_str())
-                .map_err(|_| SessionError::InvalidInput)?;
+            answer.id = ReferenceId::new(reply.question.as_str()).map_err(invalid_input)?;
             answer.tier = InterpretationTier::CurrentInput;
             answer.source = binding.input.clone();
             answer.span = Some(span);
             answer.required_pin = true;
             answer.supersedes = None;
             answer.provenance = Provenance::new(
-                ProvenanceId::new(reply.question.as_str())
-                    .map_err(|_| SessionError::InvalidInput)?,
+                ProvenanceId::new(reply.question.as_str()).map_err(invalid_input)?,
                 SourceKind::Caller,
-                SourceId::new(checkpoint.owner.principal.as_str())
-                    .map_err(|_| SessionError::InvalidInput)?,
+                SourceId::new(checkpoint.owner.principal.as_str()).map_err(invalid_input)?,
                 reply.pending.id.as_str(),
             )
-            .map_err(|_| SessionError::InvalidInput)?;
+            .map_err(invalid_input)?;
             capture.relevant_facts.push(answer);
         } else if !replies.is_empty() {
             return Err(SessionError::InvalidInput);
@@ -150,16 +148,8 @@ impl SemanticAdmission {
         };
         let host = AdmittedCapture { capture, field };
         let lookup = CapturedInterpretationLookup::default();
-        let context =
-            InterpretationContext::admit(host.capture.clone(), &host, at).map_err(|error| {
-                match error {
-                    InterpretationError::Scope => SessionError::ScopeDenied,
-                    InterpretationError::Expired | InterpretationError::ChangedBasis => {
-                        SessionError::StaleRevision
-                    }
-                    _ => SessionError::InvalidInput,
-                }
-            })?;
+        let context = InterpretationContext::admit(host.capture.clone(), &host, at)
+            .map_err(admission_error)?;
         let result = CompletenessValidator {
             resolver: DeterministicInterpretationResolver {
                 host: &host,
@@ -173,7 +163,7 @@ impl SemanticAdmission {
             std::slice::from_ref(&host.field),
             at,
         )
-        .map_err(|_| SessionError::InvalidInput)?;
+        .map_err(invalid_input)?;
         if result.is_complete() && replies.is_empty() {
             return Err(SessionError::InvalidInput);
         }
@@ -233,5 +223,27 @@ impl CompletenessHost for AdmittedCapture {
         self.authenticate(binding).is_ok()
             && revision == &binding.host_basis.digest
             && fields == std::slice::from_ref(&self.field)
+    }
+}
+
+fn admission_error(error: InterpretationError) -> SessionError {
+    match error {
+        InterpretationError::Scope => SessionError::ScopeDenied,
+        InterpretationError::Expired | InterpretationError::ChangedBasis => {
+            SessionError::StaleRevision
+        }
+        _ => SessionError::InvalidInput,
+    }
+}
+
+#[test]
+fn admission_errors_keep_scope_and_stale_basis_distinct_from_malformed_input() {
+    use InterpretationError::*;
+    assert_eq!(admission_error(Scope), SessionError::ScopeDenied);
+    for error in [Expired, ChangedBasis] {
+        assert_eq!(admission_error(error), SessionError::StaleRevision);
+    }
+    for error in [Admission, InvalidCapture, InvalidQuery] {
+        assert_eq!(admission_error(error), SessionError::InvalidInput);
     }
 }

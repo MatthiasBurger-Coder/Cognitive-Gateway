@@ -374,11 +374,27 @@ fn real_cpu_adapter_uses_governed_sources_separate_training_and_held_out_test() 
     strict.parameters.insert("ml_profile".into(),serde_json::json!({"task":"binary-classification","version":1,"floors":{"f1":1},"ceilings":{"brier":0},"max_regression":0}).to_string());
     // Changed recipe binding is rejected before attempting evaluation.
     assert!(adapter.evaluate(&run, &strict, &test).is_err());
+    let evaluation = root.join(
+        qualified
+            .evaluation()
+            .evidence
+            .as_str()
+            .trim_start_matches("sha256-"),
+    );
+    std::fs::write(&evaluation, b"tampered").unwrap();
+    assert!(matches!(
+        adapter.evaluate(&run, &recipe, &test),
+        Err(LearningError::Unverified)
+    ));
     std::fs::write(
         root.join(run.candidate.artifact_digest.as_str()),
         b"corrupt",
     )
     .unwrap();
+    assert!(matches!(
+        adapter.train(&job, &recipe, &training),
+        Err(LearningError::Unverified)
+    ));
     assert!(adapter.artifact(&run.candidate).is_err());
     assert!(adapter.artifact(&model(99)).is_err());
     std::fs::remove_dir_all(root).unwrap();
@@ -561,6 +577,23 @@ fn durable_cpu_release_restart_inference_supersession_and_rollback() {
         let proposal = inference.infer(&request).unwrap();
         assert_eq!(proposal.proposal["label"], 1);
         assert_eq!(proposal.provenance.model_version, "2");
+        let separate = root.join("isolated-inference");
+        std::fs::create_dir(&separate).unwrap();
+        let isolated = gateway_daemon::cpu_learning::CpuReleaseInference {
+            releases: &releases,
+            authority: &auth,
+            artifacts: separate.clone(),
+            process: adapter.process.clone(),
+        };
+        assert_eq!(
+            isolated.infer(&request).unwrap_err(),
+            LocalInferenceError::Unavailable
+        );
+        std::fs::write(separate.join(first.artifact_digest.as_str()), b"tampered").unwrap();
+        assert_eq!(
+            isolated.infer(&request).unwrap_err(),
+            LocalInferenceError::InvalidProposal
+        );
         let altered_script = root.join("altered-predictor.py");
         std::fs::write(&altered_script, b"print('changed runtime')").unwrap();
         let altered_inference = gateway_daemon::cpu_learning::CpuReleaseInference {
@@ -756,16 +789,15 @@ fn durable_cpu_release_restart_inference_supersession_and_rollback() {
     let raw = serde_json::to_string(&bad).unwrap();
     use sha2::{Digest, Sha256};
     let checksum = format!("{:x}", Sha256::digest(raw.as_bytes()));
-    client
-        .execute(
-            "UPDATE cg_cognitive_journals SET payload=$1,digest=$2",
-            &[&raw, &checksum],
-        )
-        .unwrap();
+    assert_eq!(client.execute(
+        "UPDATE cg_cognitive_journals SET payload=$1,digest=$2 WHERE scope=$3 AND kind='model-releases-v1'",
+        &[&raw, &checksum, &scope().as_str()],
+    ).unwrap(), 1);
     assert_eq!(releases.active(&auth), Err(LearningError::ScopeMismatch));
-    client
-        .execute("UPDATE cg_cognitive_journals SET digest='corrupt'", &[])
-        .unwrap();
+    assert_eq!(client.execute(
+        "UPDATE cg_cognitive_journals SET digest='corrupt' WHERE scope=$1 AND kind='model-releases-v1'",
+        &[&scope().as_str()],
+    ).unwrap(), 1);
     assert_eq!(releases.active(&auth), Err(LearningError::Storage));
     let store =
         gateway_daemon::cognitive_store::CognitiveStore::connect(&connection, scope()).unwrap();

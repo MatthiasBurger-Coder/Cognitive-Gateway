@@ -41,6 +41,38 @@ pub(super) fn retained(
     {
         return Err(SessionError::StaleRevision);
     }
+    validate_reads(&actual, &defs)?;
+    let goal = cp.goal.as_connector().ok_or(SessionError::InvalidState)?;
+    let proof = ClosedLoop::verify_retained(
+        actual.execution()?,
+        goal.scope().clone(),
+        goal.intent().clone(),
+        actual.readset(),
+        target::rules(&defs)?,
+    )
+    .map_err(crate::local_sessions::invalid_interaction)?;
+    let latest_host = access.current()?;
+    defs.validate_current_metadata(&latest_host)?;
+    let latest_repository = access.selected_repository(&latest_host)?;
+    if latest_repository.load(&cp.owner, &cp.snapshot.session)? != current
+        || repository.load(&cp.owner, &cp.snapshot.session)? != current
+        || now_ms()? >= cp.budget.deadline_ms
+    {
+        return Err(SessionError::StaleRevision);
+    }
+    // Re-decode age and immutable identity at the end, rather than trusting a
+    // Fresh label retained from the original acquisition.
+    let latest = load_pre_execution_goal(&repository, cp, now_ms()?)?;
+    if latest.readset().digest() != actual.readset().digest() {
+        return Err(SessionError::StaleRevision);
+    }
+    Ok(proof)
+}
+
+pub(super) fn validate_reads(
+    actual: &PreExecutionGoalData,
+    defs: &super::definitions::ReadonlyDefinitions,
+) -> Result<(), SessionError> {
     for read in actual.reads() {
         let declared = defs
             .runtime
@@ -67,7 +99,7 @@ pub(super) fn retained(
             step: defs.native.step.clone(),
             execution: actual.binding().execution.clone(),
             correlation: NonEmptyText::new(&read.read_request.correlation)
-                .map_err(|_| SessionError::InvalidInteraction)?,
+                .map_err(crate::local_sessions::invalid_interaction)?,
         };
         if ConnectorRequestIdentity::from_request(&request)? != read.read_request {
             return Err(SessionError::StaleRevision);
@@ -99,29 +131,5 @@ pub(super) fn retained(
             return Err(SessionError::InvalidInteraction);
         }
     }
-    let goal = cp.goal.as_connector().ok_or(SessionError::InvalidState)?;
-    let proof = ClosedLoop::verify_retained(
-        actual.execution()?,
-        goal.scope().clone(),
-        goal.intent().clone(),
-        actual.readset(),
-        target::rules(&defs)?,
-    )
-    .map_err(|_| SessionError::InvalidInteraction)?;
-    let latest_host = access.current()?;
-    defs.validate_current_metadata(&latest_host)?;
-    let latest_repository = access.selected_repository(&latest_host)?;
-    if latest_repository.load(&cp.owner, &cp.snapshot.session)? != current
-        || repository.load(&cp.owner, &cp.snapshot.session)? != current
-        || now_ms()? >= cp.budget.deadline_ms
-    {
-        return Err(SessionError::StaleRevision);
-    }
-    // Re-decode age and immutable identity at the end, rather than trusting a
-    // Fresh label retained from the original acquisition.
-    let latest = load_pre_execution_goal(&repository, cp, now_ms()?)?;
-    if latest.readset().digest() != actual.readset().digest() {
-        return Err(SessionError::StaleRevision);
-    }
-    Ok(proof)
+    Ok(())
 }

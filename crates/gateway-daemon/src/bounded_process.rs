@@ -21,6 +21,9 @@ pub enum ProcessError {
     Failed,
     Output,
 }
+fn unavailable(_: std::io::Error) -> ProcessError {
+    ProcessError::Unavailable
+}
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -61,18 +64,12 @@ impl BoundedProcess {
             directory.mode(0o700);
             directory
         };
-        directory
-            .create(&path)
-            .map_err(|_| ProcessError::Unavailable)?;
+        directory.create(&path).map_err(unavailable)?;
         let _cleanup = Cleanup(path.clone());
-        let mut stdin =
-            File::create(path.join("input.json")).map_err(|_| ProcessError::Unavailable)?;
-        stdin
-            .write_all(input)
-            .map_err(|_| ProcessError::Unavailable)?;
-        let stdin = File::open(path.join("input.json")).map_err(|_| ProcessError::Unavailable)?;
-        let stdout =
-            File::create(path.join("output.json")).map_err(|_| ProcessError::Unavailable)?;
+        let mut stdin = File::create(path.join("input.json")).map_err(unavailable)?;
+        stdin.write_all(input).map_err(unavailable)?;
+        let stdin = File::open(path.join("input.json")).map_err(unavailable)?;
+        let stdout = File::create(path.join("output.json")).map_err(unavailable)?;
         let budget = crate::sandbox::Budget {
             wall: std::time::Duration::from_millis(wall_ms),
             memory: memory_bytes,
@@ -93,7 +90,7 @@ impl BoundedProcess {
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::null())
             .status()
-            .map_err(|_| ProcessError::Unavailable)?;
+            .map_err(unavailable)?;
         eprintln!("sandbox worker offline job={job} status={status}");
         if !status.success() {
             return Err(ProcessError::Failed);

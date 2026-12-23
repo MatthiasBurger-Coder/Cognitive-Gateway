@@ -141,6 +141,20 @@ class SessionFixture:
 
 @unittest.skipUnless(os.environ.get('CG_COGNITIVE_TEST_DATABASE'), 'requires disposable PostgreSQL test host')
 class SharedSessions(SessionFixture, unittest.TestCase):
+    def test_session_check_advertises_v2_and_malformed_authority_is_rejected(self):
+        self.configure(consent=True)
+        executable = str((existing.BIN / 'cg-local').resolve())
+        health = subprocess.run([executable, '--check', *self.launch], env=canonical.CHILD_ENV,
+                                capture_output=True, timeout=30, check=True)
+        self.assertEqual(json.loads(health.stdout)['session_schema_version'], '2.0')
+        request = self.root / 'invalid-authority.json'
+        request.write_text('{}')
+        result = subprocess.run([executable, '--operation', 'session.authority',
+                                 '--request', str(request), *self.launch],
+                                env=canonical.CHILD_ENV, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)['diagnostics'], [{'code': 'CG_INVALID_INPUT'}])
+
     def test_scoped_result_is_discoverable_and_read_only(self):
         self.configure(consent=True)
         client = self.client()

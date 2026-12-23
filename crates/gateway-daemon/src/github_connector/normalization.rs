@@ -129,3 +129,12 @@ impl ConnectorResultNormalizer for GitHubResultNormalizer {
             .normalize(dispatch, source, mapping, result)
     }
 }
+
+#[test]
+fn normalization_reader_cannot_fetch_even_a_valid_issue() {
+    let connector = GitHubConnector::new("owner/repo", NoIo).unwrap();
+    assert!(matches!(
+        connector.call("github.issue.read", &serde_json::json!({"number":233})),
+        Err(Failure::Unavailable)
+    ));
+}

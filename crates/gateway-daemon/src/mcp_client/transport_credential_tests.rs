@@ -105,6 +105,19 @@ fn resolver_reload_is_profile_scoped_and_missing_profiles_fail_closed() {
 }
 
 #[test]
+fn redactor_fails_closed_when_value_or_match_budgets_are_exhausted() {
+    let at_limit = "x".repeat(65_536);
+    let valid = SecretRedactor::new([at_limit.as_str()]);
+    assert_eq!(valid.redact("public"), "public");
+    let oversized = SecretRedactor::new([at_limit.as_str(), "x"]);
+    assert_eq!(oversized.redact("public"), "[REDACTED]");
+    let too_many = SecretRedactor::new(["x"; 65]);
+    assert_eq!(too_many.redact("public"), "[REDACTED]");
+    let repeated = SecretRedactor::new(["x"]);
+    assert_eq!(repeated.redact(&"x ".repeat(8_193)), "[REDACTED]");
+}
+
+#[test]
 fn redactor_removes_canary_secrets_from_adapter_diagnostics() {
     let redactor = SecretRedactor::new(["token-abc", "password xyz"]);
     let safe = redactor.redact("authorization token-abc rejected; password xyz invalid");
@@ -163,6 +176,32 @@ fn credentialed_factory_denies_unlisted_tool_and_wrong_server() {
             )
             .code,
         ConnectorFailureCode::AuthenticationFailed
+    );
+}
+
+#[test]
+fn offline_launch_rejects_environment_and_missing_script_before_spawn() {
+    let path = std::env::current_dir().unwrap();
+    let mut config = StdioConfig {
+        policy: crate::sandbox::ProcessPolicy::Offline,
+        executable: path.join("unused"),
+        arguments: vec!["script".into()],
+        directory: path,
+        environment: [("LANG".into(), "C".into())].into_iter().collect(),
+    };
+    let context = CallContext::new(
+        NonEmptyText::new("offline-launch").unwrap(),
+        std::time::Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        config.open(&context, &Limits::default()).err(),
+        Some(Error::Configuration)
+    );
+    config.environment.clear();
+    config.arguments.clear();
+    assert_eq!(
+        config.open(&context, &Limits::default()).err(),
+        Some(Error::Configuration)
     );
 }
 

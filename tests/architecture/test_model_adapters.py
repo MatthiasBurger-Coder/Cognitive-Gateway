@@ -44,9 +44,23 @@ class ModelAdaptersArchitecture(unittest.TestCase):
             'CG-16 retrieval pipeline coverage gate',
         })
         for gate in integration_gates:
-            # PostgreSQL tests remain included; external live endpoints require
-            # the separate explicit profile rather than a general CI runner.
+            # The durable recovery fixtures deliberately corrupt their own journals.
+            # Keep each coverage epoch separate from the final release evidence.
+            self.assertIn('python3 tests/scripts/cognitive-test-host.py -- '
+                          'tests/scripts/with-coverage-env.sh cargo llvm-cov', gate['command'])
             self.assertIn('--include-ignored --skip live_adapter_profile', gate['command'])
+            self.assertEqual(gate['command'].count('--skip '), 4)
+            self.assertIn('--skip natural_language::transport::qualification::registration', gate['command'])
+            for case in ('verified_pool_lifecycle', 'runtime_rechecks_schema_and_rejects_migration_login'):
+                self.assertIn(f'--skip database::tests::{case}', gate['command'])
+        # The registration helper needs the qualification driver's private stdin.
+        driver = (ROOT / 'tests/codex-local/qualify_text.py').read_text()
+        self.assertIn('natural_language::transport::qualification::registration', driver)
+        workflow = (ROOT / '.github/workflows/rust.yml').read_text()
+        self.assertIn('database::tests::runtime_rechecks_schema_and_rejects_migration_login -- --ignored --exact', workflow)
+        self.assertIn('python3 tests/scripts/test-database-tls.py', workflow)
+        tls = (ROOT / 'tests/scripts/test-database-tls.py').read_text()
+        self.assertIn('database::tests::verified_pool_lifecycle', tls)
         registry_gate = next(g for g in integration_gates
                              if g['name'] == 'CG-03 registry CLI coverage gate')
         self.assertIn('--fail-under-lines 95', registry_gate['command'])

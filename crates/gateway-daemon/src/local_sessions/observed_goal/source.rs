@@ -5,6 +5,7 @@ use super::{
     read_association::*,
 };
 use crate::codex_workspace::LocalCodexHost;
+use crate::local_sessions::invalid_input;
 use crate::mcp_client::{
     Error, ProtocolResult,
     normalization::*,
@@ -86,7 +87,7 @@ impl GoalSource {
                 .id()
                 .as_str(),
         )
-        .map_err(|_| SessionError::InvalidInput)
+        .map_err(invalid_input)
     }
     pub(super) fn install_association(
         &self,
@@ -219,9 +220,9 @@ impl GoalSource {
             .filter(|d| d.request == *request)
             .ok_or(SessionError::InvalidState)?;
         gateway_application::connector_results::ConnectorResult::new(dispatch, observation.clone())
-            .map_err(|_| SessionError::InvalidInput)?
+            .map_err(invalid_input)?
             .batch()
-            .map_err(|_| SessionError::InvalidInput)
+            .map_err(invalid_input)
     }
     pub(super) fn global_consent_required(&self) -> Result<bool, SessionError> {
         let host = self.current_host()?;
@@ -284,7 +285,7 @@ impl GoalSource {
             policy_revision: self.defs.runtime.policy.digest.clone(),
             consent_receipt: None,
             budget_reservation: NonEmptyText::new(self.view.allocation().reservation_id().as_str())
-                .map_err(|_| SessionError::InvalidInput)?,
+                .map_err(invalid_input)?,
             deadline: UnixTimestamp::new(
                 (self
                     .checkpoint
