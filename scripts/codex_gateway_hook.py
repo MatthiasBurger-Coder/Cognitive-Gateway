@@ -710,13 +710,8 @@ def installed_ordinary(options, prompt):
         return None
     if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
         return None
-    if enabled.get("prompt_scope") == "all-ordinary":
-        return directory
-    # Older installs opted in only for prompts naming project resources.
-    words = {word.strip(".") for word in re.findall(r"[\w.-]+", prompt)}
-    if not any(a["label"] in words for a in profile["capture"]["aliases"]):
-        return None
-    return directory
+    # Legacy markers do not authorize sending arbitrary prompts to Qwen.
+    return directory if enabled.get("prompt_scope") == "all-ordinary" else None
 
 
 def focus_digest(*values):
@@ -832,12 +827,16 @@ class FocusTurn:
         return update_focus(self.path, commit)
 
 
-def forget_focus(event):
-    """An intervening inspection or oversized turn must not bridge two requests."""
+def forget_focus(event, options=None):
+    """Invalidate existing state even when the overlay no longer passes admission."""
     try:
-        _, _, options = launcher()
-        directory = installed_ordinary(options, "")
-        if directory and event.get("session_id"):
+        if options is None:
+            _, _, options = launcher()
+        directory = Path(options["--admission"]).parent / "ordinary"
+        if directory.resolve() != directory or not directory.is_dir():
+            return
+        st = directory.stat()
+        if st.st_uid == os.getuid() and not st.st_mode & 0o077 and event.get("session_id"):
             path = directory / ("focus-" + focus_digest(event["session_id"]) + ".json")
             if path.exists():
                 update_focus(path, lambda state: state.update(current=None, focus=None))
@@ -854,6 +853,13 @@ def prompt_context(prompt, event=None):
         ordinary = installed_ordinary(options, prompt)
     except OPTIONAL_ERRORS:
         ordinary = None
+    focus = None
+    if event:
+        marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
+        if marker.get("conversation_focus") and marker.get("prompt_scope") == "all-ordinary":
+            focus = FocusTurn(ordinary, options, event, marker)
+        else:
+            forget_focus(event, options)
     binary = ordinary / "cg-prompt" if ordinary else cg.with_name("cg-prompt")
     if not binary.is_file() or binary.resolve() != binary:
         return None
@@ -866,11 +872,7 @@ def prompt_context(prompt, event=None):
         for key in ("CG_MODEL_TOKEN_FILE", "CG_MODEL_TRUSTED_ORIGIN")
         if key in os.environ
     }
-    focus = None
     if ordinary:
-        marker = json.loads((ordinary / "enabled.json").read_bytes())
-        if event and marker.get("conversation_focus") and marker.get("prompt_scope") == "all-ordinary":
-            focus = FocusTurn(ordinary, options, event, marker)
         args = list(args)
         args[args.index("--admission") + 1] = str(ordinary / "admission.json")
         env = dict(CG_PROMPT_ORDINARY="1", CG_MODEL_TOKEN_FILE=str(ordinary / "token"),
@@ -948,7 +950,7 @@ def valid_advisory(item, issues):
         return intent == "restriction" and bool(limits)
     if ref == "conversation" and intent == "question":
         return not limits
-    return ref in ("conversation", "unknown_target") and intent in (
+    return ref in ("conversation", "unknown_target", "ambiguous_target") and intent in (
         "inspect", "analyze", "optimize", "asks_json"
     )
 

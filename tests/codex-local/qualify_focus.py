@@ -43,6 +43,27 @@ class InstalledFocus(unittest.TestCase):
               item.get("focus_target", "-"), item.get("restrictions", []), flush=True)
         return item
 
+    def test_installed_ordinary(self):
+        for n, (prompt, intent, reference) in enumerate([
+                ("Wenn ich das hier eingebe, was kommt dann raus?", "question", "conversation"),
+                ("Wie meinst du das?", "question", "conversation"),
+                ("Mach das schneller.", "optimize", "conversation"),
+                ("Implementiere #517.", "implement", "issue"),
+                ("Warum funktioniert das nicht?", "analyze", "conversation"),
+                ("Ohne Push!", "restriction", "current_task"),
+                ("What do you mean by that?", "question", "conversation"),
+                ("Why does this fail?", "analyze", "conversation"),
+                ("Please implement #932.", "implement", "issue"),
+                ("Without pushing.", "restriction", "current_task"),
+                ("Without pushing?", "question", "unspecified"),
+                ("Inspect invented.", "inspect", "unknown_target")]):
+            with self.subTest(prompt=prompt):
+                status = "interpreted" if reference == "unspecified" else "clarification"
+                limits = ["no-push"] if intent == "restriction" else []
+                self.assertEqual(self.send(n, prompt), dict(status=status, intent=intent,
+                                 reference=reference, restrictions=limits))
+        self.assertEqual(self.send(12, "Delete projection."), {"status": "unsupported"})
+
     def test_installed_turns(self):
         hook = runpy.run_path(str(HOOK))
         _, _, options = hook["launcher"]()
@@ -80,6 +101,16 @@ class InstalledFocus(unittest.TestCase):
             if intent:
                 self.assertEqual(item["intent"], intent)
                 self.assertEqual(item["restrictions"], ["no-push"] if intent == "restriction" else [])
+
+        for n, conflict, followup in [(19, "Analysiere projection und plan.", de),
+                                      (23, "Analyze projection and plan.", en)]:
+            with self.subTest(followup=followup):
+                self.assertEqual(self.send(n, source)["status"], "proposed")
+                self.assertEqual(self.send(n + 1, followup, "B")["status"], "clarification")
+                self.assertNotEqual(self.send(n + 2, conflict)["status"], "proposed")
+                self.assertEqual(self.send(n + 3, followup), dict(
+                    status="clarification", intent="optimize", reference="conversation",
+                    restrictions=["no-push"]))
 
 
 if __name__ == "__main__":

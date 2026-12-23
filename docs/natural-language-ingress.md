@@ -56,13 +56,15 @@ pinned extractor. The helper can return the following outcomes.
 | Implementiere #517. | clarification | implement | issue | none |
 | Ohne Push! | clarification | restriction | current_task | no-push |
 | Inspect invented. | clarification | inspect | unknown_target | none |
+| Inspect payments without pushing. (two admitted matches) | clarification | inspect | ambiguous_target | no-push |
 
 These are closed labels outside the validated IR contract. The issue
 number stays in the source-derived `issues` list. No issue lookup occurs.
 These examples assume no admitted conversation focus. The installed
 profile contains no chat history or current task state.
 Ask for the missing referent when needed. A project alias alone cannot
-supply it. Ambiguity can yield a bare clarification. Unsupported operations
+supply it. Multiple matches retain the source action and restrictions.
+An unclear utterance can still yield a bare clarification. Unsupported operations
 can yield `unsupported`. Service failures and invalid evidence omit the
 interpretation. Ordinary work continues in each case.
 
@@ -94,23 +96,20 @@ remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognit
 ### Project installation alongside an existing rewrite service
 
 For an installed WSL launcher without a `natural_language` mapping,
-`python3 -I scripts/install_codex_ordinary.py` creates a private copy
+`python3 -I scripts/install_codex_ordinary.py --all-ordinary` creates a private copy
 of the admission with an advisory profile. The installer expects a qualified
 local service on port 18093 and a private `ordinary/` directory beside
 the original admission containing `cg-prompt`, `token` and
 `state/registry.json`. It never changes the MCP admission or installs grants.
 
-The hook checks launcher identity and both admission digests. By default
-the installation selects this profile only for whole, case-sensitive
-resource names (`plan`, `process`, `rules`, `projection`). Existing
-installations retain that scope. To include ordinary prompts without a
-known name, run `python3 -I scripts/install_codex_ordinary.py --all-ordinary`.
-This sets `prompt_scope` to `all-ordinary` in the private marker. Eligible
-prompts up to 4096 UTF-8 bytes now go to the local service on port 18093
+The hook checks launcher identity and both admission digests. The installer
+requires explicit opt-in and sets `prompt_scope` to `all-ordinary` in the
+private marker. Legacy markers without this scope fall back to ordinary
+processing until you opt in again. A resource name cannot enable inference.
+Eligible prompts up to 4096 UTF-8 bytes go to the local service on port 18093
 even for unrelated questions. The credential check still applies. Keep
 secrets out of prompts. Installation requires a current project artifact
-for the registered shape. Rerun without the flag to restore named prompts
-only. Review the project references and rerun the installer
+for the registered shape. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
 
@@ -146,7 +145,10 @@ Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
 4. The hook rechecks scope and rejects superseded completions. A new named
    request can replace focus. A follow-up cannot renew it. Validity ends
    after one turn or five minutes, sooner if the source expires. Inspections
-   and oversized prompts clear the pending focus. Replays consume any pending
+   and oversized prompts clear the pending focus. If the private directory
+   remains accessible, fallback turns also clear pending focus and cancel
+   outstanding proposals even when the overlay fails admission.
+   Replays consume any pending
    focus and cannot set a new one. The private file retains hashed turn IDs
    for replay detection, with a limit of 4096 per conversation. At the limit
    ordinary work continues without focus. Expired records are discarded on
@@ -165,7 +167,30 @@ checkout to exercise the installed profile with synthetic Codex events
 and real inference. This checks hook output. Receiver verification belongs
 to #519.
 
+On 2026-12-23 the installed Qwen3 1.7B profile passed all 13 ordinary
+events in `InstalledFocus.test_installed_ordinary` and the 18 focus events.
+All six German examples from #532 requested clarification while preserving
+intent. Only `Ohne Push!` added a restriction. The English question
+`Without pushing?` added none. `Delete projection.` returned `unsupported`.
+The hook SHA-256 was `44e9b9f722840aa1db760958cab7cf3bc319e52d31c6b54cc7c7d86a23d3da6d`.
+The helper, model and template matched the December 22 digests below.
+These results cover advisory output only.
+
 #### Installed focus evidence for [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514) and [#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
+
+On 2026-12-23 from 13:04:29 to 13:04:59 UTC the working tree based on
+`35ed035475d4835cb414f26d049298b9d2f5af98` passed 13 ordinary and 26
+focus events with the installed Qwen profile. The hook SHA-256 was
+`7e25e3a6b58f3cb97b0202fd49aea4914cca7fc1a88476d8d9f3b6b07b5de8ca`.
+The helper, model and template matched the December 22 digests below.
+The first 18 focus events reproduced the table below. A1 → A3 and A5 → A6
+proposed improving projection performance with `no-push` in German and
+English respectively. A19 and A23 named projection again. B20 and B24
+asked for clarification in the other session. A21 and A25 named both
+projection and plan and required clarification. A22 and A26 retained
+`no-push` and requested a target. All responses contained only advisory
+context. Revision changes and interrupted admissions were tested with
+isolated hook fixtures. The installed admission remained unchanged.
 
 On 2026-12-22 from 20:41:53 to 20:42:03 UTC, the WSL hook at
 `f41d7691b25721fafc2107fc1e99c1160651519f` passed the 18 synthetic

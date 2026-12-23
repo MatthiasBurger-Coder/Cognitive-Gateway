@@ -211,10 +211,10 @@ class GatewayHookTests(unittest.TestCase):
         for path in (base, overlay, marker, directory / "token", directory / "cg-prompt"):
             path.touch()
             path.chmod(0o600)
-        self.assertEqual(hook.installed_ordinary(options, "Analyze plan."), directory)
+        self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
         self.assertIsNone(hook.installed_ordinary(options, "Analyze planning."))
         marker.write_text(json.dumps(dict(json.loads(marker.read_text()), prompt_scope="all-ordinary")))
-        for prompt in ("Analyze planning.", "Wie meinst du das?", "Implement #517."):
+        for prompt in ("Analyze plan.", "Analyze planning.", "Wie meinst du das?", "Implement #517."):
             self.assertEqual(hook.installed_ordinary(options, prompt), directory)
         self.assertIsNone(hook.installed_ordinary(options, "ä" * 2049))
         with patch.object(hook.time, "time", return_value=capture["expires_at"]):
@@ -227,6 +227,8 @@ class GatewayHookTests(unittest.TestCase):
 
     def focus_fixture(self):
         self.options = {"--admission": str(self.root / "base")}
+        self.root = self.root / "ordinary"
+        self.root.mkdir(mode=0o700)
         capture = dict(expires_at=4_000_000_000, aliases=[
             dict(label=name, kind="ARTIFACT", fact=dict(valid_until=4_000_000_000,
                  value=dict(value=dict(reference=dict(id=name))))) for name in ("plan", "projection")])
@@ -282,6 +284,30 @@ class GatewayHookTests(unittest.TestCase):
             hook.forget_focus(dict(session_id="private-session"))
         self.assertIsNone(self.turn(9).previous)
 
+    def test_intervening_fallback_invalidates_pending_and_inflight_focus(self):
+        self.focus_fixture()
+        event = dict(self.event, session_id="private-session", turn_id="2")
+        with patch.object(hook, "launcher", return_value=(self.root.parent / "cg", [], self.options)), \
+                patch.object(hook, "installed_ordinary", return_value=None):
+            self.turn(1).finish("Analyze projection.", self.item)
+            self.assertIsNone(hook.prompt_context("Check plan.", event))
+            pending = self.turn(3)
+            self.assertIsNone(pending.previous)
+            hook.prompt_context("Check plan.", dict(event, turn_id="4"))
+            self.assertFalse(pending.finish("Analyze projection.", self.item))
+            self.assertIsNone(self.turn(5).previous)
+
+    def test_focus_does_not_cross_revision_changes(self):
+        self.focus_fixture()
+        for n, prompt in enumerate(("Mach das schneller, ohne Push!", "Make it faster without pushing.")):
+            self.assertTrue(self.turn(2*n).finish("Analyze projection.", self.item))
+            path = self.root / "admission.json"
+            raw = json.dumps(dict(json.loads(path.read_bytes()), revision=n)).encode()
+            path.write_bytes(raw)
+            self.marker["overlay_sha256"] = hook.hashlib.sha256(raw).hexdigest()
+            (self.root / "enabled.json").write_text(json.dumps(self.marker))
+            self.assertIsNone(self.turn(2*n + 1).admission(prompt))
+
     def test_focus_confirmation_requires_an_explicit_unique_admitted_source(self):
         self.focus_fixture()
         turn = self.turn(1)
@@ -325,6 +351,8 @@ class GatewayHookTests(unittest.TestCase):
         self.assertIn("preserve-api", rendered)
         hint = dict(status="clarification", intent="question", reference="conversation", restrictions=[])
         self.assertIn("conversation", hook.render_outline(dict(brief, interpretation=hint)))
+        ambiguous = dict(hint, intent="inspect", reference="ambiguous_target", restrictions=["no-push"])
+        self.assertIn("ambiguous_target", hook.render_outline(dict(brief, interpretation=ambiguous)))
         for change in (dict(status="validated"), dict(reference="trusted"),
                        dict(restrictions=["no-push"]), dict(target="invented")):
             self.assertIsNone(hook.render_outline(dict(brief, interpretation={**hint, **change})))

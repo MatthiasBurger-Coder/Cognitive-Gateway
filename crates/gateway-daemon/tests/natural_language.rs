@@ -418,19 +418,21 @@ fn ordinary_speech_acts_keep_unresolved_references_and_explicit_restrictions() {
 
 #[test]
 fn unclear_targets_need_clarification_and_invented_proposals_fail_closed() {
-    for (text, answer, ambiguous) in [
-        (
-            "Prüfe.",
-            json!({"action":"unknown","target":null,"ambiguous":true}),
-            false,
-        ),
-        ("Inspect payments.", proposal("inspect", "payments"), true),
-    ] {
-        assert!(matches!(
-            ordinary(text, answer, ambiguous),
-            Ok(candidate::CandidateOutcome::ClarifyTarget)
-        ));
-    }
+    let answer = json!({"action":"unknown","target":null,"ambiguous":true});
+    assert!(matches!(
+        ordinary("Prüfe.", answer, false),
+        Ok(candidate::CandidateOutcome::ClarifyTarget)
+    ));
+    let Ok(candidate::CandidateOutcome::Advisory(hint)) = ordinary(
+        "Inspect payments without pushing.",
+        proposal("inspect", "payments"),
+        true,
+    ) else {
+        panic!("ambiguous evidence must retain source intent");
+    };
+    assert_eq!(hint.intent, "inspect");
+    assert_eq!(hint.reference, "ambiguous_target");
+    assert_eq!(hint.restrictions, ["no-push"]);
     for (text, answer) in [
         ("Inspect payments.", proposal("inspect", "B")),
         ("Inspect thepayments.", proposal("inspect", "payments")),

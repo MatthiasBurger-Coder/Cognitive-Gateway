@@ -276,7 +276,8 @@ class LiveCandidate(CandidateFixture, unittest.TestCase):
         fact['value']['value']['reference']['id'] = 'other'
         aliases.append(alternative)
         self.save()
-        self.assertEqual(self.interpretation('Analyze payments.'), {'status': 'clarification'})
+        self.assertEqual(self.interpretation('Analyze payments.'), dict(
+            status='clarification', intent='analyze', reference='ambiguous_target', restrictions=[]))
         aliases.pop()
         self.profile['capture']['aliases'][0]['fact']['valid_until'] = 101
         self.save()
