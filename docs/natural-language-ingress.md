@@ -39,8 +39,35 @@ These are semantic requirements. Task 1.0 has no corresponding execution
 constraint kinds. Downstream validation must preserve both inputs and
 decline any execution mapping that cannot enforce them. A proposed task
 and its resolution basis carry no validated status, permission or session.
-The hook renders only an advisory `proposed` status, fixed goal, subject
-kind and restriction labels, or a clarification signal. Independent validation
+The hook renders a proposed task as `proposed` with a fixed goal, subject
+kind and restriction labels.
+
+[#532](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/532)
+adds advisory hints before alias resolution. After a successful local
+inference, bounded source rules supplement the named operations in the
+pinned extractor. The helper can return the following outcomes.
+
+| Input | Status | Intent | Reference | Restrictions |
+| --- | --- | --- | --- | --- |
+| What is a compiler? | interpreted | question | unspecified | none |
+| Wie meinst du das? | clarification | question | conversation | none |
+| Why does this not work? | clarification | analyze | conversation | none |
+| Mach das schneller, ohne Push! | clarification | optimize | conversation | no-push |
+| Implementiere #517. | clarification | implement | issue | none |
+| Ohne Push! | clarification | restriction | current_task | no-push |
+| Inspect invented. | clarification | inspect | unknown_target | none |
+| Inspect payments without pushing. (two admitted matches) | clarification | inspect | ambiguous_target | no-push |
+
+These are closed labels outside the validated IR contract. The issue
+number stays in the source-derived `issues` list. No issue lookup occurs.
+The installed capture contains no chat history or current task focus.
+Ask for the missing referent when needed. A project alias alone cannot
+supply it. Multiple matches retain the source action and restrictions.
+An unclear utterance can still yield a bare clarification. Unsupported operations
+can yield `unsupported`. Service failures and invalid evidence omit the
+interpretation. Ordinary work continues in each case.
+
+Independent validation
 (#517), full IR delivery (#518) and installed receiver qualification (#519)
 remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
 
@@ -68,16 +95,20 @@ remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognit
 ### Project installation alongside an existing rewrite service
 
 For an installed WSL launcher without a `natural_language` mapping,
-`python3 -I scripts/install_codex_ordinary.py` creates a private copy
+`python3 -I scripts/install_codex_ordinary.py --all-ordinary` creates a private copy
 of the admission with an advisory profile. The installer expects a qualified
 local service on port 18093 and a private `ordinary/` directory beside
 the original admission containing `cg-prompt`, `token` and
 `state/registry.json`. It never changes the MCP admission or installs grants.
 
-The hook checks launcher identity and both admission digests. Only current
-resource names (`plan`, `process`, `rules`, `projection`) occurring as
-whole, case-sensitive words select this profile. Other prompts retain the
-existing route. Review the project references and rerun the installer
+The hook checks launcher identity and both admission digests. The installer
+requires explicit opt-in and sets `prompt_scope` to `all-ordinary` in the
+private marker. Legacy markers without this scope fall back to ordinary
+processing until you opt in again. A resource name cannot enable inference.
+Eligible prompts up to 4096 UTF-8 bytes go to the local service on port 18093
+even for unrelated questions. The credential check still applies. Keep
+secrets out of prompts. Installation requires a current project artifact
+for the registered shape. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
 

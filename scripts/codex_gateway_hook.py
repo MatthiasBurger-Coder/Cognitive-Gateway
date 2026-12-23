@@ -710,11 +710,8 @@ def installed_ordinary(options, prompt):
         return None
     if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
         return None
-    # Keep unrelated prompts on their existing rewrite route.
-    words = {word.strip(".") for word in re.findall(r"[\w.-]+", prompt)}
-    if not any(a["label"] in words for a in profile["capture"]["aliases"]):
-        return None
-    return directory
+    # Legacy markers do not authorize sending arbitrary prompts to Qwen.
+    return directory if enabled.get("prompt_scope") == "all-ordinary" else None
 
 
 def prompt_context(prompt):
@@ -779,6 +776,27 @@ def prompt_context(prompt):
     return render_outline(response["result"])
 
 
+def valid_advisory(item, issues):
+    if set(item) != {"status", "intent", "reference", "restrictions"}:
+        return False
+    intent, ref, limits = item["intent"], item["reference"], item["restrictions"]
+    if limits not in ([], ["no-push"], ["preserve-api"], ["no-push", "preserve-api"]):
+        return False
+    if item["status"] == "interpreted":
+        return ref == "unspecified" and intent in ("question", "analyze") and not limits
+    if item["status"] != "clarification":
+        return False
+    if ref == "issue":
+        return intent == "implement" and len(issues) == 1 and not limits
+    if ref == "current_task":
+        return intent == "restriction" and bool(limits)
+    if ref == "conversation" and intent == "question":
+        return not limits
+    return ref in ("conversation", "unknown_target", "ambiguous_target") and intent in (
+        "inspect", "analyze", "optimize", "asks_json"
+    )
+
+
 def render_outline(brief):
     if not isinstance(brief, dict) or set(brief) - {
         "action_cues",
@@ -833,7 +851,10 @@ def render_outline(brief):
                 or item["restrictions"] not in ([], ["no-push"], ["preserve-api"], ["no-push", "preserve-api"])
             ):
                 return None
-        elif item not in ({"status": "clarification"}, {"status": "unverified"}):
+        elif isinstance(item, dict) and "intent" in item:
+            if not valid_advisory(item, issues):
+                return None
+        elif item not in ({"status": "clarification"}, {"status": "unverified"}, {"status": "unsupported"}):
             if (
                 not isinstance(item, dict)
                 or set(item) != {"status", "action", "subject_kind", "revision"}

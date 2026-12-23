@@ -122,7 +122,25 @@ fn describe(text: &str) -> Value {
             code = true;
             continue;
         }
-        for clause in section.to_lowercase().split(['.', '!', '?', ';', '\n']) {
+        for clause in section
+            .to_lowercase()
+            .split_inclusive(['.', '!', '?', ';', '\n'])
+        {
+            let question = clause.ends_with('?');
+            let diagnostic = question
+                && clause.split_whitespace().any(|w| {
+                    matches!(
+                        w,
+                        "funktioniert" | "klappt" | "work" | "work?" | "working?" | "working"
+                    )
+                })
+                && matches!(
+                    clause.split_whitespace().next(),
+                    Some("warum" | "why" | "wieso" | "weshalb")
+                );
+            if question && matches!(clause.trim(), "ohne push?" | "without pushing?") {
+                continue;
+            }
             let words = clause.split(|c: char| !c.is_alphanumeric() && c != '#');
             let mut negative = false;
             let mut previous_action = None;
@@ -135,6 +153,12 @@ fn describe(text: &str) -> Value {
                     "and" | "und" | "aber" | "but" | "sondern" | "stattdessen" | "instead"
                 ) {
                     previous_action = None;
+                }
+                if diagnostic
+                    && matches!(word, "nicht" | "not")
+                    && previous_action == Some("explain")
+                {
+                    continue;
                 }
                 if matches!(
                     word,
@@ -219,7 +243,7 @@ fn describe(text: &str) -> Value {
                     "dokumentiere" | "document" => "document",
                     "lösche" | "löschen" | "delete" | "remove" => "delete",
                     "commit" | "committe" => "commit",
-                    "push" | "pushe" | "pushen" => "push",
+                    "push" | "pushing" | "pushe" | "pushen" => "push",
                     "merge" | "mergen" => "merge",
                     "veröffentliche" | "publish" => "publish",
                     _ => continue,
@@ -245,6 +269,26 @@ fn describe(text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_questions_are_not_prohibitions() {
+        for text in [
+            "Warum funktioniert das nicht?",
+            "Why does this not work?",
+            "Ohne Push?",
+        ] {
+            let v = describe(text);
+            assert_eq!(v["constraint_cue"], false);
+            assert_eq!(v["negated_cues"], json!([]));
+        }
+        assert_eq!(
+            describe("Make it faster without pushing.")["negated_cues"],
+            json!(["push"])
+        );
+        let v = describe("Warum funktioniert das nicht? Ohne Push!");
+        assert_eq!(v["negated_cues"], json!(["push"]));
+        assert_eq!(v["action_cues"], json!(["explain"]));
+    }
 
     #[test]
     fn rejects_lost_negations_and_invented_references() {

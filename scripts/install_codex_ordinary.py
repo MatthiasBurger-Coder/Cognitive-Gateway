@@ -1,4 +1,5 @@
 """Install an advisory-only overlay for a qualified project-local Qwen service."""
+import argparse
 import hashlib
 import json
 import os
@@ -107,9 +108,14 @@ def install():
     mapping["natural_language"] = profile(mapping, source, model, int(time.time()))
     overlay = json.dumps(doc).encode()
     marker = dict(launch=options, admission_sha256=digest(source), overlay_sha256=digest(overlay))
+    marker["prompt_scope"] = "all-ordinary"
     write_private(directory / "admission.json", overlay)
     write_private(directory / "enabled.json", json.dumps(marker).encode())
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all-ordinary", action="store_true", required=True,
+                        help="Send eligible ordinary prompts to local Qwen even without a project name")
+    parser.parse_args()
     install()
