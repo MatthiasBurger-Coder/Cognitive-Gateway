@@ -118,7 +118,17 @@ to disable the profile immediately.
 [#517](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/517)
 covers IR2, IR3 and IR5 of
 [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
-Update the hook and helper together. With either installed ordinary mode,
+Update the hook and helper together. Before writing either overlay file,
+the installer calls `prompt.verify-delivery` with a synthetic prompt and
+empty proof, once with and once without a turn ID. Each call must accept
+the temporary admission and return exactly `{"verified":false}`. The
+check supplies no inference token. It leaves the installed executable
+unchanged. A local `worker_rejected` diagnostic means exit 2 during
+launch or input handling. Other nonzero exits produce `worker_failed`.
+The hook discards stderr and retains the public `service_unavailable`
+fallback. See the [installation incident](incident-resolutions/RCA519.md).
+
+With either installed ordinary mode,
 the hook reserves the session and turn under the private file lock described
 below. It hashes the scope, turn, original UTF-8 input digest and a fresh
 nonce into a request ID. The helper checks the launch ID against the
