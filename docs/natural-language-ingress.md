@@ -56,12 +56,14 @@ pinned extractor. The helper can return the following outcomes.
 | Implementiere #517. | clarification | implement | issue | none |
 | Ohne Push! | clarification | restriction | current_task | no-push |
 | Inspect invented. | clarification | inspect | unknown_target | none |
+| Inspect payments without pushing. (two admitted matches) | clarification | inspect | ambiguous_target | no-push |
 
 These are closed labels outside the validated IR contract. The issue
 number stays in the source-derived `issues` list. No issue lookup occurs.
 The installed capture contains no chat history or current task focus.
 Ask for the missing referent when needed. A project alias alone cannot
-supply it. Ambiguity can yield a bare clarification. Unsupported operations
+supply it. Multiple matches retain the source action and restrictions.
+An unclear utterance can still yield a bare clarification. Unsupported operations
 can yield `unsupported`. Service failures and invalid evidence omit the
 interpretation. Ordinary work continues in each case.
 
@@ -93,23 +95,20 @@ remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognit
 ### Project installation alongside an existing rewrite service
 
 For an installed WSL launcher without a `natural_language` mapping,
-`python3 -I scripts/install_codex_ordinary.py` creates a private copy
+`python3 -I scripts/install_codex_ordinary.py --all-ordinary` creates a private copy
 of the admission with an advisory profile. The installer expects a qualified
 local service on port 18093 and a private `ordinary/` directory beside
 the original admission containing `cg-prompt`, `token` and
 `state/registry.json`. It never changes the MCP admission or installs grants.
 
-The hook checks launcher identity and both admission digests. By default
-the installation selects this profile only for whole, case-sensitive
-resource names (`plan`, `process`, `rules`, `projection`). Existing
-installations retain that scope. To include ordinary prompts without a
-known name, run `python3 -I scripts/install_codex_ordinary.py --all-ordinary`.
-This sets `prompt_scope` to `all-ordinary` in the private marker. Eligible
-prompts up to 4096 UTF-8 bytes now go to the local service on port 18093
+The hook checks launcher identity and both admission digests. The installer
+requires explicit opt-in and sets `prompt_scope` to `all-ordinary` in the
+private marker. Legacy markers without this scope fall back to ordinary
+processing until you opt in again. A resource name cannot enable inference.
+Eligible prompts up to 4096 UTF-8 bytes go to the local service on port 18093
 even for unrelated questions. The credential check still applies. Keep
 secrets out of prompts. Installation requires a current project artifact
-for the registered shape. Rerun without the flag to restore named prompts
-only. Review the project references and rerun the installer
+for the registered shape. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
 

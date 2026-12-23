@@ -211,10 +211,10 @@ class GatewayHookTests(unittest.TestCase):
         for path in (base, overlay, marker, directory / "token", directory / "cg-prompt"):
             path.touch()
             path.chmod(0o600)
-        self.assertEqual(hook.installed_ordinary(options, "Analyze plan."), directory)
+        self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
         self.assertIsNone(hook.installed_ordinary(options, "Analyze planning."))
         marker.write_text(json.dumps(dict(json.loads(marker.read_text()), prompt_scope="all-ordinary")))
-        for prompt in ("Analyze planning.", "Wie meinst du das?", "Implement #517."):
+        for prompt in ("Analyze plan.", "Analyze planning.", "Wie meinst du das?", "Implement #517."):
             self.assertEqual(hook.installed_ordinary(options, prompt), directory)
         self.assertIsNone(hook.installed_ordinary(options, "ä" * 2049))
         with patch.object(hook.time, "time", return_value=capture["expires_at"]):
@@ -252,6 +252,8 @@ class GatewayHookTests(unittest.TestCase):
         self.assertIn("preserve-api", rendered)
         hint = dict(status="clarification", intent="question", reference="conversation", restrictions=[])
         self.assertIn("conversation", hook.render_outline(dict(brief, interpretation=hint)))
+        ambiguous = dict(hint, intent="inspect", reference="ambiguous_target", restrictions=["no-push"])
+        self.assertIn("ambiguous_target", hook.render_outline(dict(brief, interpretation=ambiguous)))
         for change in (dict(status="validated"), dict(reference="trusted"),
                        dict(restrictions=["no-push"]), dict(target="invented")):
             self.assertIsNone(hook.render_outline(dict(brief, interpretation={**hint, **change})))

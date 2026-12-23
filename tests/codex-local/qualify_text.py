@@ -250,6 +250,8 @@ class LiveCandidate(CandidateFixture, unittest.TestCase):
                                  subject_kind='ARTIFACT', restrictions=restrictions))
         for text, intent, reference, restrictions in [
                 ('Inspect it.', 'inspect', 'conversation', []),
+                ('What do you mean by that?', 'question', 'conversation', []),
+                ('Without pushing.', 'restriction', 'current_task', ['no-push']),
                 ('Wie meinst du das?', 'question', 'conversation', []),
                 ('Wenn ich das hier eingebe, was kommt dann raus?', 'question', 'conversation', []),
                 ('Warum funktioniert das nicht?', 'analyze', 'conversation', []),
@@ -276,7 +278,8 @@ class LiveCandidate(CandidateFixture, unittest.TestCase):
         fact['value']['value']['reference']['id'] = 'other'
         aliases.append(alternative)
         self.save()
-        self.assertEqual(self.interpretation('Analyze payments.'), {'status': 'clarification'})
+        self.assertEqual(self.interpretation('Analyze payments.'), dict(
+            status='clarification', intent='analyze', reference='ambiguous_target', restrictions=[]))
         aliases.pop()
         self.profile['capture']['aliases'][0]['fact']['valid_until'] = 101
         self.save()

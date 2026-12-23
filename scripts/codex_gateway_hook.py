@@ -710,13 +710,8 @@ def installed_ordinary(options, prompt):
         return None
     if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
         return None
-    if enabled.get("prompt_scope") == "all-ordinary":
-        return directory
-    # Older installs opted in only for prompts naming project resources.
-    words = {word.strip(".") for word in re.findall(r"[\w.-]+", prompt)}
-    if not any(a["label"] in words for a in profile["capture"]["aliases"]):
-        return None
-    return directory
+    # Legacy markers do not authorize sending arbitrary prompts to Qwen.
+    return directory if enabled.get("prompt_scope") == "all-ordinary" else None
 
 
 def prompt_context(prompt):
@@ -797,7 +792,7 @@ def valid_advisory(item, issues):
         return intent == "restriction" and bool(limits)
     if ref == "conversation" and intent == "question":
         return not limits
-    return ref in ("conversation", "unknown_target") and intent in (
+    return ref in ("conversation", "unknown_target", "ambiguous_target") and intent in (
         "inspect", "analyze", "optimize", "asks_json"
     )
 

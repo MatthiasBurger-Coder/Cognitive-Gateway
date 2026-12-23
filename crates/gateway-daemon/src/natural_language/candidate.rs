@@ -247,8 +247,15 @@ impl CandidateProfile {
                 task: Box::new(task),
                 basis: Box::new(basis),
             }),
-            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Ambiguous(_))) => {
-                Ok(CandidateOutcome::ClarifyTarget)
+            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Ambiguous(_))) =>
+            {
+                // Resolution cannot select an operand, but the source still
+                // establishes the operation and its restrictions.
+                let mut ambiguous = missing;
+                if let CandidateOutcome::Advisory(hint) = &mut ambiguous {
+                    hint.reference = "ambiguous_target";
+                }
+                Ok(ambiguous)
             }
             None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Unresolved(_))) => {
                 Ok(missing)
