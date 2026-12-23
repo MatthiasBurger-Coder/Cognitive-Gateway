@@ -714,7 +714,149 @@ def installed_ordinary(options, prompt):
     return directory if enabled.get("prompt_scope") == "all-ordinary" else None
 
 
-def prompt_context(prompt):
+def focus_digest(*values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def update_focus(path, change):
+    """Serialize short state transitions. Never hold a lock across inference."""
+    import fcntl
+
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        st = os.fstat(stream.fileno())
+        if st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > 524288:
+            raise ValueError("Invalid private focus state")
+        state = json.loads(stream.read()) if st.st_size else {"seen": []}
+        result = change(state)
+        stream.seek(0)
+        stream.write(json.dumps(state).encode())
+        stream.truncate()
+        return result
+
+
+def consume_focus(state, turn):
+    """Consume pending and in-flight evidence even when inference is unavailable."""
+    previous = state.pop("focus", None)
+    state["current"] = None
+    if turn is None or turn in state["seen"] or len(state["seen"]) >= 4096:
+        return False, None
+    state["seen"].append(turn)
+    return True, previous
+
+
+def focus_turn_id(session, turn):
+    if all(isinstance(v, str) and 0 < len(v) <= 256 and v.strip() == v for v in (session, turn)):
+        return focus_digest(focus_digest(session), turn)
+    return None
+
+
+class FocusTurn:
+    """One-use focus for a single Codex conversation in this private installation."""
+
+    def __init__(self, directory, options, event, marker):
+        self.directory, self.options = directory, options
+        self.scope = focus_digest(marker, options)
+        session = event["session_id"]
+        self.session = focus_digest(session)
+        self.path = directory / ("focus-" + self.session + ".json")
+        self.turn = focus_turn_id(session, event.get("turn_id"))
+        self.previous = update_focus(self.path, self.begin)
+        raw = (directory / "admission.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != marker["overlay_sha256"]:
+            raise ValueError("Changed project overlay")
+        self.document = json.loads(raw)
+        self.profile = select_mapping(self.document, options)["natural_language"]
+
+    def begin(self, state):
+        self.eligible, previous = consume_focus(state, self.turn)
+        if not self.eligible:
+            return None
+        state["current"] = self.turn
+        if (previous and previous["scope"] == self.scope
+                and previous["issued"] <= time.time() < previous["expires"]):
+            return previous
+        return None
+
+    def admission(self, prompt):
+        previous = self.previous
+        if not previous:
+            return None
+        current = hashlib.sha256(prompt.encode()).hexdigest()
+        self.profile["ordinary_focus"] = dict(
+            binding=focus_digest(previous, self.session, self.turn, current),
+            input=current, target=previous["target"], issued=previous["issued"],
+            expires=previous["expires"], restrictions=previous["restrictions"])
+        return json.dumps(self.document).encode()
+
+    def confirmed(self, prompt, item):
+        # The user must name exactly one admitted artifact in an affirmative
+        # command. A model suggestion or an event identifier cannot select it.
+        match = re.fullmatch(
+            r"(?:(?:please|bitte) )?(analyze|analyse|analysiere|inspect|check|prüfe|optimize|optimiere) "
+            r"(plan|projection|process|rules)(?:,? (ohne push|without pushing|"
+            r"ohne die api zu ändern|without changing the api))?[.!]?", prompt.strip(), re.I)
+        if not match or not isinstance(item, dict):
+            return None
+        action, name, limit = match.groups()
+        goal = {"analyze": "analysis", "analyse": "analysis", "analysiere": "analysis",
+                "optimize": "improve-performance", "optimiere": "improve-performance"
+                }.get(action.lower(), "properties")
+        limits = [] if not limit else ["preserve-api" if "api" in limit.lower() else "no-push"]
+        if item != dict(status="proposed", goal=goal, subject_kind="ARTIFACT", restrictions=limits):
+            return None
+        capture = self.profile["capture"]
+        aliases = [a for a in capture["aliases"] if a["label"] == name]
+        if len(aliases) != 1 or aliases[0]["kind"] != "ARTIFACT":
+            return None
+        fact = aliases[0]["fact"]
+        issued = int(time.time())
+        expires = min(issued + 300, capture["expires_at"], fact["valid_until"])
+        if expires <= issued or fact["value"]["value"]["reference"]["id"] != name:
+            return None
+        return dict(scope=self.scope, source=self.turn, target=name, issued=issued,
+                    expires=expires, restrictions=limits)
+
+    def finish(self, prompt, item):
+        if not self.eligible:
+            return True
+        if installed_ordinary(self.options, prompt) != self.directory or self.scope != focus_digest(
+                json.loads((self.directory / "enabled.json").read_bytes()), self.options):
+            return False
+
+        def commit(state):
+            if state["current"] != self.turn:
+                return False
+            state["current"] = None
+            if self.previous and not self.previous["issued"] <= time.time() < self.previous["expires"]:
+                return False
+            confirmed = self.confirmed(prompt, item)
+            if confirmed:
+                state["focus"] = confirmed
+            return True
+
+        return update_focus(self.path, commit)
+
+
+def forget_focus(event, options=None):
+    """Invalidate existing state even when the overlay no longer passes admission."""
+    try:
+        if options is None:
+            _, _, options = launcher()
+        directory = Path(options["--admission"]).parent / "ordinary"
+        if directory.resolve() != directory or not directory.is_dir():
+            return
+        st = directory.stat()
+        if st.st_uid == os.getuid() and not st.st_mode & 0o077 and event.get("session_id"):
+            path = directory / ("focus-" + focus_digest(event["session_id"]) + ".json")
+            turn = focus_turn_id(event["session_id"], event.get("turn_id"))
+            if turn is not None or path.exists():
+                update_focus(path, lambda state: consume_focus(state, turn))
+    except OPTIONAL_ERRORS:
+        pass
+
+
+def prompt_context(prompt, event=None):
     """Only call the installed advisory binary. No session operation or chat log."""
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
         return None
@@ -723,6 +865,19 @@ def prompt_context(prompt):
         ordinary = installed_ordinary(options, prompt)
     except OPTIONAL_ERRORS:
         ordinary = None
+    focus = None
+    if event:
+        try:
+            marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
+            if not isinstance(marker, dict):
+                raise ValueError("Invalid ordinary marker")
+        except OPTIONAL_ERRORS:
+            forget_focus(event, options)
+            return None
+        if marker.get("conversation_focus") and marker.get("prompt_scope") == "all-ordinary":
+            focus = FocusTurn(ordinary, options, event, marker)
+        else:
+            forget_focus(event, options)
     binary = ordinary / "cg-prompt" if ordinary else cg.with_name("cg-prompt")
     if not binary.is_file() or binary.resolve() != binary:
         return None
@@ -745,6 +900,27 @@ def prompt_context(prompt):
             env.update(rewrite_environment(options) or ordinary_model_environment(options, prompt))
         except OPTIONAL_ERRORS:
             pass
+    admission = focus.admission(prompt) if focus else None
+    if admission:
+        with tempfile.NamedTemporaryFile(dir=ordinary) as private:
+            private.write(admission)
+            private.flush()
+            args[args.index("--admission") + 1] = private.name
+            result = describe_prompt(binary, args, env, options, prompt)
+    else:
+        result = describe_prompt(binary, args, env, options, prompt)
+    item = result.get("interpretation") if isinstance(result, dict) else None
+    if isinstance(item, dict) and "focus_target" in item and (
+        not focus or not focus.previous or item["focus_target"] != focus.previous["target"]
+    ):
+        return None
+    outline = render_outline(result)
+    if outline and focus and not focus.finish(prompt, result.get("interpretation")):
+        return None
+    return outline
+
+
+def describe_prompt(binary, args, env, options, prompt):
     with subprocess.Popen(
         [binary, "--operation", "prompt.describe", "--request", "/dev/stdin", *args],
         cwd=ROOT,
@@ -773,7 +949,7 @@ def prompt_context(prompt):
         or response.get("scope") != scope
     ):
         return None
-    return render_outline(response["result"])
+    return response["result"]
 
 
 def valid_advisory(item, issues):
@@ -845,7 +1021,9 @@ def render_outline(brief):
         item = brief["interpretation"]
         if isinstance(item, dict) and item.get("status") == "proposed":
             if (
-                set(item) != {"status", "goal", "subject_kind", "restrictions"}
+                set(item) - {"focus_target"} != {"status", "goal", "subject_kind", "restrictions"}
+                or ("focus_target" in item and (item["subject_kind"] != "ARTIFACT"
+                    or item["focus_target"] not in ("plan", "process", "projection", "rules")))
                 or item["goal"] not in ("properties", "analysis", "improve-performance", "json-output")
                 or item["subject_kind"] not in ("SERVICE", "ARTIFACT", "PROJECT", "ENTITY")
                 or item["restrictions"] not in ([], ["no-push"], ["preserve-api"], ["no-push", "preserve-api"])
@@ -889,12 +1067,12 @@ OPTIONAL_ERRORS = (
 )
 
 
-def ordinary_prompt(prompt):
+def ordinary_prompt(prompt, event=None):
     deadline = time.monotonic() + 21
     parts = []
     result = {}
     try:
-        outline = prompt_context(prompt)
+        outline = prompt_context(prompt, event)
         if outline:
             parts.append(outline)
     except OPTIONAL_ERRORS:
@@ -923,8 +1101,10 @@ def handle(event):
     kind = event["hook_event_name"]
     if kind == "UserPromptSubmit":
         match = TRIGGER.match(event["prompt"])
+        if match or not event["prompt"].strip() or len(event["prompt"].encode()) > 4096 or "\0" in event["prompt"]:
+            forget_focus(event)
         if not match:
-            ordinary_prompt(event["prompt"])
+            ordinary_prompt(event["prompt"], event)
             return
     else:
         require(kind == "PreToolUse", "Unexpected hook")

@@ -60,7 +60,8 @@ pinned extractor. The helper can return the following outcomes.
 
 These are closed labels outside the validated IR contract. The issue
 number stays in the source-derived `issues` list. No issue lookup occurs.
-The installed capture contains no chat history or current task focus.
+These examples assume no admitted conversation focus. The installed
+profile contains no chat history or current task state.
 Ask for the missing referent when needed. A project alias alone cannot
 supply it. Multiple matches retain the source action and restrictions.
 An unclear utterance can still yield a bare clarification. Unsupported operations
@@ -111,6 +112,137 @@ secrets out of prompts. Installation requires a current project artifact
 for the registered shape. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
+
+### One-turn artifact focus
+
+[#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
+adds an optional host decision for ordinary follow-ups. Install the matching
+`cg-prompt` helper and run
+`python3 -I scripts/install_codex_ordinary.py --conversation-focus`.
+This includes the broader local inference scope of `--all-ordinary`.
+Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
+
+1. In a trusted local Codex session, the user explicitly names one admitted
+   artifact in a direct inspection, analysis or optimization request.
+   The hook checks the whole command, its restrictions, the unique literal
+   alias, the referenced artifact and the successful proposal. Neither a
+   model suggestion alone nor an event ID confirms a target.
+2. The private hook stores a short focus record in
+   `ordinary/focus-<session hash>.json` (0600). Its scope digest covers
+   the installation generation, launcher identity, principal, project,
+   workspace, binding and both admission digests including the revision.
+   The Codex session identifies the conversation. The local hook and
+   owner-private configuration are trusted. Do not expose this entry
+   point to remote callers or share the OS account with untrusted clients.
+3. The next turn consumes that record under a file lock before inference.
+   The hook binds the source turn, target, limits, conversation, current
+   turn and input digest into a conversation pin via a private temporary
+   admission. The helper rebuilds the fact from the still-admitted artifact
+   and checks source, permissions and expiry. Qwen receives the current
+   prompt only. A matching singular pronoun in a supported action can now
+   use `ReferenceExpression::Focus`. Only the four installed artifact
+   names can appear as `focus_target` in a `proposed` outline.
+4. The hook rechecks scope and rejects superseded completions. A new named
+   request can replace focus. A follow-up cannot renew it. Validity ends
+   after one turn or five minutes, sooner if the source expires. Inspections
+   and oversized prompts clear the pending focus. If the private directory
+   remains accessible, fallback turns also clear pending focus and cancel
+   outstanding proposals even when the overlay fails admission or its
+   marker disappears during validation. The hook records the hash of a
+   valid turn ID even when the first event in a conversation falls back.
+   Replaying that event after recovery cannot establish a new focus.
+   Replays consume any pending focus. The private file retains hashed turn IDs
+   for replay detection, with a limit of 4096 per conversation. At the limit
+   ordinary work continues without focus. Expired records are discarded on
+   the next access. No transcript or raw event IDs are stored.
+
+For example, after `Analyze projection.`, the request
+`Mach das schneller, ohne Push!` can propose `improve-performance` for
+`projection` with `no-push`. The current request retains applicable
+`no-push` and `preserve-api` restrictions. A prior statement, issue or
+active execution task is a different kind of referent. The hook cannot
+supply those from an artifact. `Wie meinst du das?` and `Ohne Push!`
+still require clarification. A bare confirmation grants no authority.
+
+Run `python3 -I tests/codex-local/qualify_focus.py` from the trusted
+checkout to exercise the installed profile with synthetic Codex events
+and real inference. This checks hook output. Receiver verification belongs
+to #519.
+
+On 2026-12-23 the installed Qwen3 1.7B profile passed all 13 ordinary
+events in `InstalledFocus.test_installed_ordinary` and the 18 focus events.
+All six German examples from #532 requested clarification while preserving
+intent. Only `Ohne Push!` added a restriction. The English question
+`Without pushing?` added none. `Delete projection.` returned `unsupported`.
+The hook SHA-256 was `44e9b9f722840aa1db760958cab7cf3bc319e52d31c6b54cc7c7d86a23d3da6d`.
+The helper, model and template matched the December 22 digests below.
+These results cover advisory output only.
+
+#### Installed focus evidence for [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514) and [#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
+
+On 2026-12-23 from 13:21:24 to 13:21:47 UTC both installed tests in
+[`qualify_focus.py`](../tests/codex-local/qualify_focus.py) passed on the
+working tree based on `074752038f1cb432d3326a5dafa684d216a797fb`.
+The modified hook SHA-256 was
+`55066d1ca7ae3072e89c3a8f85a89d03c44c50c98bfbc2afec7801eb90bf56ed`.
+The installed helper, Qwen3 1.7B pin and template matched the table below.
+The run covered 13 ordinary events and 27 focus submissions including
+the repeated A6. A1 → A3 (German) and A5 → A6 (English) proposed
+`improve-performance` for `projection` with `no-push`. B2, repeated A6,
+and both conflicting pairs A21–A22 and A25–A26 required clarification.
+
+A separate installed check at 13:21:56–13:21:59 UTC sent 8193 ASCII
+characters as the first prompt, then reused its turn ID for
+`Analyze projection.`. The named proposal appeared but established no
+focus. The next German optimization request required clarification and
+kept `no-push`. A fresh source turn followed by the English request
+resolved to `projection` with `no-push`. Both runs removed their synthetic
+replay files and verified unchanged hook, helper, marker and admission
+digests. Marker loss and revision changes were tested in isolated fixtures.
+These checks covered hook responses, without auditing the receiver or all
+host effects.
+
+On 2026-12-23 from 13:04:29 to 13:04:59 UTC the working tree based on
+`35ed035475d4835cb414f26d049298b9d2f5af98` passed 13 ordinary and 26
+focus events with the installed Qwen profile. The hook SHA-256 was
+`7e25e3a6b58f3cb97b0202fd49aea4914cca7fc1a88476d8d9f3b6b07b5de8ca`.
+The helper, model and template matched the December 22 digests below.
+The first 18 focus events reproduced the table below. A1 → A3 and A5 → A6
+proposed improving projection performance with `no-push` in German and
+English respectively. A19 and A23 named projection again. B20 and B24
+asked for clarification in the other session. A21 and A25 named both
+projection and plan and required clarification. A22 and A26 retained
+`no-push` and requested a target. All responses contained only advisory
+context. Revision changes and interrupted admissions were tested with
+isolated hook fixtures. The installed admission remained unchanged.
+
+On 2026-12-22 from 20:41:53 to 20:42:03 UTC, the WSL hook at
+`f41d7691b25721fafc2107fc1e99c1160651519f` passed the 18 synthetic
+events in [qualify_focus.py](../tests/codex-local/qualify_focus.py)
+with the installed stripped debug helper and real local Qwen inference.
+A and B denote distinct synthetic conversations. Numbers identify turns
+within the test and the second A6 reuses the original turn ID.
+
+| Turns in order | Observed hook result |
+| --- | --- |
+| A1, B2, A3, A4 | Named projection proposal, foreign session clarification, German follow-up resolved to projection with no-push, consumed focus clarification |
+| A5, A6 | Named proposal, English follow-up resolved to projection with no-push |
+| A7, repeated A6 | Named proposal, replay clarification |
+| A8, A9, A10 | Projection replaced by plan, English follow-up resolved to plan with inherited no-push |
+| A11–A18 | Each pair began with a named proposal. The statement question, standalone prohibition and bare confirmation required clarification. The question about pushing carried no prohibition. |
+
+| Component | SHA-256 |
+| --- | --- |
+| Hook | `2de65fdd9cf09ca16e2a83c0b6cf28722033228a4d21e11c824b5648e3a9bf0a` |
+| Installed helper | `2de9c1cb720b54796e50396f47725ad56791141d7a9b50e319b3b000a934e9f2` |
+| qwen3-1.7b-ordinary-candidate-v1, version 3-1.7b | `f42932f659ba6dc704bef0c9fc374a891f1faf95eca05a4792c5f226c43c6171` |
+| Model template | `7d324826d81029e9cc04696166b97b66637ec0178f32f85c8c56ab61dc4141a1` |
+
+The event responses contained advisory context only. The separate
+`LiveCandidate` run checked for no session start on the direct ordinary
+route. The installed test writes local replay records. It did not observe
+a live Codex receiver or audit all host side effects. Independent task
+validation and receiver evidence remain under #517–#519.
 
 ## Registered submissions
 

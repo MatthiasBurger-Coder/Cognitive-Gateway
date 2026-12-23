@@ -25,6 +25,9 @@ pub struct Advisory {
     pub intent: &'static str,
     pub reference: &'static str,
     pub restrictions: Vec<String>,
+    // Only an independently parsed operand can reach focus resolution.
+    #[serde(skip)]
+    operand: Option<(usize, usize)>,
 }
 
 fn hint(
@@ -35,6 +38,7 @@ fn hint(
     CandidateOutcome::Advisory(Advisory {
         intent,
         reference,
+        operand: None,
         restrictions: inputs.iter().map(|i| i.role.as_str().to_owned()).collect(),
     })
 }
@@ -102,7 +106,11 @@ fn speech_act(text: &str, proposal: &Proposal) -> Option<CandidateOutcome> {
             } else {
                 "unknown_target"
             };
-            return Some(unresolved(intent, reference, &inputs));
+            let mut outcome = unresolved(intent, reference, &inputs);
+            if personal && let CandidateOutcome::Advisory(hint) = &mut outcome {
+                hint.operand = Some((start, start + token.len()));
+            }
+            return Some(outcome);
         }
     }
     let diagnostic = matches!(
@@ -166,6 +174,18 @@ impl CandidateProfile {
         model: &impl LocalInferencePort,
         pin: &ModelPin,
     ) -> Result<CandidateOutcome, Rejection> {
+        self.propose_turn(host, context, at, text, (model, pin), None)
+    }
+
+    pub(super) fn propose_turn(
+        &self,
+        host: &impl SemanticProposalHost,
+        context: &InterpretationContext,
+        at: UnixTimestamp,
+        text: &str,
+        (model, pin): (&impl LocalInferencePort, &ModelPin),
+        focus_limits: Option<&[String]>,
+    ) -> Result<CandidateOutcome, Rejection> {
         if text.len() > 4096 {
             return Err(Rejection::ResourceLimit);
         }
@@ -186,38 +206,64 @@ impl CandidateProfile {
         context
             .revalidate(host, at)
             .map_err(|_| Rejection::InvalidContext)?;
-        if let Some(outcome) = speech_act(text, &proposal) {
-            return Ok(outcome);
-        }
-        if proposal.ambiguous {
-            return Ok(CandidateOutcome::ClarifyTarget);
-        }
-        if proposal.action == Intent::Unknown {
-            return Err(Rejection::UnsupportedIntent);
-        }
-        let Some(label) = proposal.target else {
-            return Ok(CandidateOutcome::ClarifyTarget);
+        let (query, intent, inputs, missing) = if let Some(outcome) = speech_act(text, &proposal) {
+            let (Some(limits), CandidateOutcome::Advisory(hint)) = (focus_limits, &outcome) else {
+                return Ok(outcome);
+            };
+            let Some(span) = hint.operand else {
+                return Ok(outcome);
+            };
+            let operand = &text[span.0..span.1];
+            // A singular artifact cannot stand in for people, plural references,
+            // a question about a statement, or a request for permission.
+            if binding.conversation.is_none()
+                || !matches!(
+                    operand.to_lowercase().as_str(),
+                    "das" | "es" | "dies" | "it" | "this" | "that"
+                )
+            {
+                return Ok(outcome);
+            }
+            let query = target_expression(binding, self.kind, span, ReferenceExpression::Focus)?;
+            let (intent, mut inputs) = source_inputs(text, span)?;
+            for limit in limits {
+                let role = match limit.as_str() {
+                    "no-push" => "no-push",
+                    "preserve-api" => "preserve-api",
+                    _ => return Err(Rejection::InvalidContext),
+                };
+                if !inputs.iter().any(|i| i.role.as_str() == role) {
+                    inputs.push(restriction(role));
+                }
+            }
+            inputs.sort_by_key(|i| i.role.as_str() != "no-push");
+            (query, intent, inputs, outcome)
+        } else {
+            if proposal.ambiguous {
+                return Ok(CandidateOutcome::ClarifyTarget);
+            }
+            if proposal.action == Intent::Unknown {
+                return Err(Rejection::UnsupportedIntent);
+            }
+            let Some(label) = proposal.target else {
+                return Ok(CandidateOutcome::ClarifyTarget);
+            };
+            if pronoun(&label.to_lowercase()) {
+                return Ok(CandidateOutcome::ClarifyTarget);
+            }
+            let query = match target_query(binding, text, label, self.kind) {
+                Err(Rejection::AmbiguousInput) => return Ok(CandidateOutcome::ClarifyTarget),
+                result => result?,
+            };
+            let (intent, inputs) = source_inputs(text, query.span)?;
+            if intent != proposal.action {
+                return Err(Rejection::InvalidMeaning);
+            }
+            let missing = unresolved(intent, "unknown_target", &inputs);
+            (query, intent, inputs, missing)
         };
-        if pronoun(&label.to_lowercase()) {
-            return Ok(CandidateOutcome::ClarifyTarget);
-        }
-        let query = match target_query(binding, text, label, self.kind) {
-            Err(Rejection::AmbiguousInput) => return Ok(CandidateOutcome::ClarifyTarget),
-            result => result?,
-        };
-        let (intent, inputs) = source_inputs(text, query.span)?;
-        if intent != proposal.action {
-            return Err(Rejection::InvalidMeaning);
-        }
-        let missing = unresolved(intent, "unknown_target", &inputs);
-        let bytes = serde_json::to_vec(&(
-            "ordinary/1.0",
-            context.digest(),
-            self,
-            proposal.action,
-            &inputs,
-        ))
-        .expect("typed candidate manifest");
+        let bytes = serde_json::to_vec(&("ordinary/1.0", context.digest(), self, intent, &inputs))
+            .expect("typed candidate manifest");
         let revision = ContentDigest::new(format!("{:x}", Sha256::digest(bytes))).expect("SHA-256");
         let lookup = CapturedInterpretationLookup::default();
         let validator = CompletenessValidator {
@@ -240,7 +286,7 @@ impl CandidateProfile {
             else {
                 return Err(CompletenessError::Compilation);
             };
-            self.build(identity.id.clone(), proposal.action, target.clone(), inputs)
+            self.build(identity.id.clone(), intent, target.clone(), inputs)
         })?;
         match task {
             Some(task) => Ok(CandidateOutcome::Proposed {
@@ -350,6 +396,13 @@ fn source_inputs(
     Ok((verify_relation(request)?, restrictions(rest)?))
 }
 
+fn restriction(role: &str) -> SemanticTaskInput {
+    SemanticTaskInput {
+        role: ReferenceId::new(role).expect("fixed restriction"),
+        value: SemanticInputValue::Literal(TypedValue::Boolean(true)),
+    }
+}
+
 fn restrictions(mut restrictions: &[&str]) -> Result<Vec<SemanticTaskInput>, Rejection> {
     let mut inputs = vec![];
     while !restrictions.is_empty() {
@@ -359,10 +412,7 @@ fn restrictions(mut restrictions: &[&str]) -> Result<Vec<SemanticTaskInput>, Rej
             | ["without", "changing", "the", "api", rest @ ..] => ("preserve-api", rest),
             _ => return Err(Rejection::UnsupportedIntent),
         };
-        inputs.push(SemanticTaskInput {
-            role: ReferenceId::new(role).expect("fixed restriction"),
-            value: SemanticInputValue::Literal(TypedValue::Boolean(true)),
-        });
+        inputs.push(restriction(role));
         restrictions = match rest {
             ["und" | "and", next @ ..] if !next.is_empty() => next,
             _ => rest,

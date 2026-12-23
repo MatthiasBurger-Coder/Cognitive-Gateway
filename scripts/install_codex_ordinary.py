@@ -84,7 +84,9 @@ def profile(mapping, source, model, now):
                     artifact_digest=model["artifact_digest"], template_digest=model["template_digest"])))
 
 
-def install():
+def install(*, all_ordinary=False, conversation_focus=False):
+    if not (all_ordinary or conversation_focus):
+        raise ValueError("Choose --all-ordinary or --conversation-focus to enable local inference")
     hook = runpy.run_path(str(ROOT / "scripts/codex_gateway_hook.py"))
     _, _, options = hook["launcher"]()
     base = Path(options["--admission"])
@@ -109,13 +111,19 @@ def install():
     overlay = json.dumps(doc).encode()
     marker = dict(launch=options, admission_sha256=digest(source), overlay_sha256=digest(overlay))
     marker["prompt_scope"] = "all-ordinary"
+    if conversation_focus:
+        marker["conversation_focus"] = os.urandom(16).hex()
     write_private(directory / "admission.json", overlay)
     write_private(directory / "enabled.json", json.dumps(marker).encode())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--all-ordinary", action="store_true", required=True,
+    parser.add_argument("--all-ordinary", action="store_true",
                         help="Send eligible ordinary prompts to local Qwen even without a project name")
-    parser.parse_args()
-    install()
+    parser.add_argument("--conversation-focus", action="store_true",
+                        help="Enable all ordinary prompts and one-turn private artifact focus")
+    args = parser.parse_args()
+    if not (args.all_ordinary or args.conversation_focus):
+        parser.error("choose --all-ordinary or --conversation-focus to enable local inference")
+    install(**vars(args))

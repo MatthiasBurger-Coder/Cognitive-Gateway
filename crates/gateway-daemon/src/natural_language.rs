@@ -184,14 +184,28 @@ fn target_query(
     if text.rfind(&label) != Some(start) {
         return Err(Rejection::AmbiguousInput);
     }
-    let query = InterpretationQuery {
-        field: "target".parse().expect("static path"),
-        expected: ExpectedMeaning::Target(kind),
-        span: (start, start + label.len()),
-        expression: ReferenceExpression::Entity(EntityQuery::Alias {
+    target_expression(
+        binding,
+        kind,
+        (start, start + label.len()),
+        ReferenceExpression::Entity(EntityQuery::Alias {
             label: NonEmptyText::new(label).map_err(|_| Rejection::InvalidMeaning)?,
             kind,
         }),
+    )
+}
+
+fn target_expression(
+    binding: &InterpretationBinding,
+    kind: TargetKind,
+    span: (usize, usize),
+    expression: ReferenceExpression,
+) -> Result<InterpretationQuery, Rejection> {
+    let query = InterpretationQuery {
+        field: "target".parse().expect("static path"),
+        expected: ExpectedMeaning::Target(kind),
+        span,
+        expression,
         subject: None,
         provenance: Provenance::new(
             ProvenanceId::new(binding.request.as_str()).map_err(|_| Rejection::InvalidContext)?,

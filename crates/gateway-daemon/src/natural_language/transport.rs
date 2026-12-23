@@ -45,6 +45,21 @@ pub(crate) struct Admission {
     approval_digest: ContentDigest,
     model: Option<Model>,
     ordinary_model: Option<Model>,
+    ordinary_focus: Option<OrdinaryFocus>,
+    #[serde(skip)]
+    focus_active: bool,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdinaryFocus {
+    // Provided only by the private per-turn admission, never by prompt JSON.
+    binding: ContentDigest,
+    input: ContentDigest,
+    target: ReferenceId,
+    issued: UnixTimestamp,
+    expires: UnixTimestamp,
+    restrictions: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -120,6 +135,73 @@ impl Admission {
         }
     }
 
+    fn admit_focus(&mut self, at: UnixTimestamp) -> Option<()> {
+        let Some(focus) = &self.ordinary_focus else {
+            return Some(());
+        };
+        let capture = &mut self.capture;
+        if self.model.is_some()
+            || capture.binding.conversation.is_some()
+            || focus.input != capture.binding.input.digest
+            || at < focus.issued
+            || at >= focus.expires
+            || focus
+                .expires
+                .seconds()
+                .checked_sub(focus.issued.seconds())?
+                > 300
+            || focus.expires > capture.expires_at
+            || focus.restrictions.len() > 2
+        {
+            return None;
+        }
+        let mut matches = capture
+            .aliases
+            .iter()
+            .filter(|a| a.label.as_str() == focus.target.as_str());
+        let alias = matches.next()?;
+        let InterpretationValue::Target(target) = &alias.fact.value else {
+            return None;
+        };
+        if matches.next().is_some()
+            || alias.kind != TargetKind::Artifact
+            || target.reference.id.as_str() != focus.target.as_str()
+            || alias.fact.source != target.reference
+            || alias.fact.valid_until < focus.expires
+            || !capture.permitted_sources.iter().any(|s| {
+                s.source == alias.fact.source
+                    && s.tier == alias.fact.tier
+                    && alias.fact.quality.trust() == s.trust
+                    && alias.fact.quality.sensitivity() <= s.sensitivity_ceiling
+            })
+        {
+            return None;
+        }
+        let pin = InterpretationPin {
+            id: ReferenceId::new("ordinary-conversation").ok()?,
+            contract: ReferenceId::new("cg.conversation").ok()?,
+            digest: focus.binding.clone(),
+            ..capture.binding.host_basis.clone()
+        };
+        let mut fact = alias.fact.clone();
+        fact.id = ReferenceId::new("ordinary-focus").ok()?;
+        fact.provenance = Provenance::new(
+            ProvenanceId::new("ordinary-focus").ok()?,
+            SourceKind::Caller,
+            SourceId::new(pin.id.as_str()).ok()?,
+            pin.digest.as_str(),
+        )
+        .ok()?;
+        fact.source = pin.clone();
+        fact.tier = InterpretationTier::ConversationFocus;
+        fact.valid_until = focus.expires;
+        capture.binding.conversation = Some(pin.clone());
+        capture.basis_refs.push(pin);
+        capture.relevant_facts.push(fact);
+        self.focus_active = true;
+        Some(())
+    }
+
     fn ordinary(
         &self,
         text: &str,
@@ -175,6 +257,7 @@ impl Admission {
             ReferenceId::new(format!("ordinary-{}-{nonce}", std::process::id())).ok()?;
         capture.binding.input.digest = ContentDigest::new(digest).ok()?;
         *pin = capture.binding.input.clone();
+        host.admit_focus(at)?;
         let context = InterpretationContext::admit(host.capture.clone(), &host, at).ok()?;
         let timeout = ctx
             .deadline
@@ -185,9 +268,25 @@ impl Admission {
             return None;
         }
         let adapter = HttpLocalInferenceAdapter::new(endpoint, timeout as u32).ok()?;
-        let outcome = profile.propose(&host, &context, at, text, &adapter, &model.pin);
+        let outcome = profile.propose_turn(
+            &host,
+            &context,
+            at,
+            text,
+            (&adapter, &model.pin),
+            host.ordinary_focus
+                .as_ref()
+                .map(|f| f.restrictions.as_slice()),
+        );
         let finished = now().ok()?;
         context.revalidate(&host, finished).ok()?;
+        if host
+            .ordinary_focus
+            .as_ref()
+            .is_some_and(|f| finished < f.issued || finished >= f.expires)
+        {
+            return None;
+        }
         if host
             .capture
             .aliases
@@ -210,11 +309,22 @@ impl Admission {
                 )
             }
             Ok(CandidateOutcome::ClarifyTarget) => Some(json!({"status":"clarification"})),
-            Ok(CandidateOutcome::Proposed { task, .. }) => {
+            Ok(CandidateOutcome::Proposed { task, basis }) => {
                 let task = task.data();
                 let restrictions: Vec<_> = task.inputs.iter().map(|i| i.role.as_str()).collect();
-                Some(json!({"status":"proposed","goal":task.goal.outcome,
-                    "subject_kind":task.target.kind,"restrictions":restrictions}))
+                let mut result = json!({"status":"proposed","goal":task.goal.outcome,
+                    "subject_kind":task.target.kind,"restrictions":restrictions});
+                if matches!(basis.decisions.as_slice(), [d] if d.selected_tier == Some(InterpretationTier::ConversationFocus))
+                {
+                    let name = task.target.reference.id.as_str();
+                    if !matches!(name, "plan" | "process" | "projection" | "rules")
+                        || name != host.ordinary_focus.as_ref()?.target.as_str()
+                    {
+                        return None;
+                    }
+                    result["focus_target"] = json!(name);
+                }
+                Some(result)
             }
         }
     }
@@ -433,10 +543,10 @@ impl InterpretationHost for Admission {
     fn validate_query(&self, b: &InterpretationBinding, q: &InterpretationQuery) -> bool {
         self.authenticate(b).is_ok()
             && q.field.to_string() == "target"
-            && matches!(
+            && (matches!(
                 q.expression,
                 ReferenceExpression::Entity(EntityQuery::Alias { .. })
-            )
+            ) || (self.focus_active && matches!(q.expression, ReferenceExpression::Focus)))
     }
 }
 impl CompletenessHost for Admission {
@@ -576,6 +686,79 @@ mod tests {
     use gateway_application::sessions::content_reference;
 
     #[test]
+    fn only_a_current_unique_artifact_can_supply_ordinary_focus() {
+        let mut capture: InterpretationContextData = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/interpretation-v1/alias.json"
+        ))
+        .unwrap();
+        capture.binding.conversation = None;
+        capture.relevant_facts.clear();
+        capture.aliases.truncate(1);
+        let a = &mut capture.aliases[0];
+        a.kind = TargetKind::Artifact;
+        a.label = NonEmptyText::new("projection").unwrap();
+        a.fact.source.id = ReferenceId::new("projection").unwrap();
+        a.fact.value = InterpretationValue::Target(SemanticTarget {
+            kind: a.kind,
+            reference: a.fact.source.clone(),
+        });
+        capture.permitted_sources[0].source = a.fact.source.clone();
+        capture.basis_refs.push(a.fact.source.clone());
+        let focus = OrdinaryFocus {
+            input: capture.binding.input.digest.clone(),
+            binding: ContentDigest::new("b".repeat(64)).unwrap(),
+            target: a.fact.source.id.clone(),
+            issued: UnixTimestamp::new(101),
+            expires: UnixTimestamp::new(150),
+            restrictions: vec!["no-push".into()],
+        };
+        let host = Admission {
+            capture,
+            approval_digest: ContentDigest::new("0".repeat(64)).unwrap(),
+            cgsl: String::new(),
+            model: None,
+            ordinary_model: None,
+            ordinary_focus: Some(focus),
+            focus_active: false,
+        };
+        let at = UnixTimestamp::new(102);
+        for time in [100, 150] {
+            assert!(host.clone().admit_focus(UnixTimestamp::new(time)).is_none());
+        }
+        let mut other = host.clone();
+        other.capture.binding.input.digest = ContentDigest::new("c".repeat(64)).unwrap();
+        assert!(other.admit_focus(at).is_none());
+        let mut revoked = host.clone();
+        revoked.capture.permitted_sources.clear();
+        assert!(revoked.admit_focus(at).is_none());
+        let mut ambiguous = host.clone();
+        ambiguous
+            .capture
+            .aliases
+            .push(host.capture.aliases[0].clone());
+        assert!(ambiguous.admit_focus(at).is_none());
+        let query = target_expression(
+            &host.capture.binding,
+            TargetKind::Artifact,
+            (5, 8),
+            ReferenceExpression::Focus,
+        )
+        .unwrap();
+        assert!(!host.validate_query(&host.capture.binding, &query));
+        let mut current = host;
+        current.admit_focus(at).unwrap();
+        assert!(current.validate_query(&current.capture.binding, &query));
+        assert_eq!(
+            current.capture.relevant_facts[0].tier,
+            InterpretationTier::ConversationFocus
+        );
+        assert_eq!(
+            current.capture.relevant_facts[0].value,
+            current.capture.aliases[0].fact.value
+        );
+    }
+
+    #[test]
     fn trace_inspects_the_original_command_without_releasing_consent() {
         use gateway_application::sessions::{
             DispatchKnowledge, InspectTarget, Revision, RunId, SessionId, SessionState, boundary,
@@ -664,6 +847,8 @@ mod tests {
             cgsl: gateway_cgsl::serialize(&task).unwrap(),
             model: None,
             ordinary_model: None,
+            ordinary_focus: None,
+            focus_active: false,
         };
         assert_eq!(admission.artifact_input(text, &plan).unwrap().0, task);
         assert!(admission.artifact_input("Change payments", &plan).is_err());

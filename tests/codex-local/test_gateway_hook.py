@@ -225,6 +225,126 @@ class GatewayHookTests(unittest.TestCase):
         base.write_text("{}")
         self.assertIsNone(hook.installed_ordinary(options, "Analyze plan."))
 
+    def focus_fixture(self):
+        self.options = {"--admission": str(self.root / "base")}
+        self.root = self.root / "ordinary"
+        self.root.mkdir(mode=0o700)
+        capture = dict(expires_at=4_000_000_000, aliases=[
+            dict(label=name, kind="ARTIFACT", fact=dict(valid_until=4_000_000_000,
+                 value=dict(value=dict(reference=dict(id=name))))) for name in ("plan", "projection")])
+        raw = json.dumps(dict(natural_language=dict(capture=capture))).encode()
+        (self.root / "admission.json").write_bytes(raw)
+        self.marker = dict(overlay_sha256=hook.hashlib.sha256(raw).hexdigest(),
+                           conversation_focus="installation", prompt_scope="all-ordinary")
+        (self.root / "enabled.json").write_text(json.dumps(self.marker))
+        self.enterContext(patch.object(hook, "select_mapping", side_effect=lambda doc, _: doc))
+        self.enterContext(patch.object(hook, "installed_ordinary", return_value=self.root))
+        self.item = dict(status="proposed", goal="analysis", subject_kind="ARTIFACT", restrictions=[])
+
+    def turn(self, number, session="private-session"):
+        event = dict(self.event, session_id=session, turn_id=str(number))
+        return hook.FocusTurn(self.root, self.options, event, self.marker)
+
+    def test_focus_is_single_use_scoped_and_contains_no_prompt_or_session_text(self):
+        self.focus_fixture()
+        first = self.turn(1)
+        self.assertTrue(first.finish("Analyze projection.", self.item))
+        self.assertFalse(first.finish("Analyze projection.", self.item))
+        stored = first.path.read_text()
+        self.assertNotIn("Analyze", stored)
+        self.assertNotIn("private-session", stored)
+        self.assertEqual(first.path.stat().st_mode & 0o077, 0)
+        self.assertIsNone(self.turn(2, "foreign").previous)
+        second = self.turn(2)
+        focus = json.loads(second.admission("Mach das schneller."))["natural_language"]["ordinary_focus"]
+        self.assertEqual(focus["target"], "projection")
+        self.assertEqual(focus["input"], hook.hashlib.sha256(b"Mach das schneller.").hexdigest())
+        self.assertIsNone(self.turn(3).previous)
+        self.assertFalse(second.finish("Analyze plan.", self.item))
+        self.assertFalse(self.turn(1).eligible)
+        self.assertIsNone(self.turn(4).previous)
+
+    def test_focus_rejects_replay_changed_scope_revocation_and_expiry(self):
+        self.focus_fixture()
+        self.turn(1).finish("Analyze projection.", self.item)
+        self.assertIsNone(self.turn(1).previous)
+        self.turn(2).finish("Analyze projection.", self.item)
+        self.options["--principal"] = "other"
+        self.assertIsNone(self.turn(3).previous)
+        self.turn(4).finish("Analyze projection.", self.item)
+        self.marker["conversation_focus"] = "reinstalled"
+        self.assertIsNone(self.turn(5).previous)
+        (self.root / "enabled.json").write_text(json.dumps(self.marker))
+        with patch.object(hook.time, "time", return_value=100):
+            self.turn(6).finish("Analyze projection.", self.item)
+        with patch.object(hook.time, "time", return_value=400):
+            self.assertIsNone(self.turn(7).previous)
+        self.turn(8).finish("Analyze projection.", self.item)
+        with patch.object(hook, "launcher", return_value=(None, None, self.options)):
+            hook.forget_focus(dict(session_id="private-session"))
+        self.assertIsNone(self.turn(9).previous)
+
+    def test_intervening_fallback_invalidates_pending_and_inflight_focus(self):
+        self.focus_fixture()
+        event = dict(self.event, session_id="private-session", turn_id="2")
+        with patch.object(hook, "launcher", return_value=(self.root.parent / "cg", [], self.options)), \
+                patch.object(hook, "installed_ordinary", return_value=None):
+            self.turn(1).finish("Analyze projection.", self.item)
+            self.assertIsNone(hook.prompt_context("Check plan.", event))
+            pending = self.turn(3)
+            self.assertIsNone(pending.previous)
+            hook.prompt_context("Check plan.", dict(event, turn_id="4"))
+            self.assertFalse(pending.finish("Analyze projection.", self.item))
+            self.assertIsNone(self.turn(5).previous)
+
+    def test_fallback_turn_cannot_be_replayed_as_a_new_source(self):
+        self.focus_fixture()
+        event = dict(self.event, session_id="private-session", turn_id="1")
+        hook.forget_focus(event, self.options)
+        replay = self.turn(1)
+        self.assertFalse(replay.eligible)
+        replay.finish("Analyze projection.", self.item)
+        self.assertIsNone(self.turn(2).previous)
+
+    def test_lost_marker_between_admission_and_focus_consumes_the_turn(self):
+        self.focus_fixture()
+        self.turn(1).finish("Analyze projection.", self.item)
+        event = dict(self.event, session_id="private-session", turn_id="2")
+        marker = self.root / "enabled.json"
+        marker.unlink()
+        with patch.object(hook, "launcher", return_value=(self.root.parent / "cg", [], self.options)):
+            self.assertIsNone(hook.prompt_context("Make it faster.", event))
+        marker.write_text(json.dumps(self.marker))
+        self.assertIsNone(self.turn(3).previous)
+        self.assertFalse(self.turn(2).eligible)
+
+    def test_focus_does_not_cross_revision_changes(self):
+        self.focus_fixture()
+        for n, prompt in enumerate(("Mach das schneller, ohne Push!", "Make it faster without pushing.")):
+            self.assertTrue(self.turn(2*n).finish("Analyze projection.", self.item))
+            path = self.root / "admission.json"
+            raw = json.dumps(dict(json.loads(path.read_bytes()), revision=n)).encode()
+            path.write_bytes(raw)
+            self.marker["overlay_sha256"] = hook.hashlib.sha256(raw).hexdigest()
+            (self.root / "enabled.json").write_text(json.dumps(self.marker))
+            self.assertIsNone(self.turn(2*n + 1).admission(prompt))
+
+    def test_focus_confirmation_requires_an_explicit_unique_admitted_source(self):
+        self.focus_fixture()
+        turn = self.turn(1)
+        for text in ("ja", "Do not analyze projection.", "Analyze projection and plan.",
+                     "Analyze projection?", "Analyze it.", "Analyze rules.", "`Analyze plan.`"):
+            self.assertIsNone(turn.confirmed(text, self.item))
+        self.assertIsNone(turn.confirmed("Analyze plan.", dict(self.item, status="validated")))
+        self.assertIsNone(turn.confirmed("Analyze plan without pushing.", self.item))
+        item = dict(self.item, restrictions=["no-push"])
+        self.assertTrue(turn.finish("Analyze plan without pushing.", item))
+        next_turn = self.turn(2)
+        self.assertEqual(next_turn.previous["restrictions"], ["no-push"])
+        aliases = next_turn.profile["capture"]["aliases"]
+        aliases.append(aliases[0])
+        self.assertIsNone(next_turn.confirmed("Analyze plan.", self.item))
+
     def test_rewrite_remains_untrusted_and_separate_from_admission(self):
         brief = dict(
             action_cues=[],
