@@ -193,20 +193,110 @@ fn proposal(action: &str, target: &str) -> Value {
     json!({"action":action,"target":target,"ambiguous":false})
 }
 
-fn ordinary(
-    text: &str,
-    answer: Value,
-    ambiguous: bool,
-) -> Result<candidate::CandidateOutcome, Rejection> {
+fn ordinary_profile(data: &InterpretationContextData) -> candidate::CandidateProfile {
+    candidate::CandidateProfile {
+        kind: TargetKind::Service,
+        output: SemanticOutputContract {
+            schema: ResolvedReference {
+                id: ReferenceId::new("report").unwrap(),
+                scope: data.binding.scope.clone(),
+                contract: ReferenceId::new("cg.output-schema").unwrap(),
+                contract_version: SchemaVersion::V1,
+                revision: ReferenceId::new("r1").unwrap(),
+                digest: ContentDigest::new(digest("report")).unwrap(),
+            },
+        },
+    }
+}
+
+fn ordinary_capture(text: &str, ambiguous: bool) -> InterpretationContextData {
     let mut data = capture(text);
     for label in ["Suche in der Kundenliste", "customer search", "IR"] {
         let mut alias = data.aliases[0].clone();
         alias.label = NonEmptyText::new(label).unwrap();
         data.aliases.push(alias);
     }
+    if text == "Inspect the payments." {
+        data.aliases[1].label = NonEmptyText::new("the payments").unwrap();
+    }
     if ambiguous {
         data.aliases[1].label = data.aliases[0].label.clone();
     }
+    data
+}
+
+#[test]
+fn dynamic_validation_rebuilds_source_and_evidence_without_execution_authority() {
+    let text = "Inspect payments without pushing.";
+    let candidate::CandidateOutcome::Proposed { task, basis } =
+        ordinary(text, proposal("inspect", "payments"), false).unwrap()
+    else {
+        panic!()
+    };
+    let data = ordinary_capture(text, false);
+    let at = UnixTimestamp::new(101);
+    let changed = Cell::new(false);
+    let host = Authority {
+        binding: data.binding.clone(),
+        receipt: None,
+        changed: &changed,
+        allowed: true,
+    };
+    let profile = ordinary_profile(&data);
+    let ctx = InterpretationContext::admit(data, &host, at).unwrap();
+    let validate =
+        |host: &Authority, source: &str, task: &SemanticTaskIR, basis: &CompletenessResult| {
+            profile.validate(
+                host,
+                &ctx,
+                at,
+                source,
+                None,
+                (Box::new(task.clone()), basis),
+            )
+        };
+    let proof = validate(&host, text, &task, &basis).unwrap();
+    assert!(
+        matches!(&proof, Outcome::Validated {task: checked, revision, capture_digest, input}
+        if checked == &task && revision == &basis.clarification.semantic_revision
+        && capture_digest.as_str() == ctx.digest() && input == &host.binding.input)
+    );
+    assert!(task.data().capability_requirements.is_empty());
+    assert!(task.data().process.is_none());
+    assert!(!host.confirms(&host.binding, text, &task.to_canonical_json().unwrap()));
+    assert!(validate(&host, "Inspect payments.", &task, &basis).is_err());
+    let mut altered = task.data().clone();
+    altered.inputs.clear();
+    assert!(validate(&host, text, &SemanticTaskIR::new(altered).unwrap(), &basis).is_err());
+    let other = proposed("Inspect versand without pushing.", "inspect", "versand");
+    assert!(validate(&host, text, &other, &basis).is_err());
+    for fault in 0..5 {
+        let mut stale = basis.clone();
+        match fault {
+            0 => stale.clarification.binding.request = ReferenceId::new("other").unwrap(),
+            1 => stale.clarification.binding.scope = ContextScopeId::new("other").unwrap(),
+            2 => stale.clarification.semantic_revision = ContentDigest::new(digest("old")).unwrap(),
+            3 => stale.clarification.capture_digest = digest("foreign"),
+            _ => stale.decisions.clear(),
+        }
+        assert!(validate(&host, text, &task, &stale).is_err());
+    }
+    changed.set(true);
+    assert!(validate(&host, text, &task, &basis).is_err());
+    changed.set(false);
+    let denied = Authority {
+        allowed: false,
+        ..host
+    };
+    assert!(validate(&denied, text, &task, &basis).is_err());
+}
+
+fn ordinary(
+    text: &str,
+    answer: Value,
+    ambiguous: bool,
+) -> Result<candidate::CandidateOutcome, Rejection> {
+    let data = ordinary_capture(text, ambiguous);
     let replay = Replay {
         text,
         answer: Some(answer),
@@ -220,24 +310,36 @@ fn ordinary(
         changed: &replay.changed,
         allowed: false,
     };
-    let profile = candidate::CandidateProfile {
-        kind: TargetKind::Service,
-        output: SemanticOutputContract {
-            schema: ResolvedReference {
-                id: ReferenceId::new("report").unwrap(),
-                scope: data.binding.scope.clone(),
-                contract: ReferenceId::new("cg.output-schema").unwrap(),
-                contract_version: SchemaVersion::V1,
-                revision: ReferenceId::new("r1").unwrap(),
-                digest: ContentDigest::new(digest("report")).unwrap(),
-            },
-        },
-    };
+    let profile = ordinary_profile(&data);
     let at = UnixTimestamp::new(101);
     let ctx = InterpretationContext::admit(data, &authority, at).unwrap();
     let result = profile.propose(&authority, &ctx, at, text, &replay, &pin());
     assert_eq!(replay.calls.get(), 1);
     result
+}
+
+#[test]
+fn model_cannot_choose_between_two_valid_operand_spans() {
+    let text = "Inspect the payments.";
+    let candidate::CandidateOutcome::Proposed { task, basis } =
+        ordinary(text, proposal("inspect", "payments"), false).unwrap()
+    else {
+        panic!()
+    };
+    let data = ordinary_capture(text, false);
+    let at = UnixTimestamp::new(101);
+    let host = Authority {
+        binding: data.binding.clone(),
+        receipt: None,
+        changed: &Cell::new(false),
+        allowed: true,
+    };
+    let profile = ordinary_profile(&data);
+    let ctx = InterpretationContext::admit(data, &host, at).unwrap();
+    assert!(matches!(
+        profile.validate(&host, &ctx, at, text, None, (task, &basis)),
+        Err(Rejection::AmbiguousInput)
+    ));
 }
 
 fn proposed(text: &str, action: &str, target: &str) -> SemanticTaskIR {
@@ -251,6 +353,22 @@ fn proposed(text: &str, action: &str, target: &str) -> SemanticTaskIR {
         basis.decisions[0].resolution.require_resolved(),
         Ok(&InterpretationValue::Target(task.data().target.clone()))
     );
+    let data = ordinary_capture(text, false);
+    let at = UnixTimestamp::new(101);
+    let host = Authority {
+        binding: data.binding.clone(),
+        receipt: None,
+        changed: &Cell::new(false),
+        allowed: true,
+    };
+    let profile = ordinary_profile(&data);
+    let ctx = InterpretationContext::admit(data, &host, at).unwrap();
+    let Outcome::Validated { task, .. } = profile
+        .validate(&host, &ctx, at, text, None, (task, &basis))
+        .unwrap()
+    else {
+        panic!()
+    };
     *task
 }
 
@@ -435,6 +553,14 @@ fn unclear_targets_need_clarification_and_invented_proposals_fail_closed() {
     assert_eq!(hint.restrictions, ["no-push"]);
     for (text, answer) in [
         ("Inspect payments.", proposal("inspect", "B")),
+        (
+            "Inspect payments without pushing.",
+            proposal("inspect", "payments without pushing"),
+        ),
+        (
+            "Inspect payments.",
+            json!({"action":"inspect","target":"payments","ambiguous":false,"approval_digest":digest("approved")}),
+        ),
         ("Inspect thepayments.", proposal("inspect", "payments")),
         (
             "Inspect payments.",
@@ -1007,8 +1133,11 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
     config["mappings"][0]["natural_language"]["model"] = json!({"port":listener.local_addr().unwrap().port(),
         "pin":{"id":pin().id,"version":pin().version,"artifact_digest":pin().artifact_digest,"template_digest":pin().template_digest}});
     fs::write(&file, config.to_string()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dynamic = "Inspect payments without pushing.";
+    let model_id = "qwen3-1.7b-ordinary-candidate-v1";
     let server = std::thread::spawn(move || {
-        for index in 0..4 {
+        for index in 0..6 {
             let (mut socket, _) = listener.accept().unwrap();
             let mut stream = BufReader::new(&mut socket);
             let mut length = 0;
@@ -1027,26 +1156,95 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
                 write!(socket,"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 15\r\nConnection: close\r\n\r\nprivate-backend").unwrap();
                 continue;
             }
+            let mut answer = match index {
+                2 => proposal("analyze", "performing"),
+                4 | 5 => proposal("inspect", "payments"),
+                _ => proposal("analyze", "payments"),
+            };
+            if index == 5 {
+                answer["start_session"] = json!(true);
+            }
             let replay = Replay {
-                text,
-                answer: Some(proposal(
-                    "analyze",
-                    if index == 2 { "performing" } else { "payments" },
-                )),
+                text: if index >= 4 { dynamic } else { text },
+                answer: Some(answer),
                 calls: Cell::new(0),
                 changed: Cell::new(false),
                 expire: false,
             };
-            let answer = serde_json::to_string(
-                &replay
-                    .infer(&serde_json::from_slice(&body).unwrap())
-                    .unwrap(),
-            )
-            .unwrap();
+            let mut response = replay
+                .infer(&serde_json::from_slice(&body).unwrap())
+                .unwrap();
+            if index >= 4 {
+                response.model_id = model_id.into();
+            }
+            let answer = serde_json::to_string(&response).unwrap();
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",answer.len(),answer).unwrap();
         }
     });
     run(true, true);
+
+    // Exercise the same admitted launcher with a private ordinary request.
+    // Only the two correctly bound calls may contact inference.
+    let token = dir.join("token");
+    fs::write(&token, digest("synthetic-token")).unwrap();
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+    let profile = &mut config["mappings"][0]["natural_language"];
+    profile["ordinary_model"] = profile.as_object_mut().unwrap().remove("model").unwrap();
+    profile["ordinary_model"]["pin"]["id"] = json!(model_id);
+    profile["ordinary_turn"] = json!({"request":digest("turn"), "input":digest(dynamic)});
+    fs::write(&file, config.to_string()).unwrap();
+    let snapshot = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    for (source, turn, success) in [
+        (dynamic, "foreign", false),
+        ("Inspect payments.", "turn", false),
+        (dynamic, "turn", true),
+        (dynamic, "next", false),
+    ] {
+        if turn == "next" {
+            config["mappings"][0]["natural_language"]["ordinary_turn"]["request"] =
+                json!(digest(turn));
+            fs::write(&file, config.to_string()).unwrap();
+        }
+        let before = snapshot();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cg-prompt"))
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("CG_PROMPT_ORDINARY", "1")
+            .env("CG_PROMPT_REQUEST", digest(turn))
+            .env("CG_MODEL_TOKEN_FILE", &token)
+            .env(
+                "CG_MODEL_TRUSTED_ORIGIN",
+                format!("http://127.0.0.1:{port}"),
+            )
+            .args(["--operation", "prompt.describe", "--request", "/dev/stdin"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), source).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let expected = if success {
+            json!({"status":"proposed","goal":"properties","subject_kind":"SERVICE","restrictions":["no-push"]})
+        } else {
+            Value::Null
+        };
+        assert_eq!(reply["result"]["interpretation"], expected, "{reply}");
+        for key in ["session", "tools", "grants", "effects", "start_session"] {
+            assert!(reply.get(key).is_none() && reply["result"].get(key).is_none());
+        }
+        assert_eq!(snapshot(), before);
+    }
     server.join().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }

@@ -327,7 +327,31 @@ class GatewayHookTests(unittest.TestCase):
             path.write_bytes(raw)
             self.marker["overlay_sha256"] = hook.hashlib.sha256(raw).hexdigest()
             (self.root / "enabled.json").write_text(json.dumps(self.marker))
-            self.assertIsNone(self.turn(2*n + 1).admission(prompt))
+            profile = json.loads(self.turn(2*n + 1).admission(prompt))["natural_language"]
+            self.assertNotIn("ordinary_focus", profile)
+            self.assertIn("ordinary_turn", profile)
+
+    def test_ordinary_turn_without_focus_is_private_bound_and_single_use(self):
+        self.focus_fixture()
+        del self.marker["conversation_focus"]
+        (self.root / "enabled.json").write_text(json.dumps(self.marker))
+        prompt = "Analyze projection."
+        first = self.turn(1)
+        profile = json.loads(first.admission(prompt))["natural_language"]
+        self.assertIsNone(first.admission(prompt))
+        self.assertFalse(first.finish("Inspect plan.", self.item))
+        self.assertEqual(profile["ordinary_turn"], dict(
+            request=first.request, input=hook.hashlib.sha256(prompt.encode()).hexdigest()))
+        self.assertTrue(first.finish(prompt, self.item))
+        self.assertIsNone(self.turn(1).admission(prompt))
+        second = self.turn(2)
+        profile = json.loads(second.admission(prompt))["natural_language"]
+        self.assertNotIn("ordinary_focus", profile)
+        self.assertNotEqual(second.request, first.request)
+        self.assertNotIn(prompt, second.path.read_text())
+        self.assertNotIn("private-session", second.path.read_text())
+        self.assertIsNone(self.turn(2).admission(prompt))
+        self.assertFalse(second.finish(prompt, self.item))
 
     def test_focus_confirmation_requires_an_explicit_unique_admitted_source(self):
         self.focus_fixture()

@@ -752,12 +752,14 @@ def focus_turn_id(session, turn):
 
 
 class FocusTurn:
-    """One-use focus for a single Codex conversation in this private installation."""
+    """Reserve one ordinary turn, optionally carrying a single admitted focus."""
 
     def __init__(self, directory, options, event, marker):
         self.directory, self.options = directory, options
         self.scope = focus_digest(marker, options)
         session = event["session_id"]
+        self.request = None
+        self.allow_focus = bool(marker.get("conversation_focus"))
         self.session = focus_digest(session)
         self.path = directory / ("focus-" + self.session + ".json")
         self.turn = focus_turn_id(session, event.get("turn_id"))
@@ -773,16 +775,20 @@ class FocusTurn:
         if not self.eligible:
             return None
         state["current"] = self.turn
-        if (previous and previous["scope"] == self.scope
+        if (self.allow_focus and previous and previous["scope"] == self.scope
                 and previous["issued"] <= time.time() < previous["expires"]):
             return previous
         return None
 
     def admission(self, prompt):
         previous = self.previous
-        if not previous:
+        if not self.eligible or self.request is not None:
             return None
         current = hashlib.sha256(prompt.encode()).hexdigest()
+        self.request = focus_digest(self.scope, self.turn, current, os.urandom(16).hex())
+        self.profile["ordinary_turn"] = dict(request=self.request, input=current)
+        if not previous:
+            return json.dumps(self.document).encode()
         self.profile["ordinary_focus"] = dict(
             binding=focus_digest(previous, self.session, self.turn, current),
             input=current, target=previous["target"], issued=previous["issued"],
@@ -819,7 +825,9 @@ class FocusTurn:
 
     def finish(self, prompt, item):
         if not self.eligible:
-            return True
+            return False
+        if self.request and self.profile["ordinary_turn"]["input"] != hashlib.sha256(prompt.encode()).hexdigest():
+            return False
         if installed_ordinary(self.options, prompt) != self.directory or self.scope != focus_digest(
                 json.loads((self.directory / "enabled.json").read_bytes()), self.options):
             return False
@@ -830,7 +838,7 @@ class FocusTurn:
             state["current"] = None
             if self.previous and not self.previous["issued"] <= time.time() < self.previous["expires"]:
                 return False
-            confirmed = self.confirmed(prompt, item)
+            confirmed = self.allow_focus and self.confirmed(prompt, item)
             if confirmed:
                 state["focus"] = confirmed
             return True
@@ -874,8 +882,10 @@ def prompt_context(prompt, event=None):
         except OPTIONAL_ERRORS:
             forget_focus(event, options)
             return None
-        if marker.get("conversation_focus") and marker.get("prompt_scope") == "all-ordinary":
+        if marker.get("prompt_scope") == "all-ordinary":
             focus = FocusTurn(ordinary, options, event, marker)
+            if not focus.eligible:
+                return None
         else:
             forget_focus(event, options)
     binary = ordinary / "cg-prompt" if ordinary else cg.with_name("cg-prompt")
@@ -902,6 +912,7 @@ def prompt_context(prompt, event=None):
             pass
     admission = focus.admission(prompt) if focus else None
     if admission:
+        env["CG_PROMPT_REQUEST"] = focus.request
         with tempfile.NamedTemporaryFile(dir=ordinary) as private:
             private.write(admission)
             private.flush()

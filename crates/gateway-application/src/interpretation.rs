@@ -416,6 +416,15 @@ impl InterpretationContext {
         &self.digest
     }
 
+    /// Candidate spans only. Resolve each label through the normal evidence checks.
+    pub fn alias_labels(&self, kind: TargetKind) -> impl Iterator<Item = &str> {
+        self.data
+            .aliases
+            .iter()
+            .filter(move |a| a.kind == kind)
+            .map(|a| a.label.as_str())
+    }
+
     pub fn binding(&self) -> &InterpretationBinding {
         &self.data.binding
     }
