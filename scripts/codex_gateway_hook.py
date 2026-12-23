@@ -735,6 +735,22 @@ def update_focus(path, change):
         return result
 
 
+def consume_focus(state, turn):
+    """Consume pending and in-flight evidence even when inference is unavailable."""
+    previous = state.pop("focus", None)
+    state["current"] = None
+    if turn is None or turn in state["seen"] or len(state["seen"]) >= 4096:
+        return False, None
+    state["seen"].append(turn)
+    return True, previous
+
+
+def focus_turn_id(session, turn):
+    if all(isinstance(v, str) and 0 < len(v) <= 256 and v.strip() == v for v in (session, turn)):
+        return focus_digest(focus_digest(session), turn)
+    return None
+
+
 class FocusTurn:
     """One-use focus for a single Codex conversation in this private installation."""
 
@@ -744,9 +760,7 @@ class FocusTurn:
         session = event["session_id"]
         self.session = focus_digest(session)
         self.path = directory / ("focus-" + self.session + ".json")
-        self.turn = focus_digest(self.session, event.get("turn_id"))
-        self.eligible = all(isinstance(v, str) and 0 < len(v) <= 256 and v.strip() == v
-                            for v in (session, event.get("turn_id")))
+        self.turn = focus_turn_id(session, event.get("turn_id"))
         self.previous = update_focus(self.path, self.begin)
         raw = (directory / "admission.json").read_bytes()
         if hashlib.sha256(raw).hexdigest() != marker["overlay_sha256"]:
@@ -755,12 +769,9 @@ class FocusTurn:
         self.profile = select_mapping(self.document, options)["natural_language"]
 
     def begin(self, state):
-        previous = state.pop("focus", None)
-        state["current"] = None
-        if not self.eligible or self.turn in state["seen"] or len(state["seen"]) >= 4096:
-            self.eligible = False
+        self.eligible, previous = consume_focus(state, self.turn)
+        if not self.eligible:
             return None
-        state["seen"].append(self.turn)
         state["current"] = self.turn
         if (previous and previous["scope"] == self.scope
                 and previous["issued"] <= time.time() < previous["expires"]):
@@ -838,8 +849,9 @@ def forget_focus(event, options=None):
         st = directory.stat()
         if st.st_uid == os.getuid() and not st.st_mode & 0o077 and event.get("session_id"):
             path = directory / ("focus-" + focus_digest(event["session_id"]) + ".json")
-            if path.exists():
-                update_focus(path, lambda state: state.update(current=None, focus=None))
+            turn = focus_turn_id(event["session_id"], event.get("turn_id"))
+            if turn is not None or path.exists():
+                update_focus(path, lambda state: consume_focus(state, turn))
     except OPTIONAL_ERRORS:
         pass
 
@@ -855,7 +867,13 @@ def prompt_context(prompt, event=None):
         ordinary = None
     focus = None
     if event:
-        marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
+        try:
+            marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
+            if not isinstance(marker, dict):
+                raise ValueError("Invalid ordinary marker")
+        except OPTIONAL_ERRORS:
+            forget_focus(event, options)
+            return None
         if marker.get("conversation_focus") and marker.get("prompt_scope") == "all-ordinary":
             focus = FocusTurn(ordinary, options, event, marker)
         else:

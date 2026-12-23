@@ -70,3 +70,11 @@ fn uncertain_effect_takes_priority_over_schema_or_other_diagnostic_codes() {
         SessionError::OutcomeUnknown
     );
 }
+
+#[test]
+fn invalid_transport_configuration_never_becomes_a_retryable_session_error() {
+    assert_eq!(
+        infrastructure(crate::mcp_client::Error::Configuration),
+        SessionError::InvalidInput
+    );
+}

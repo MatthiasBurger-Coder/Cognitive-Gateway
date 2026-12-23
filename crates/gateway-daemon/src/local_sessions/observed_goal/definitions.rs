@@ -1,6 +1,7 @@
 //! Operator-owned read-only definitions. Captured data never grants a claim or
 //! connector operation; the installed source still joins current live authority.
 use super::world_definitions::{AtomicBeforeAdmission, AtomicBeforeDefinitions};
+use crate::local_sessions::{denied, invalid_input};
 use crate::{
     codex_workspace::LocalCodexHost,
     declarative_cli::host_mapping,
@@ -39,7 +40,7 @@ fn invalid() -> SessionError {
     SessionError::InvalidInput
 }
 fn canonical(value: &impl Serialize) -> Result<Vec<u8>, SessionError> {
-    serde_json::to_vec(&serde_json::to_value(value).map_err(|_| invalid())?).map_err(|_| invalid())
+    serde_json::to_vec(&serde_json::to_value(value).map_err(invalid_input)?).map_err(invalid_input)
 }
 fn hash(value: &impl Serialize) -> Result<ContentDigest, SessionError> {
     Ok(context_content_digest(&canonical(value)?))
@@ -247,7 +248,7 @@ impl NormalizationDocument {
             digest_field: self.digest_field.clone(),
             fields: self.fields.clone(),
         };
-        profile.validate().map_err(|_| invalid())?;
+        profile.validate().map_err(invalid_input)?;
         Ok(profile)
     }
 }
@@ -303,7 +304,7 @@ impl LimitAdmission {
             call_timeout: Duration::from_millis(self.call_timeout_ms),
             shutdown: Duration::from_millis(self.shutdown_ms),
         };
-        limits.validate().map_err(|_| invalid())?;
+        limits.validate().map_err(invalid_input)?;
         Ok(limits)
     }
 }
@@ -340,7 +341,7 @@ impl ReadonlyRuntimeAdmission {
             id: self.id.clone(),
             scope: self.scope.clone(),
             contract: ReferenceId::new("cg.connector-observed-goal-runtime")
-                .map_err(|_| invalid())?,
+                .map_err(invalid_input)?,
             contract_version: SchemaVersion::V1,
             revision: self.revision.clone(),
             digest: hash(self)?,
@@ -487,7 +488,7 @@ impl ReadonlyRuntimeAdmission {
         }
         let declared_goal =
             Intent::from_json(&self.document(&metadata.documents, &self.goal)?.to_string())
-                .map_err(|_| invalid())?;
+                .map_err(invalid_input)?;
         if &declared_goal != goal.intent() {
             return Err(SessionError::StaleRevision);
         }
@@ -500,7 +501,7 @@ impl ReadonlyRuntimeAdmission {
         .map_err(super::super::error)?;
         let resolved = DeclarativeResolutionApplication
             .resolve_plan(&snapshot, &rules)
-            .map_err(|_| invalid())?;
+            .map_err(invalid_input)?;
         if canonical_host.pinned_basis.as_ref() != Some(&resolved.report.basis)
             || snapshot.scope != self.scope
             || snapshot.operating_mode != execution.mode
@@ -529,7 +530,7 @@ impl ReadonlyRuntimeAdmission {
                 &command.policy_context,
                 &command.projection.mapping.step,
             )
-            .map_err(|_| SessionError::AuthorityDenied)?;
+            .map_err(denied)?;
         if !self.effect_inventory.is_empty()
             && !command
                 .resolved
@@ -564,11 +565,11 @@ impl ReadonlyRuntimeAdmission {
                 candidates: &command.candidates,
                 selected: &command.selected,
             })
-            .map_err(|_| SessionError::AuthorityDenied)?;
+            .map_err(denied)?;
         let manifest = ConnectorManifest::from_definition_json(&canonical(
             self.document(&metadata.documents, &self.manifest)?,
         )?)
-        .map_err(|_| invalid())?;
+        .map_err(invalid_input)?;
         if manifest.definition().transport != ConnectorTransport::Stdio
             || manifest.connector_id() != self.connector.as_str()
             || !matches!(
@@ -581,7 +582,7 @@ impl ReadonlyRuntimeAdmission {
         let mapping = MappingDocument::from_json(&canonical(
             self.document(&metadata.documents, &self.mapping)?,
         )?)
-        .map_err(|_| invalid())?;
+        .map_err(invalid_input)?;
         if mapping.records().is_empty() || mapping.records().len() > 256 {
             return Err(invalid());
         }
@@ -645,7 +646,7 @@ impl ReadonlyRuntimeAdmission {
                         self.document(&metadata.documents, &route.read.normalization)?
                             .clone(),
                     )
-                    .map_err(|_| invalid())?;
+                    .map_err(invalid_input)?;
                     let ReadSemantics::DirectCurrentReadProfile {
                         max_age_seconds, ..
                     } = doc.acquisition.semantics;
@@ -686,7 +687,7 @@ impl ReadonlyRuntimeAdmission {
         }
         let quotes: QuoteDocument =
             serde_json::from_value(self.document(&metadata.documents, &self.quotes)?.clone())
-                .map_err(|_| invalid())?;
+                .map_err(invalid_input)?;
         if quotes.schema_version != SchemaVersion::V1
             || quotes.manifest != self.manifest
             || quotes.mapping != self.mapping
@@ -720,7 +721,7 @@ impl ReadonlyRuntimeAdmission {
         }
         let verifier: VerifierDocument =
             serde_json::from_value(self.document(&metadata.documents, &self.verifier)?.clone())
-                .map_err(|_| invalid())?;
+                .map_err(invalid_input)?;
         if verifier.schema_version != SchemaVersion::V1
             || verifier.scope != self.scope
             || verifier.goal != self.goal
@@ -799,7 +800,7 @@ impl ReadonlyRuntimeAdmission {
         goal: &SupportedConnectorGoal,
     ) -> Result<SemanticTaskIR, SessionError> {
         let task = SemanticTaskIR::from_json(&self.document(documents, &self.task)?.to_string())
-            .map_err(|_| invalid())?;
+            .map_err(invalid_input)?;
         if task.data().id.as_str() != self.task.id.as_str()
             || task.data().target.reference.scope != self.scope
             || task.data().desired_state.as_ref() != Some(goal.intent().desired_state())
@@ -817,8 +818,7 @@ impl ReadonlyRuntimeAdmission {
             scope: &self.scope,
             documents,
         };
-        task.validate_references(&references)
-            .map_err(|_| SessionError::AuthorityDenied)
+        task.validate_references(&references).map_err(denied)
     }
     fn load_metadata(&self, host: &LocalCodexHost) -> Result<Metadata, SessionError> {
         let config = host
@@ -846,7 +846,7 @@ impl ReadonlyRuntimeAdmission {
             if total > MAX_TOTAL {
                 return Err(SessionError::LimitExceeded);
             }
-            let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+            let text = std::str::from_utf8(&bytes).map_err(invalid_input)?;
             let value = super::super::definition_json::parse(text)?;
             if hash(&value)? != declaration.pin.digest {
                 return Err(SessionError::StaleRevision);
@@ -973,7 +973,7 @@ fn catalog_manifest(
     if metadata.is_dir() {
         output.push((
             path.strip_prefix(root)
-                .map_err(|_| invalid())?
+                .map_err(invalid_input)?
                 .to_path_buf(),
             context_content_digest(b"catalog-directory/1.0"),
         ));
@@ -996,7 +996,7 @@ fn catalog_manifest(
         }
         output.push((
             path.strip_prefix(root)
-                .map_err(|_| invalid())?
+                .map_err(invalid_input)?
                 .to_path_buf(),
             context_content_digest(&bytes),
         ));

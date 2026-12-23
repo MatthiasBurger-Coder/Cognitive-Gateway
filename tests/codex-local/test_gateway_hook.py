@@ -297,6 +297,27 @@ class GatewayHookTests(unittest.TestCase):
             self.assertFalse(pending.finish("Analyze projection.", self.item))
             self.assertIsNone(self.turn(5).previous)
 
+    def test_fallback_turn_cannot_be_replayed_as_a_new_source(self):
+        self.focus_fixture()
+        event = dict(self.event, session_id="private-session", turn_id="1")
+        hook.forget_focus(event, self.options)
+        replay = self.turn(1)
+        self.assertFalse(replay.eligible)
+        replay.finish("Analyze projection.", self.item)
+        self.assertIsNone(self.turn(2).previous)
+
+    def test_lost_marker_between_admission_and_focus_consumes_the_turn(self):
+        self.focus_fixture()
+        self.turn(1).finish("Analyze projection.", self.item)
+        event = dict(self.event, session_id="private-session", turn_id="2")
+        marker = self.root / "enabled.json"
+        marker.unlink()
+        with patch.object(hook, "launcher", return_value=(self.root.parent / "cg", [], self.options)):
+            self.assertIsNone(hook.prompt_context("Make it faster.", event))
+        marker.write_text(json.dumps(self.marker))
+        self.assertIsNone(self.turn(3).previous)
+        self.assertFalse(self.turn(2).eligible)
+
     def test_focus_does_not_cross_revision_changes(self):
         self.focus_fixture()
         for n, prompt in enumerate(("Mach das schneller, ohne Push!", "Make it faster without pushing.")):

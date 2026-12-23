@@ -18,7 +18,7 @@ pub fn canonical_artifact(compiled: &CompiledStep) -> Result<Vec<u8>, SessionErr
             include_external_content: false,
         })
         .map(String::into_bytes)
-        .map_err(|_| SessionError::InvalidInput)
+        .map_err(invalid_input)
 }
 
 pub fn assess_initial_goal(
@@ -29,53 +29,51 @@ pub fn assess_initial_goal(
     // A new, owner-command-unique task has no released artifact. Empty captured
     // observations preserve UNKNOWN; no synthetic successful fact is supplied.
     let scope = checkpoint.goal.artifact_basis()?.scope.clone();
-    let records = ObservationEvidenceSet::new(vec![], vec![], vec![], vec![])
-        .map_err(|_| SessionError::InvalidInput)?;
-    let capture = serde_json::to_vec(&records).map_err(|_| SessionError::InvalidInput)?;
+    let records =
+        ObservationEvidenceSet::new(vec![], vec![], vec![], vec![]).map_err(invalid_input)?;
+    let capture = serde_json::to_vec(&records).map_err(invalid_input)?;
     let batch = ScopedObservationBatch::new(
         scope.clone(),
         SourceSnapshot::new(
-            SourceId::new("context-artifact-verifier").map_err(|_| SessionError::InvalidInput)?,
+            SourceId::new("context-artifact-verifier").map_err(invalid_input)?,
             SourceKind::Tool,
             None,
             Some(
                 ContentDigest::new(format!("{:x}", Sha256::digest(&capture)))
-                    .map_err(|_| SessionError::InvalidInput)?,
+                    .map_err(invalid_input)?,
             ),
         )
-        .map_err(|_| SessionError::InvalidInput)?,
+        .map_err(invalid_input)?,
         records,
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let rules = LoopRules {
         capabilities: PlanningCapabilitySnapshot::new(
             inputs.resolved.snapshot.input().index.clone(),
             "context-artifact-verifier",
             PlanningIrVersion::V1,
         )
-        .map_err(|_| SessionError::InvalidInput)?,
+        .map_err(invalid_input)?,
         requirements: CapabilityRequirementRules::default(),
         planner: PlannerRules::default(),
         max_iterations: checkpoint.budget.max_actions,
         max_retries: checkpoint.budget.max_retries,
     };
     let run = ClosedLoop::start(
-        ReferenceId::new(checkpoint.snapshot.run.as_str())
-            .map_err(|_| SessionError::InvalidInput)?,
+        ReferenceId::new(checkpoint.snapshot.run.as_str()).map_err(invalid_input)?,
         scope,
         checkpoint.goal.intent().clone(),
         batch,
         rules,
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     if run.decision() == LoopDecision::Success {
         return Err(SessionError::InvalidState);
     }
     Ok(InitialAssessment {
         goal: content_reference(
             "supported-goal",
-            &serde_json::to_vec(checkpoint.goal.intent())
-                .map_err(|_| SessionError::InvalidInput)?,
+            &serde_json::to_vec(checkpoint.goal.intent()).map_err(invalid_input)?,
         )?,
         authority: authority.clone(),
         outcome: run.assessment().comparison.outcome().as_str().into(),
@@ -113,79 +111,75 @@ pub fn verify_artifact(
     ir.validate_against(&inputs.catalog)
         .map_err(|_| SessionError::AuthorityDenied)?;
     // Parse the stored canonical IR through its existing strict domain contract.
-    let stored: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| SessionError::InvalidInput)?;
+    let stored: serde_json::Value = serde_json::from_slice(&bytes).map_err(invalid_input)?;
     let loaded = ExecutionContextIR::from_json(&stored["execution_context"].to_string())
-        .map_err(|_| SessionError::InvalidInput)?;
+        .map_err(invalid_input)?;
     if &loaded != ir {
         return Err(SessionError::InvalidInput);
     }
     let subject = SubjectPath::new(
         format!("cg.context.{}.verified", goal.projection.id().as_str()).split('.'),
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let provenance = Provenance::new(
-        ProvenanceId::new("context-artifact-verifier").map_err(|_| SessionError::InvalidInput)?,
+        ProvenanceId::new("context-artifact-verifier").map_err(invalid_input)?,
         SourceKind::Tool,
-        SourceId::new("context-artifact-verifier").map_err(|_| SessionError::InvalidInput)?,
+        SourceId::new("context-artifact-verifier").map_err(invalid_input)?,
         format!("cg://verified-artifacts/{}", artifact.id().as_str()),
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let observation = Observation::new(
-        ObservationId::new("artifact-validation").map_err(|_| SessionError::InvalidInput)?,
+        ObservationId::new("artifact-validation").map_err(invalid_input)?,
         subject.clone(),
         TypedValue::Boolean(true),
         provenance.id().clone(),
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let fact = Fact::new(
-        FactId::new("artifact-verified").map_err(|_| SessionError::InvalidInput)?,
+        FactId::new("artifact-verified").map_err(invalid_input)?,
         subject.clone(),
         TypedValue::Boolean(true),
         AssertionPolarity::Affirmed,
         vec![observation.id().clone()],
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let receipt = serde_json::json!({"contract":"cg.artifact-verification","contract_version":"2.0",
         "owner":checkpoint.owner,"session":checkpoint.snapshot.session,"run":checkpoint.snapshot.run,
-        "goal":content_reference("supported-goal",&serde_json::to_vec(checkpoint.goal.intent()).map_err(|_| SessionError::InvalidInput)?)?,
+        "goal":content_reference("supported-goal",&serde_json::to_vec(checkpoint.goal.intent()).map_err(invalid_input)?)?,
         "basis":goal,"artifact":artifact,"dispatch":checkpoint.snapshot.dispatch,
         "current_basis":crate::resolution_encoding::basis_json(expected.basis()),
         "policy":expected.policy(),"checks":["canonical_bytes","digest","domain_ir","catalog","scope","step","pinned_inputs","provenance","disclosure","current_policy"]});
     let evidence = Evidence::new(
-        EvidenceId::new("artifact-verification").map_err(|_| SessionError::InvalidInput)?,
+        EvidenceId::new("artifact-verification").map_err(invalid_input)?,
         EvidenceKind::Report,
         "Independent stored context artifact validation",
-        EvidenceContent::inline(receipt.to_string()).map_err(|_| SessionError::InvalidInput)?,
+        EvidenceContent::inline(receipt.to_string()).map_err(invalid_input)?,
         provenance.id().clone(),
         vec![EvidenceLink::new(
             fact.id().clone(),
             EvidenceRelation::Supports,
         )],
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let records = ObservationEvidenceSet::new(
         vec![provenance],
         vec![observation],
         vec![fact],
         vec![evidence],
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     let batch = ScopedObservationBatch::new(
         goal.scope.clone(),
         SourceSnapshot::new(
-            SourceId::new("context-artifact-verifier").map_err(|_| SessionError::InvalidInput)?,
+            SourceId::new("context-artifact-verifier").map_err(invalid_input)?,
             SourceKind::Tool,
             None,
-            Some(
-                ContentDigest::new(&artifact.digest()[7..])
-                    .map_err(|_| SessionError::InvalidInput)?,
-            ),
+            Some(ContentDigest::new(&artifact.digest()[7..]).map_err(invalid_input)?),
         )
-        .map_err(|_| SessionError::InvalidInput)?,
+        .map_err(invalid_input)?,
         records,
     )
-    .map_err(|_| SessionError::InvalidInput)?
+    .map_err(invalid_input)?
     .with_quality_metadata(
         subject,
         vec![QualityMetadata::new(
@@ -202,21 +196,20 @@ pub fn verify_artifact(
             "context-artifact-verifier",
             PlanningIrVersion::V1,
         )
-        .map_err(|_| SessionError::InvalidInput)?,
+        .map_err(invalid_input)?,
         requirements: CapabilityRequirementRules::default(),
         planner: PlannerRules::default(),
         max_iterations: checkpoint.budget.max_actions,
         max_retries: checkpoint.budget.max_retries,
     };
     let run = ClosedLoop::start(
-        ReferenceId::new(checkpoint.snapshot.run.as_str())
-            .map_err(|_| SessionError::InvalidInput)?,
+        ReferenceId::new(checkpoint.snapshot.run.as_str()).map_err(invalid_input)?,
         goal.scope.clone(),
         checkpoint.goal.intent().clone(),
         batch,
         rules,
     )
-    .map_err(|_| SessionError::InvalidInput)?;
+    .map_err(invalid_input)?;
     if run.decision() != LoopDecision::Success
         || run.assessment().comparison.trace().facts().is_empty()
         || run.assessment().comparison.trace().evidence().is_empty()
@@ -225,7 +218,7 @@ pub fn verify_artifact(
     }
     let bytes = serde_json::to_vec(&serde_json::json!({"contract":"cg.evidence","contract_version":"2.0","verification":receipt,
         "goal_outcome":run.assessment().comparison.outcome().as_str(),"facts":run.assessment().comparison.trace().facts().iter().map(FactId::as_str).collect::<Vec<_>>(),
-        "evidence":run.assessment().comparison.trace().evidence().iter().map(EvidenceId::as_str).collect::<Vec<_>>() })).map_err(|_| SessionError::InvalidInput)?;
+        "evidence":run.assessment().comparison.trace().evidence().iter().map(EvidenceId::as_str).collect::<Vec<_>>() })).map_err(invalid_input)?;
     Ok(RecordWrite {
         reference: content_reference(
             &format!("evidence-{}", checkpoint.snapshot.run.as_str()),

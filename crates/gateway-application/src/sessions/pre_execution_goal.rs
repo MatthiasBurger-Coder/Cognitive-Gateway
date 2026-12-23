@@ -142,14 +142,14 @@ impl PreExecutionGoalData {
             reads: wires,
         };
         let (reads, readset, valid_until_ms) = decode_values(&envelope, goal, now_ms)?;
-        let bytes = serde_json::to_vec(&envelope).map_err(|_| SessionError::InvalidInput)?;
+        let bytes = serde_json::to_vec(&envelope).map_err(invalid_input)?;
         if bytes.is_empty() || bytes.len() > MAX_CONNECTOR_RECORD_BYTES {
             return Err(SessionError::LimitExceeded);
         }
         let id = format!(
             "pre-goal-{}",
             &gateway_domain::context_content_digest(
-                &serde_json::to_vec(&envelope.binding).map_err(|_| SessionError::InvalidInput)?
+                &serde_json::to_vec(&envelope.binding).map_err(invalid_input)?
             )
             .as_str()[..32]
         );
@@ -247,11 +247,11 @@ pub fn pre_execution_goal_execution(
     ReferenceId::new(format!(
         "goal-read-{}",
         &gateway_domain::context_content_digest(
-            &serde_json::to_vec(binding).map_err(|_| SessionError::InvalidInput)?
+            &serde_json::to_vec(binding).map_err(invalid_input)?
         )
         .as_str()[..32]
     ))
-    .map_err(|_| SessionError::InvalidInput)
+    .map_err(invalid_input)
 }
 pub(crate) fn receipt_matches(
     proof: &VerifiedOutcomeReceipt,
@@ -325,7 +325,7 @@ fn validate_pins(
     for pin in pins {
         if pin.scope != *goal.scope()
             || gateway_domain::model_invocation::validate_model_binding(pin).is_err()
-            || !unique.insert(serde_json::to_vec(pin).map_err(|_| SessionError::InvalidInput)?)
+            || !unique.insert(serde_json::to_vec(pin).map_err(invalid_input)?)
         {
             return Err(SessionError::InvalidInteraction);
         }
@@ -452,7 +452,7 @@ fn decode_values(
                 &condition,
                 wire,
             ))
-            .map_err(|_| SessionError::InvalidInput)?,
+            .map_err(invalid_input)?,
         );
         let version_domain = gateway_domain::context_content_digest(
             &serde_json::to_vec(&(
@@ -463,7 +463,7 @@ fn decode_values(
                 observation.metadata.source_kind.as_str(),
                 observation.metadata.object_reference.as_str(),
             ))
-            .map_err(|_| SessionError::InvalidInput)?,
+            .map_err(invalid_input)?,
         );
         members.push(RetainedObservationMember {
             binding: member_binding,

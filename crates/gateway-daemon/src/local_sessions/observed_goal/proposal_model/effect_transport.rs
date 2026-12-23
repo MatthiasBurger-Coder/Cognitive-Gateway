@@ -1,5 +1,6 @@
 //! Native MCP effects through the current fenced session and CG-09.
 use super::*;
+use crate::local_sessions::{denied, invalid_input};
 use crate::mcp_client::{
     Error, HostConfig, McpConnectorHost, ProtocolResult,
     credential_file::CredentialFileResolver,
@@ -204,7 +205,7 @@ fn acknowledgement(mapping: &MappingRecord) -> Result<NormalizationProfile, Sess
                 .expect("static subject"),
         )]),
     };
-    profile.validate().map_err(|_| SessionError::InvalidInput)?;
+    profile.validate().map_err(invalid_input)?;
     Ok(profile)
 }
 struct Collector(Arc<NativeEffect>);
@@ -257,8 +258,7 @@ fn connector_host(effect: &Arc<NativeEffect>) -> Result<McpConnectorHost, Sessio
     let factory = CredentialedStdioFactory::new(
         defs.runtime.stdio.build()?,
         Arc::new(
-            CredentialFileResolver::new(defs.runtime.credential_store.clone())
-                .map_err(|_| SessionError::AuthorityDenied)?,
+            CredentialFileResolver::new(defs.runtime.credential_store.clone()).map_err(denied)?,
         ),
         CredentialProfileRef::new(defs.runtime.access_profile.clone()),
         defs.runtime.connector.as_str(),
@@ -291,7 +291,7 @@ fn connector_host(effect: &Arc<NativeEffect>) -> Result<McpConnectorHost, Sessio
             Arc::new(Cg09ConnectorAdmission::new(Policy(effect.clone()))),
         )
     })
-    .map_err(|_| SessionError::AuthorityDenied)?;
+    .map_err(denied)?;
     let mapping = CanonicalConnectorMapping::new(
         invalid(DiscoveryMapper::new(
             effect.target.clone(),
@@ -448,7 +448,7 @@ pub(super) fn prepare_with_requests(
         resources: Vec::new(),
     };
     let requests = bind_connector_proposals(ir, output, &binding, &inventory)
-        .map_err(|_| SessionError::InvalidInteraction)?;
+        .map_err(crate::local_sessions::invalid_interaction)?;
     if requests.iter().any(|bound| {
         defs.runtime.effect_arguments.get(&bound.request.capability)
             != Some(&bound.request.arguments)
@@ -456,7 +456,7 @@ pub(super) fn prepare_with_requests(
         return Err(SessionError::ScopeDenied);
     }
     let batch = connector_proposal_batch_binding(ir, &requests)
-        .map_err(|_| SessionError::InvalidInteraction)?;
+        .map_err(crate::local_sessions::invalid_interaction)?;
     let readback_resources = super::super::target::effect_after_budget(defs)?;
     let authority = content_reference(
         "native-connector-effect-authority",
@@ -533,7 +533,7 @@ pub(super) fn release(
     for bound in &requests {
         connector
             .recovery_support(&bound.request, None)
-            .map_err(|_| SessionError::InvalidInteraction)?;
+            .map_err(crate::local_sessions::invalid_interaction)?;
     }
     let consent = ConnectorBatchConsent {
         binding: &effect.action,
@@ -544,5 +544,5 @@ pub(super) fn release(
     };
     ConnectorProposalDispatcher::new(CurrentBinder { run, requests }, connector)
         .dispatch_approved(ir, verified, &effect.batch, &consent)
-        .map_err(|_| SessionError::AuthorityDenied)
+        .map_err(denied)
 }

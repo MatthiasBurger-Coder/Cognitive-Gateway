@@ -250,6 +250,8 @@ class LiveCandidate(CandidateFixture, unittest.TestCase):
                                  subject_kind='ARTIFACT', restrictions=restrictions))
         for text, intent, reference, restrictions in [
                 ('Inspect it.', 'inspect', 'conversation', []),
+                ('What do you mean by that?', 'question', 'conversation', []),
+                ('Without pushing.', 'restriction', 'current_task', ['no-push']),
                 ('Wie meinst du das?', 'question', 'conversation', []),
                 ('Wenn ich das hier eingebe, was kommt dann raus?', 'question', 'conversation', []),
                 ('Warum funktioniert das nicht?', 'analyze', 'conversation', []),

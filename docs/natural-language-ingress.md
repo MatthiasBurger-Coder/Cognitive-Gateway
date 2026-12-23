@@ -147,9 +147,11 @@ Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
    after one turn or five minutes, sooner if the source expires. Inspections
    and oversized prompts clear the pending focus. If the private directory
    remains accessible, fallback turns also clear pending focus and cancel
-   outstanding proposals even when the overlay fails admission.
-   Replays consume any pending
-   focus and cannot set a new one. The private file retains hashed turn IDs
+   outstanding proposals even when the overlay fails admission or its
+   marker disappears during validation. The hook records the hash of a
+   valid turn ID even when the first event in a conversation falls back.
+   Replaying that event after recovery cannot establish a new focus.
+   Replays consume any pending focus. The private file retains hashed turn IDs
    for replay detection, with a limit of 4096 per conversation. At the limit
    ordinary work continues without focus. Expired records are discarded on
    the next access. No transcript or raw event IDs are stored.
@@ -177,6 +179,28 @@ The helper, model and template matched the December 22 digests below.
 These results cover advisory output only.
 
 #### Installed focus evidence for [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514) and [#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
+
+On 2026-12-23 from 13:21:24 to 13:21:47 UTC both installed tests in
+[`qualify_focus.py`](../tests/codex-local/qualify_focus.py) passed on the
+working tree based on `074752038f1cb432d3326a5dafa684d216a797fb`.
+The modified hook SHA-256 was
+`55066d1ca7ae3072e89c3a8f85a89d03c44c50c98bfbc2afec7801eb90bf56ed`.
+The installed helper, Qwen3 1.7B pin and template matched the table below.
+The run covered 13 ordinary events and 27 focus submissions including
+the repeated A6. A1 → A3 (German) and A5 → A6 (English) proposed
+`improve-performance` for `projection` with `no-push`. B2, repeated A6,
+and both conflicting pairs A21–A22 and A25–A26 required clarification.
+
+A separate installed check at 13:21:56–13:21:59 UTC sent 8193 ASCII
+characters as the first prompt, then reused its turn ID for
+`Analyze projection.`. The named proposal appeared but established no
+focus. The next German optimization request required clarification and
+kept `no-push`. A fresh source turn followed by the English request
+resolved to `projection` with `no-push`. Both runs removed their synthetic
+replay files and verified unchanged hook, helper, marker and admission
+digests. Marker loss and revision changes were tested in isolated fixtures.
+These checks covered hook responses, without auditing the receiver or all
+host effects.
 
 On 2026-12-23 from 13:04:29 to 13:04:59 UTC the working tree based on
 `35ed035475d4835cb414f26d049298b9d2f5af98` passed 13 ordinary and 26

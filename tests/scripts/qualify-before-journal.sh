@@ -38,6 +38,8 @@ eval "$(cargo llvm-cov show-env --sh)"
 cargo test -p gateway-application -p gateway-daemon --all-targets --no-run --locked
 export CG_QUALIFICATION_BIN_DIR="$CARGO_TARGET_DIR/debug"
 cargo test -p gateway-application -p gateway-daemon --all-targets --locked -- --test-threads=1
+# Include the registered text-to-session path and its durable replay checks.
+cargo test -p gateway-daemon --lib --locked natural_language::transport::qualification::offline_text_session_round_trip -- --ignored --exact
 cargo llvm-cov report --json --output-path "$output/coverage.json"
 python3 tests/scripts/check-before-journal-coverage.py --self-test
 python3 tests/scripts/check-before-journal-coverage.py "$output/coverage.json" > "$output/coverage-counts.txt"

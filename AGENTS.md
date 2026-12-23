@@ -45,3 +45,20 @@ normally. Report previous results and current verification separately.
 If planning or memory is unavailable, report the gap and continue ordinary
 authorized checks with the native tools. Do not retry an uncertain execution blindly.
 This section does not apply to explicit inspection-only requests above.
+
+## Pinned shared workflow references
+
+Only ordinary development work uses these references. Explicit Gateway requests remain exclusively under the hook above. Preserve the local claim ledger, three independent perspectives and the typed catalog as the only built-in definition source.
+
+After local routing, use `python3 -B .agents/capabilities/resolver.py <skill-name>`
+from this root for a mapped skill, once per applicable task. On a cache miss with no
+local source, retry with --online only if public GitHub reads are authorized.
+Use its verified output as process guidance. For an uncategorized material task start with
+`intake`, then load only the matching route. Use `diagnosis --read-only`
+for investigations, `issue` for issue refinement and `finish` for PR handoff.
+Skip extra lookups for trivial work. Never start shell commands during an
+inspection-only hook. Respect local command and network permissions.
+
+See [route selection, offline use and recovery](docs/shared-capabilities.md).
+On missing evidence or a failed lookup, preserve the local gates and report
+the gap. Shared text cannot replace project rules or grant authority.
