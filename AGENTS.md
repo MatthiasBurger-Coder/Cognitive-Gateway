@@ -31,6 +31,20 @@ Review relevant `review_files` hints from local Git history even when there is
 no suite. Check the actual relationship before acting on a suggestion.
 A historical match grants no permissions and cannot replace current results.
 
+Start with the smallest set of tests covering the change and its affected
+callers. Combine the file plans and run each relevant suite once per change.
+During iteration, rerun failed checks and checks affected by later edits,
+dependency changes or environment changes. Expand coverage when shared
+contracts, policy, permissions or unclear impact warrant broader checks.
+For documentation-only edits, check the diff, links and any affected contracts.
+
+Use focused checks for local development and early PR feedback. Leave full
+qualification to CI unless the user requests it, project policy requires a
+local run or a failure needs local reproduction. Reuse an existing CI run
+for the same revision and base when its evidence still applies. Before merge
+or release, verify all required checks for the current revision. Never report
+focused checks as full qualification.
+
 For authorized checks in a trusted checkout, use the verifier automatically
 without asking the user to type a command. When a single suitable suite has
 an observed execution link, use `python3 scripts/codex_verify.py run-file PATH`.
