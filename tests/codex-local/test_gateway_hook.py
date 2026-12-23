@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -717,6 +718,49 @@ class GatewayHookTests(unittest.TestCase):
                 self.assertNotIn('"task":', context)
                 self.assertNotIn(description, context)
                 self.assertTrue(context.endswith(history))
+
+    def test_installer_probes_both_turn_shapes_without_inference(self):
+        check = runpy.run_path(str(ROOT / "scripts/install_codex_ordinary.py"))["check_protocol"]
+        seen = []
+
+        def verify(binary, args, env, options, payload, *, operation):
+            self.assertEqual(operation, "prompt.verify-delivery")
+            self.assertEqual(payload["envelope"], {})
+            self.assertEqual(set(env), {"CG_PROMPT_REQUEST", "CG_PROMPT_ORDINARY"})
+            path = Path(args[1])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            turn = json.loads(path.read_bytes())["natural_language"]["ordinary_turn"]
+            self.assertEqual(turn["request"], env["CG_PROMPT_REQUEST"])
+            seen.append(turn.get("turn_id"))
+            return {"verified": False}
+
+        api = dict(vars(hook), select_mapping=lambda doc, _: doc, describe_prompt=verify)
+        args = ["--admission", "original"]
+        params = (api, self.root / "cg-prompt", args, {}, b'{"natural_language":{}}')
+        check(*params)
+        self.assertEqual(seen, [None, "probe"])
+        self.assertEqual(args[1], "original")
+        for result in ({}, {"verified": 0}, {"verified": True}, {"verified": "false"},
+                       {"verified": False, "extra": 1}):
+            api["describe_prompt"] = lambda *a, **kw: result
+            with self.assertRaisesRegex(ValueError, "invalid_proof_response"):
+                check(*params)
+
+    def test_worker_exit_diagnostic_stays_local(self):
+        worker = self.root / "cg-prompt"
+        for code, category in ((2, "worker_rejected"), (1, "worker_failed")):
+            worker.write_text(f"#!/bin/sh\necho private-marker >&2\nexit {code}\n")
+            worker.chmod(0o700)
+            with self.assertRaises(hook.PromptWorkerError) as raised:
+                hook.describe_prompt(worker, [], {}, {}, "test")
+            self.assertEqual(raised.exception.diagnostic, category)
+            self.assertEqual(raised.exception.outcome,
+                             hook.delivery_outcome("unavailable", "service_unavailable"))
+            check = runpy.run_path(str(ROOT / "scripts/install_codex_ordinary.py"))["check_protocol"]
+            api = dict(vars(hook), select_mapping=lambda doc, _: doc)
+            with self.assertRaisesRegex(ValueError, category) as failure:
+                check(api, worker, ["--admission", "old"], {}, b'{"natural_language":{}}')
+            self.assertNotIn("private-marker", str(failure.exception))
 
     def test_worker_stops_at_reply_limit_and_timeout(self):
         scripts = (("import os; os.write(1, b'x' * 4097)", "resource_limit", 2),

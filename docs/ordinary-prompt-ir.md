@@ -134,6 +134,7 @@ integration test](../crates/gateway-daemon/tests/natural_language.rs) reads
 the helper's output, verifies the private revision and binding, renders the
 projected JSON in Python and reads it back into the domain. The [hook
 tests](../tests/codex-local/test_gateway_hook.py) exercise the ordinary and
-explicit routes, byte budgets, deadlines and launch configurations. Live
-qualification of the installed Codex path and evidence of the executing
-model's actual input are tracked by [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519).
+explicit routes, byte budgets, deadlines and launch configurations. The
+[installed Codex receiver report](ordinary-input-qualification.md) records
+the baseline failure, isolated candidate measurements and installed checks
+for [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519).

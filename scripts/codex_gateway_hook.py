@@ -769,7 +769,8 @@ def delivery_outcome(status, reason):
 
 
 class PromptWorkerError(Exception):
-    def __init__(self, status, reason):
+    def __init__(self, status, reason, *, diagnostic=None):
+        self.diagnostic = diagnostic or reason
         self.outcome = delivery_outcome(status, reason)
 
 
@@ -1087,7 +1088,9 @@ def describe_prompt(binary, args, env, options, prompt, *, operation="prompt.des
                 pass
             raise
     if worker.returncode:
-        raise PromptWorkerError("unavailable", "service_unavailable")
+        # Exit 2 covers launch and input rejection. Keep diagnostics local.
+        category = "worker_rejected" if worker.returncode == 2 else "worker_failed"
+        raise PromptWorkerError("unavailable", "service_unavailable", diagnostic=category)
     try:
         response = json.loads(output.decode("utf-8"), object_pairs_hook=unique_json, parse_constant=invalid_json_constant)
     except (ValueError, RecursionError):

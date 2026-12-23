@@ -84,11 +84,40 @@ def profile(mapping, source, model, now):
                     artifact_digest=model["artifact_digest"], template_digest=model["template_digest"])))
 
 
+def check_protocol(hook, binary, args, options, overlay):
+    """Require admission of both turn shapes without inference or a credential."""
+    document = json.loads(overlay)
+    profile = hook["select_mapping"](document, options)["natural_language"]
+    prompt = "Inspect rules."
+    request = digest(b"ordinary-protocol-probe")
+    turn = dict(request=request, input=digest(prompt.encode()))
+    profile["ordinary_turn"] = turn
+    env = dict(CG_PROMPT_ORDINARY="1", CG_PROMPT_REQUEST=request)
+    for fields in ({}, {"turn_id": "probe"}):
+        turn.update(fields)
+        with tempfile.NamedTemporaryFile(dir=binary.parent) as admission:
+            admission.write(json.dumps(document).encode())
+            admission.flush()
+            launch = list(args)
+            launch[launch.index("--admission") + 1] = admission.name
+            try:
+                result = hook["describe_prompt"](
+                    binary, launch, env, options, dict(prompt=prompt, envelope={}),
+                    operation="prompt.verify-delivery",
+                )
+            except hook["PromptWorkerError"] as error:
+                raise ValueError(f"cg-prompt protocol check failed ({error.diagnostic})") from None
+            except OSError:
+                raise ValueError("cg-prompt protocol check failed (launch_error)") from None
+            if set(result) != {"verified"} or result["verified"] is not False:
+                raise ValueError("cg-prompt protocol check failed (invalid_proof_response)")
+
+
 def install(*, all_ordinary=False, conversation_focus=False):
     if not (all_ordinary or conversation_focus):
         raise ValueError("Choose --all-ordinary or --conversation-focus to enable local inference")
     hook = runpy.run_path(str(ROOT / "scripts/codex_gateway_hook.py"))
-    _, _, options = hook["launcher"]()
+    _, args, options = hook["launcher"]()
     base = Path(options["--admission"])
     directory = base.parent / "ordinary"
     for path in (base, directory, directory / "token", directory / "cg-prompt",
@@ -109,6 +138,7 @@ def install(*, all_ordinary=False, conversation_focus=False):
         raise ValueError("Use the existing natural_language mapping directly")
     mapping["natural_language"] = profile(mapping, source, model, int(time.time()))
     overlay = json.dumps(doc).encode()
+    check_protocol(hook, directory / "cg-prompt", args, options, overlay)
     marker = dict(launch=options, admission_sha256=digest(source), overlay_sha256=digest(overlay))
     marker["prompt_scope"] = "all-ordinary"
     if conversation_focus:
