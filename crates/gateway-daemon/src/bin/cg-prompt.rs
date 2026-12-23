@@ -6,6 +6,8 @@ use gateway_application::local_inference::{LocalInferencePort, LocalInferenceReq
 use gateway_daemon::{local_inference::HttpLocalInferenceAdapter, local_mcp};
 use serde_json::{Value, json};
 
+const MAX_REPLY_BYTES: usize = 4096;
+
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -13,12 +15,33 @@ fn main() {
         local::fail("CG_CREDENTIAL_ENV_DENIED", "use an isolated launcher");
     }
     let launch = local::launch(&args, false);
-    if launch.options["--operation"] != "prompt.describe"
+    let operation = launch.options["--operation"];
+    if !matches!(operation, "prompt.describe" | "prompt.verify-delivery")
         || launch.options["--request"] != "/dev/stdin"
     {
         local::fail("CG_INVALID_INPUT", "expected prompt.describe on stdin");
     }
     let (request, context) = local::request("/dev/stdin");
+    if operation == "prompt.verify-delivery" {
+        let verified = request.as_object().is_some_and(|fields| {
+            fields.len() == 2
+                && fields
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| {
+                        fields.get("envelope").is_some_and(|envelope| {
+                            launch
+                                .facade
+                                .verify_prompt_delivery(text, envelope, &context)
+                        })
+                    })
+        });
+        local::output(
+            json!({"status":"ok","version":"1.0","scope":launch.binding.scope,
+                            "result":{"verified":verified}}),
+        );
+        return;
+    }
     let Some(text) = request
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 8192)
@@ -33,11 +56,24 @@ fn main() {
             outline["rewrite"] = proposal;
         }
     } else if let Some(semantic) = launch.facade.prompt_interpretation(text, &context) {
-        outline["interpretation"] = semantic;
+        let slot = if semantic.get("version").is_some() {
+            "canonical_ir"
+        } else {
+            "interpretation"
+        };
+        outline[slot] = semantic;
     }
-    local::output(
-        json!({"status":"ok","version":"1.0","scope":launch.binding.scope,"result":outline}),
-    );
+    let mut reply =
+        json!({"status":"ok","version":"1.0","scope":launch.binding.scope,"result":outline});
+    // Measure the actual framing, including the newline. Never truncate an IR.
+    if reply.to_string().len() >= MAX_REPLY_BYTES {
+        let mut fallback = describe(text);
+        fallback["canonical_ir"] = json!({"version":"1.0", "outcome":{
+            "status":"unavailable", "reason":"resource_limit"
+        }});
+        reply["result"] = fallback;
+    }
+    local::output(reply);
 }
 
 fn rewrite(text: &str) -> Option<Value> {

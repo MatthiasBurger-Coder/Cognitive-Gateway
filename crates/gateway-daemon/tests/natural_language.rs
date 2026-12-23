@@ -1137,7 +1137,7 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
     let dynamic = "Inspect payments without pushing.";
     let model_id = "qwen3-1.7b-ordinary-candidate-v1";
     let server = std::thread::spawn(move || {
-        for index in 0..6 {
+        for index in 0..8 {
             let (mut socket, _) = listener.accept().unwrap();
             let mut stream = BufReader::new(&mut socket);
             let mut length = 0;
@@ -1152,13 +1152,13 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
             }
             let mut body = vec![0; length];
             stream.read_exact(&mut body).unwrap();
-            if index == 3 {
+            if matches!(index, 3 | 7) {
                 write!(socket,"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 15\r\nConnection: close\r\n\r\nprivate-backend").unwrap();
                 continue;
             }
             let mut answer = match index {
                 2 => proposal("analyze", "performing"),
-                4 | 5 => proposal("inspect", "payments"),
+                4..=6 => proposal("inspect", "payments"),
                 _ => proposal("analyze", "payments"),
             };
             if index == 5 {
@@ -1184,7 +1184,8 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
     run(true, true);
 
     // Exercise the same admitted launcher with a private ordinary request.
-    // Only the two correctly bound calls may contact inference.
+    // Only correctly bound calls may contact inference. Verification must
+    // reconstruct the result after the model socket has gone away.
     let token = dir.join("token");
     fs::write(&token, digest("synthetic-token")).unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1202,44 +1203,128 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };
-    for (source, turn, success) in [
-        (dynamic, "foreign", false),
-        ("Inspect payments.", "turn", false),
-        (dynamic, "turn", true),
-        (dynamic, "next", false),
+    for (source, turn, expected) in [
+        (dynamic, "foreign", "binding_mismatch"),
+        ("Inspect payments.", "turn", "binding_mismatch"),
+        (dynamic, "turn", "validated"),
+        (dynamic, "next", "invalid_meaning"),
+        (dynamic, "private", "sensitive"),
+        (dynamic, "outage", "service_unavailable"),
     ] {
-        if turn == "next" {
-            config["mappings"][0]["natural_language"]["ordinary_turn"]["request"] =
-                json!(digest(turn));
-            fs::write(&file, config.to_string()).unwrap();
-        }
+        let profile = &mut config["mappings"][0]["natural_language"];
+        let admitted_turn = if turn == "foreign" { "turn" } else { turn };
+        profile["ordinary_turn"] = json!({"request":digest(admitted_turn), "input":digest(dynamic),
+                                         "turn_id":admitted_turn});
+        profile["capture"]["aliases"][0]["fact"]["protected"] = json!(turn == "private");
+        fs::write(&file, config.to_string()).unwrap();
         let before = snapshot();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cg-prompt"))
-            .env_clear()
-            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
-            .env("CG_PROMPT_ORDINARY", "1")
-            .env("CG_PROMPT_REQUEST", digest(turn))
-            .env("CG_MODEL_TOKEN_FILE", &token)
-            .env(
-                "CG_MODEL_TRUSTED_ORIGIN",
-                format!("http://127.0.0.1:{port}"),
-            )
-            .args(["--operation", "prompt.describe", "--request", "/dev/stdin"])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        serde_json::to_writer(child.stdin.take().unwrap(), source).unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let expected = if success {
-            json!({"status":"proposed","goal":"properties","subject_kind":"SERVICE","restrictions":["no-push"]})
-        } else {
-            Value::Null
+        let call = |operation, input: &Value| {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_cg-prompt"))
+                .env_clear()
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+                .env("CG_PROMPT_ORDINARY", "1")
+                .env("CG_PROMPT_REQUEST", digest(turn))
+                .env("CG_MODEL_TOKEN_FILE", &token)
+                .env(
+                    "CG_MODEL_TRUSTED_ORIGIN",
+                    format!("http://127.0.0.1:{port}"),
+                )
+                .args(["--operation", operation, "--request", "/dev/stdin"])
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(child.stdin.take().unwrap(), input).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert!(out.stdout.len() <= 4096);
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
         };
-        assert_eq!(reply["result"]["interpretation"], expected, "{reply}");
+        let reply = call("prompt.describe", &json!(source));
+        let envelope = &reply["result"]["canonical_ir"];
+        if expected == "validated" {
+            let canonical = &envelope["outcome"]["task"];
+            let released = SemanticTaskIR::from_json(&canonical.to_string()).unwrap();
+            assert_eq!(released.data().task_type, SemanticTaskType::Inspect);
+            assert_eq!(released.data().inputs[0].role.as_str(), "no-push");
+            assert_eq!(*canonical, serde_json::to_value(&released).unwrap());
+            assert_eq!(
+                envelope["binding"]["task_digest"],
+                released.content_digest().unwrap().as_str()
+            );
+            assert_eq!(envelope["binding"]["turn_id"], turn);
+            assert_eq!(envelope["binding"]["source_digest"], digest(source));
+            assert_eq!(envelope["outcome"]["status"], "validated");
+            let verify = |candidate: &Value| {
+                call(
+                    "prompt.verify-delivery",
+                    &json!({"prompt":source,"envelope":candidate}),
+                )["result"]["verified"]
+                    == true
+            };
+            assert!(verify(envelope));
+            for key in [
+                "request_id",
+                "turn_id",
+                "scope",
+                "capture_digest",
+                "revision",
+                "task_digest",
+            ] {
+                let mut changed = envelope.clone();
+                changed["binding"][key] = json!(digest("different"));
+                assert!(!verify(&changed), "accepted changed {key}");
+            }
+            for (key, value) in [
+                ("inputs", json!([])),
+                ("history", json!(null)),
+                ("schema_version", json!("2.0")),
+            ] {
+                let mut changed = envelope.clone();
+                changed["outcome"]["task"][key] = value;
+                assert!(!verify(&changed), "accepted changed {key}");
+            }
+            let mut renderer = Command::new("python3")
+                .args([
+                    "-IB",
+                    "-c",
+                    r#"
+import json, runpy, sys
+hook = runpy.run_path(sys.argv[1])
+envelope = json.load(sys.stdin)
+context = hook['render_ir']({'version': envelope['version'], 'outcome': envelope['outcome']})
+print(context.split('<cg-canonical-task>\n', 1)[1].split('\n</cg-canonical-task>', 1)[0])
+"#,
+                ])
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../scripts/codex_gateway_hook.py"
+                ))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(renderer.stdin.take().unwrap(), envelope).unwrap();
+            let rendered = renderer.wait_with_output().unwrap();
+            assert!(rendered.status.success());
+            let projected: Value = serde_json::from_slice(&rendered.stdout).unwrap();
+            assert_eq!(
+                projected,
+                json!({"version":"1.0", "outcome":envelope["outcome"]})
+            );
+            let received =
+                SemanticTaskIR::from_json(&projected["outcome"]["task"].to_string()).unwrap();
+            assert_eq!(received.data(), released.data());
+            assert_eq!(
+                received.to_canonical_json().unwrap(),
+                released.to_canonical_json().unwrap()
+            );
+        } else {
+            assert_eq!(envelope["outcome"]["reason"], expected, "{reply}");
+            assert!(envelope["outcome"].get("task").is_none());
+            assert!(envelope.get("binding").is_none());
+        }
         for key in ["session", "tools", "grants", "effects", "start_session"] {
             assert!(reply.get(key).is_none() && reply["result"].get(key).is_none());
         }

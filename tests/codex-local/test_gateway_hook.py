@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -72,6 +73,13 @@ class GatewayHookTests(unittest.TestCase):
             self.assertRaises(hook.Blocked),
         ):
             hook.launcher()
+        config.write_text(
+            '[mcp_servers.cognitive_gateway]\ncommand="/usr/bin/env"\nargs='
+            + json.dumps(args[4:])
+        )
+        binary, launch, _ = hook.launcher()
+        self.assertEqual(binary, Path("/opt/bin/cg"))
+        self.assertEqual(launch, args[7:])
 
     def test_advisory_and_history_share_one_event_without_tool_restrictions(self):
         brief = dict(
@@ -341,7 +349,7 @@ class GatewayHookTests(unittest.TestCase):
         self.assertIsNone(first.admission(prompt))
         self.assertFalse(first.finish("Inspect plan.", self.item))
         self.assertEqual(profile["ordinary_turn"], dict(
-            request=first.request, input=hook.hashlib.sha256(prompt.encode()).hexdigest()))
+            request=first.request, input=hook.hashlib.sha256(prompt.encode()).hexdigest(), turn_id="1"))
         self.assertTrue(first.finish(prompt, self.item))
         self.assertIsNone(self.turn(1).admission(prompt))
         second = self.turn(2)
@@ -649,6 +657,79 @@ class GatewayHookTests(unittest.TestCase):
             hook.handle(dict(self.event, prompt="Prüfe den MCP-Server"))
             self.assertIn("unavailable", output.call_args.args[0])
             self.assertNotIn("sensitive", output.call_args.args[0])
+
+    def test_canonical_projection_checks_current_binding_and_keeps_history_separate(self):
+        envelope = json.loads((ROOT / "tests/fixtures/ordinary-prompt-v1/validated.json").read_bytes())
+        binding = envelope["binding"]
+        options = {"--" + name: binding[name + "_id"] for name in ("workspace", "project", "binding")}
+        prompt = "Analysiere das Artefakt ohne Push."
+        binding.update(request_id="ordinary-" + "a" * 64, source_digest=hook.hashlib.sha256(prompt.encode()).hexdigest())
+        focus = type("Focus", (), dict(event_turn=binding["turn_id"], request="a" * 64,
+                                      profile={"capture": {"binding": {"scope": binding["scope"]}}}))
+        args = (focus, prompt, None, [], {}, options)
+        with patch.object(hook, "describe_prompt", return_value={"verified": True}) as verify:
+            projection = hook.project_ir(envelope, *args)
+            for key in ("turn_id", "request_id", "workspace_id", "scope", "source_digest"):
+                changed = dict(envelope, binding=dict(binding, **{key: "foreign"}))
+                self.assertEqual(hook.project_ir(changed, *args)["outcome"]["reason"], "binding_mismatch")
+            verify.assert_called_once()
+        with patch.object(hook, "describe_prompt", return_value={"verified": False}):
+            self.assertEqual(hook.project_ir(envelope, *args)["outcome"]["reason"], "invalid_meaning")
+        with (
+            patch.object(hook, "prompt_context", return_value=hook.PromptContext("Cue outline", projection)) as ordinary,
+            patch.object(hook, "suggest_verification", return_value="Historical test metadata"),
+            patch.object(hook, "authorize", return_value={"agent": "system-architect"}),
+            patch.object(hook, "dependencies", return_value={}),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(dict(self.event, prompt=prompt))
+            output.assert_called_once()
+            result = json.loads(output.call_args.args[0])["hookSpecificOutput"]
+            self.assertEqual(result["hookEventName"], "UserPromptSubmit")
+            context = result["additionalContext"]
+            task_json = context.split("<cg-canonical-task>\n", 1)[1].split("\n</cg-canonical-task>", 1)[0]
+            self.assertEqual(json.loads(task_json), {"version": "1.0", "outcome": envelope["outcome"]})
+            for private in (binding["request_id"], binding["capture_digest"], binding["revision"], prompt):
+                self.assertNotIn(private, context)
+            self.assertTrue(context.endswith("\nCue outline\nHistorical test metadata"))
+            hook.handle(self.tool)
+            explicit = dict(self.event, prompt="CG: Abhängigkeiten", turn_id="explicit")
+            hook.handle(explicit)
+            ordinary.assert_called_once()
+            self.assertNotIn("cg-canonical-task", output.call_args.args[0])
+            with self.assertRaises(hook.Blocked):
+                hook.handle(dict(self.tool, turn_id=explicit["turn_id"]))
+            hook.handle(self.tool)
+
+    def test_canonical_budget_rejects_all_task_data_and_preserves_history(self):
+        fallback = hook.render_ir(hook.delivery_outcome("unavailable", "resource_limit"))
+        history_limit = hook.PROMPT_CONTEXT_LIMIT - len(fallback.encode()) - len("cues\n\n")
+        for description, history in (("ä" * 1000, "history"), ("unique-private-text" * 20, "h" * history_limit)):
+            section = {"version": "1.0", "outcome": {"status": "validated", "task": {"description": description}}}
+            with (
+                patch.object(hook, "prompt_context", return_value=hook.PromptContext("cues", section)),
+                patch.object(hook, "suggest_verification", return_value=history),
+                patch("builtins.print") as output,
+            ):
+                hook.handle(dict(self.event, prompt="Inspect it."))
+                context = json.loads(output.call_args.args[0])["hookSpecificOutput"]["additionalContext"]
+                self.assertIn('"reason":"resource_limit"', context)
+                self.assertNotIn('"task":', context)
+                self.assertNotIn(description, context)
+                self.assertTrue(context.endswith(history))
+
+    def test_worker_stops_at_reply_limit_and_timeout(self):
+        scripts = (("import os; os.write(1, b'x' * 4097)", "resource_limit", 2),
+                   ("import time; time.sleep(2)", "timeout", 0.1))
+        for script, reason, timeout in scripts:
+            with subprocess.Popen([sys.executable, "-I", "-c", script],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+                try:
+                    with self.assertRaises(hook.PromptWorkerError) as raised:
+                        hook.read_prompt_reply(worker, b'"test"', timeout)
+                    self.assertEqual(raised.exception.outcome["outcome"]["reason"], reason)
+                finally:
+                    worker.kill()
             hook.handle(self.tool)
 
     def test_python_suite_from_ordinary_german_prompt(self):

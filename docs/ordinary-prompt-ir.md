@@ -2,27 +2,20 @@
 
 [Work package #515](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/515)
 defines the wire contract for [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514)
-(IR1, IR3–IR5). This is a specification with conformance examples. No runtime
-producer or consumer is enabled by this change.
+(IR1, IR3–IR5), with conformance examples.
 
 ## Current path and migration
 
 [UserPromptSubmit](../scripts/codex_gateway_hook.py) separates explicit
 inspection from ordinary guidance before invoking the optional helper.
-Today [cg-prompt](../crates/gateway-daemon/src/bin/cg-prompt.rs) produces
-cues and chooses one branch. A configured rewrite profile selects a local
-model even if its rewrite fails. Otherwise
-[describe](../crates/gateway-daemon/src/natural_language/transport.rs)
-can match a captured input and registered shape, invoke `text.submit` with
-`start_session=false` and reduce success to status, action, subject kind and
-revision. Neither a rewrite nor this summary can reconstruct a task.
-`render_outline` rejects combined results and extra interpretation fields.
-
-A future helper and hook must explicitly select the
-[private envelope](../schemas/ordinary-prompt.schema.json) together.
-Keep the existing `prompt.describe` outer scope and transport checks.
-The envelope occupies a dedicated result slot separate from cues and
-rewrites. Never upgrade a legacy summary by guessing missing fields.
+In [#518](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/518)
+the hook selects canonical delivery by including the current `turn_id` in
+its private single-use admission for the installed ordinary profile.
+[cg-prompt](../crates/gateway-daemon/src/bin/cg-prompt.rs) returns the
+[private envelope](../schemas/ordinary-prompt.schema.json) in the
+`canonical_ir` slot within the scope-checked `prompt.describe` reply. Cues,
+rewrites and exact-admission summaries retain their advisory paths. Legacy
+ordinary callers without a delivery turn continue to receive summaries.
 Reject unknown versions independently at the envelope and task layers,
 duplicate keys, unknown fields, malformed UTF-8 and trailing data.
 Use the local [task schema](../schemas/semantic-task.schema.json) by its
@@ -70,10 +63,14 @@ declared ID without network retrieval.
 6. **Hook** accepts only the direct reply from the admitted helper for
    this pending invocation. Check the event and scope bindings, source,
    current host capture and revision, schema, canonical task digest and
-   disclosure budget again before rendering. If trusted comparison values
-   are unavailable, omit the task. Schema conformance and matching hashes
-   alone cannot authenticate a response. Even an exact copy of the
-   validated example supplied by a user or model has no authority.
+   disclosure budget again before rendering. The hook checks the outer
+   bindings and calls `prompt.verify-delivery` with the same private
+   admission on stdin. The trusted helper reconstructs the result from
+   the original prompt and admitted scope without inference. It compares
+   the entire envelope, including every task field, capture digest, task
+   digest and interpretation revision. The hook rechecks its reservation
+   and the installed admission before rendering. An unavailable or failed
+   comparison leaves only a bounded outcome.
 
 ## Outcomes and examples
 
@@ -117,8 +114,9 @@ checks before sending data to any optional model as well.
 Limit semantic input to 4096 UTF-8 bytes (nonblank, no NUL), even though
 the cue path accepts 8192. Retain the 4096-byte helper stdout limit including
 outer framing. Bound reads before parsing. Budget the escaped IR section
-including framing to 4096 UTF-8 bytes and check the remaining host context
-budget after history. Overflow yields `unavailable/resource_limit`.
+including framing to 4096 UTF-8 bytes and check the remaining 8192-byte
+ordinary `additionalContext` budget after history. Overflow yields
+`unavailable/resource_limit`.
 No failure may block ordinary work or relax explicit inspection.
 
 The task remains a JSON object with its own `schema_version`. After trusted
@@ -131,8 +129,11 @@ let canonical = task.to_canonical_json()?;
 
 [Schema tests](../tests/contracts/test_ordinary_prompt.py) check all five
 examples and invalid envelopes. The [domain test](../crates/gateway-domain/tests/semantic_task_v1.rs)
-compares the nested task with frozen canonical bytes. The
-[hook tests](../tests/codex-local/test_gateway_hook.py) exercise forged
-rewrite status and existing inspection isolation. Fresh interpretation,
-live binding and disclosure enforcement, lossless installed delivery and
-real-model qualification remain work for #514.
+compares the nested task with frozen canonical bytes. The [transport
+integration test](../crates/gateway-daemon/tests/natural_language.rs) reads
+the helper's output, verifies the private revision and binding, renders the
+projected JSON in Python and reads it back into the domain. The [hook
+tests](../tests/codex-local/test_gateway_hook.py) exercise the ordinary and
+explicit routes, byte budgets, deadlines and launch configurations. Live
+qualification of the installed Codex path and evidence of the executing
+model's actual input are tracked by [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519).

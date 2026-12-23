@@ -39,8 +39,8 @@ These are semantic requirements. Task 1.0 has no corresponding execution
 constraint kinds. Downstream validation must preserve both inputs and
 decline any execution mapping that cannot enforce them. A proposed task
 and its resolution basis carry no validated status, permission or session.
-The hook renders a proposed task as `proposed` with a fixed goal, subject
-kind and restriction labels.
+Legacy callers can receive a `proposed` summary with a fixed goal,
+subject kind and restriction labels.
 
 [#532](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/532)
 adds advisory hints before alias resolution. After a successful local
@@ -65,12 +65,12 @@ profile contains no chat history or current task state.
 Ask for the missing referent when needed. A project alias alone cannot
 supply it. Multiple matches retain the source action and restrictions.
 An unclear utterance can still yield a bare clarification. Unsupported operations
-can yield `unsupported`. Service failures and invalid evidence omit the
-interpretation. Ordinary work continues in each case.
+can yield `unsupported`. The installed profile can report a bounded reason
+when a task cannot be delivered. Ordinary work continues in each case.
 
-Independent validation
-(#517), full IR delivery (#518) and installed receiver qualification (#519)
-remain separate work under [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
+Independent validation (#517), [canonical delivery](ordinary-prompt-ir.md)
+(#518) and installed receiver qualification (#519) belong to
+[#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
 
 ### Enable ordinary proposals
 
@@ -133,17 +133,19 @@ entire task and completeness result with the reconstruction. It shares
 [final meaning and permission checks](../crates/gateway-application/src/natural_language.rs)
 with exact admission. A private interpretation proof cannot substitute for
 an exact receipt or start a session. The temporary admission rejects
-`text.submit`. The helper still renders only `proposed`. Direct legacy
-calls without a reserved turn remain advisory.
+`text.submit`. The canonical delivery path projects the validated task
+through the current hook event. Direct legacy calls without a reserved turn
+remain advisory.
 
 The [daemon tests](../crates/gateway-daemon/tests/natural_language.rs)
 exercise the real helper with synthetic inference. A matching request
-returned the bounded proposal. A foreign request, changed input and a
-model start flag yielded no interpretation. No session, grant or effect
-appeared in replies and the project fixture files stayed unchanged.
+round-trips the complete canonical task through the renderer. The tests
+check changed inputs, foreign turns, changed semantic revisions, malformed
+model output, protected references and unavailable inference. No session,
+grant or effect appears in replies and the project fixture files stay unchanged.
 [Hook tests](../tests/codex-local/test_gateway_hook.py) cover replay,
-supersession and revision changes. This evidence excludes live Qwen
-qualification and delivery of full IR to the executing model.
+supersession and revision changes. Installed Codex receiver evidence and
+live Qwen qualification for this handoff belong to #519.
 
 ### One-turn artifact focus
 
@@ -157,8 +159,8 @@ Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
 1. In a trusted local Codex session, the user explicitly names one admitted
    artifact in a direct inspection, analysis or optimization request.
    The hook checks the whole command, its restrictions, the unique literal
-   alias, the referenced artifact and the successful proposal. Neither a
-   model suggestion alone nor an event ID confirms a target.
+   alias, the referenced artifact and the validated interpretation. The
+   interpreter must confirm the target from current admitted evidence.
 2. The private hook stores a short focus record in
    `ordinary/focus-<session hash>.json` (0600). Its scope digest covers
    the installation generation, launcher identity, principal, project,
@@ -172,8 +174,8 @@ Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
    admission. The helper rebuilds the fact from the still-admitted artifact
    and checks source, permissions and expiry. Qwen receives the current
    prompt only. A matching singular pronoun in a supported action can now
-   use `ReferenceExpression::Focus`. Only the four installed artifact
-   names can appear as `focus_target` in a `proposed` outline.
+   use `ReferenceExpression::Focus`. The validated task carries the
+   artifact reference. The conversation binding stays private.
 4. The hook rechecks scope and rejects superseded completions. A new named
    request can replace focus. A follow-up cannot renew it. Validity ends
    after one turn or five minutes, sooner if the source expires. Inspections

@@ -56,6 +56,7 @@ pub(crate) struct Admission {
 struct OrdinaryTurn {
     request: ContentDigest,
     input: ContentDigest,
+    turn_id: Option<ReferenceId>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -85,6 +86,23 @@ fn now() -> Result<UnixTimestamp, FacadeError> {
     Ok(UnixTimestamp::new(seconds as i64))
 }
 
+fn delivery_failure(status: &str, reason: &str) -> Value {
+    json!({"version":"1.0", "outcome":{"status":status,"reason":reason}})
+}
+
+fn delivery_rejection(reason: Rejection) -> Value {
+    use Rejection::*;
+    match reason {
+        AmbiguousInput => delivery_failure("clarification", "ambiguous_target"),
+        UnsupportedIntent => delivery_failure("unsupported", "unsupported_intent"),
+        Unavailable => delivery_failure("unavailable", "service_unavailable"),
+        ResourceLimit => delivery_failure("unavailable", "resource_limit"),
+        BindingMismatch | InvalidContext => delivery_failure("rejected", "binding_mismatch"),
+        InvalidText | UnsupportedVersion => delivery_failure("rejected", "invalid_input"),
+        InvalidMeaning | Conflict => delivery_failure("rejected", "invalid_meaning"),
+    }
+}
+
 impl Admission {
     /// Only a digest miss may use the separate opt-in proposal path.
     /// Never retry an exact submission following rejection or failure.
@@ -110,10 +128,15 @@ impl Admission {
         }
         if ordinary {
             let model = self.ordinary_model.as_ref()?;
-            current().ok()?;
-            let result = self.ordinary(text, digest, model, ctx);
-            current().ok()?;
-            return result;
+            let stale = || {
+                self.delivery_turn()
+                    .map(|_| delivery_rejection(Rejection::BindingMismatch))
+            };
+            if current().is_err() {
+                return stale();
+            }
+            let result = self.ordinary(text, digest, model, binding, ctx);
+            return if current().is_ok() { result } else { stale() };
         }
         let context = InterpretationContext::admit(self.capture.clone(), self, now().ok()?).ok()?;
         let response = submit(&json!({
@@ -210,23 +233,11 @@ impl Admission {
         Some(())
     }
 
-    fn ordinary(
+    fn ordinary_context(
         &self,
-        text: &str,
         digest: String,
-        model: &Model,
-        ctx: &RequestContext,
-    ) -> Option<Value> {
-        use super::candidate::{CandidateOutcome, CandidateProfile};
-        let endpoint = format!("http://127.0.0.1:{}", model.port);
-        if model.pin.id != "qwen3-1.7b-ordinary-candidate-v1"
-            || std::env::var("CG_MODEL_TRUSTED_ORIGIN").ok()? != endpoint
-            || std::env::var_os("CG_MODEL_TOKEN_FILE").is_none()
-            || !security::credential_free(&json!({"text": text}))
-        {
-            return None;
-        }
-        let at = now().ok()?;
+        at: UnixTimestamp,
+    ) -> Option<(Self, InterpretationContext, candidate::CandidateProfile)> {
         InterpretationContext::admit(self.capture.clone(), self, at).ok()?;
         let shapes = GroundedHost::<_, HttpLocalInferenceAdapter>::configured(
             self,
@@ -235,7 +246,7 @@ impl Admission {
         )
         .ok()?;
         let data = shapes.shapes.first()?.data();
-        let profile = CandidateProfile {
+        let profile = candidate::CandidateProfile {
             kind: data.target.kind,
             output: data.output_contract.clone(),
         };
@@ -279,13 +290,140 @@ impl Admission {
         *pin = capture.binding.input.clone();
         host.admit_focus(at)?;
         let context = InterpretationContext::admit(host.capture.clone(), &host, at).ok()?;
+        Some((host, context, profile))
+    }
+
+    fn delivery_turn(&self) -> Option<&ReferenceId> {
+        self.ordinary_turn.as_ref()?.turn_id.as_ref()
+    }
+
+    fn ordinary_current(&self, context: &InterpretationContext) -> Option<()> {
+        let at = now().ok()?;
+        context.revalidate(self, at).ok()?;
+        (!self
+            .ordinary_focus
+            .as_ref()
+            .is_some_and(|f| at < f.issued || at >= f.expires)
+            && self.capture.aliases.iter().all(|a| a.fact.valid_until > at))
+        .then_some(())
+    }
+
+    fn delivery_envelope(
+        &self,
+        context: &InterpretationContext,
+        basis: &ScopeBinding,
+        outcome: Outcome,
+    ) -> Option<Value> {
+        let turn_id = self.delivery_turn()?;
+        let Outcome::Validated {
+            task,
+            revision,
+            capture_digest,
+            input,
+        } = outcome
+        else {
+            return None;
+        };
+        let binding = context.binding();
+        if input != binding.input
+            || capture_digest.as_str() != context.digest()
+            || binding.scope != basis.canonical_scope
+        {
+            return None;
+        }
+        // Candidate fields are source-derived closed literals and admitted pins.
+        // The selected target also needs an explicit inline classification.
+        let target = &task.data().target;
+        let mut sources = self
+            .capture
+            .aliases
+            .iter()
+            .filter(
+                |a| matches!(&a.fact.value, InterpretationValue::Target(value) if value == target),
+            )
+            .peekable();
+        let disclosed_target = sources.peek().is_some()
+            && sources.all(|a| {
+                a.fact.quality.sensitivity() <= SensitivityClass::Normal && !a.fact.protected
+            });
+        let task_json: Value = serde_json::from_str(&task.to_canonical_json().ok()?).ok()?;
+        if !disclosed_target
+            || !security::credential_free(&task_json)
+            || !security::inline_allowed(&task_json)
+        {
+            return Some(delivery_failure("rejected", "sensitive"));
+        }
+        Some(json!({"version":"1.0", "binding":{
+            "turn_id":turn_id, "request_id":binding.request,
+            "workspace_id":basis.scope["workspace_id"], "project_id":basis.scope["project_id"],
+            "binding_id":basis.scope["binding_id"], "scope":binding.scope,
+            "source_digest":input.digest, "capture_digest":capture_digest,
+            "revision":revision, "task_digest":task.content_digest().ok()?
+        }, "outcome":{"status":"validated", "task":task_json}}))
+    }
+
+    pub(crate) fn verify_delivery(
+        &self,
+        text: &str,
+        envelope: &Value,
+        binding: &ScopeBinding,
+    ) -> Option<()> {
+        self.delivery_turn()?;
+        self.ordinary_model.as_ref()?;
+        let digest = format!("{:x}", Sha256::digest(text));
+        if text.len() > 4096 || digest == self.capture.binding.input.digest.as_str() {
+            return None;
+        }
+        let at = now().ok()?;
+        let (host, context, profile) = self.ordinary_context(digest, at)?;
+        let outcome = profile
+            .for_delivery(
+                &host,
+                &context,
+                at,
+                text,
+                host.ordinary_focus
+                    .as_ref()
+                    .map(|f| f.restrictions.as_slice()),
+            )
+            .ok()?;
+        host.ordinary_current(&context)?;
+        (envelope["outcome"]["status"] == "validated"
+            && host.delivery_envelope(&context, binding, outcome).as_ref() == Some(envelope))
+        .then_some(())
+    }
+
+    fn ordinary(
+        &self,
+        text: &str,
+        digest: String,
+        model: &Model,
+        binding: &ScopeBinding,
+        ctx: &RequestContext,
+    ) -> Option<Value> {
+        use super::candidate::CandidateOutcome;
+        let delivery = self.delivery_turn().is_some();
+        let endpoint = format!("http://127.0.0.1:{}", model.port);
+        if !security::credential_free(&json!({"text": text})) {
+            return delivery.then(|| delivery_failure("rejected", "sensitive"));
+        }
+        if model.pin.id != "qwen3-1.7b-ordinary-candidate-v1"
+            || std::env::var("CG_MODEL_TRUSTED_ORIGIN").ok()? != endpoint
+            || std::env::var_os("CG_MODEL_TOKEN_FILE").is_none()
+        {
+            return delivery.then(|| delivery_failure("unavailable", "service_unavailable"));
+        }
+        let at = now().ok()?;
+        let Some((host, context, profile)) = self.ordinary_context(digest, at) else {
+            return delivery.then(|| delivery_rejection(Rejection::BindingMismatch));
+        };
         let timeout = ctx
             .deadline
             .saturating_duration_since(std::time::Instant::now())
             .as_secs()
             .min(14);
         if timeout == 0 {
-            return None;
+            return delivery.then(|| delivery_failure("unavailable", "timeout"));
         }
         let adapter = HttpLocalInferenceAdapter::new(endpoint, timeout as u32).ok()?;
         let outcome = profile.propose_turn(
@@ -298,24 +436,11 @@ impl Admission {
                 .as_ref()
                 .map(|f| f.restrictions.as_slice()),
         );
-        let finished = now().ok()?;
-        context.revalidate(&host, finished).ok()?;
-        if host
-            .ordinary_focus
-            .as_ref()
-            .is_some_and(|f| finished < f.issued || finished >= f.expires)
-        {
-            return None;
-        }
-        if host
-            .capture
-            .aliases
-            .iter()
-            .any(|a| a.fact.valid_until <= finished)
-        {
-            return None;
+        if host.ordinary_current(&context).is_none() {
+            return delivery.then(|| delivery_rejection(Rejection::BindingMismatch));
         }
         match outcome {
+            Err(reason) if delivery => Some(delivery_rejection(reason)),
             Err(Rejection::UnsupportedIntent) => Some(json!({"status":"unsupported"})),
             Err(_) => None,
             Ok(CandidateOutcome::Advisory(hint)) => {
@@ -327,6 +452,9 @@ impl Admission {
                 Some(
                     json!({"status":status,"intent":hint.intent,"reference":hint.reference,"restrictions":hint.restrictions}),
                 )
+            }
+            Ok(CandidateOutcome::ClarifyTarget) if delivery => {
+                Some(delivery_failure("clarification", "missing_evidence"))
             }
             Ok(CandidateOutcome::ClarifyTarget) => Some(json!({"status":"clarification"})),
             Ok(CandidateOutcome::Proposed { task, basis }) => {
@@ -342,7 +470,14 @@ impl Admission {
                         (task, &basis),
                     );
                     let task = match validation {
+                        Ok(outcome) if delivery => {
+                            if host.ordinary_current(&context).is_none() {
+                                return Some(delivery_rejection(Rejection::BindingMismatch));
+                            }
+                            return host.delivery_envelope(&context, binding, outcome);
+                        }
                         Ok(Outcome::Validated { task, .. }) => task,
+                        Err(reason) if delivery => return Some(delivery_rejection(reason)),
                         Err(Rejection::AmbiguousInput) => {
                             return Some(json!({"status":"clarification"}));
                         }
