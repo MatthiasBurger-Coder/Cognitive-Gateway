@@ -60,7 +60,7 @@ fn unresolved(
 
 // The pinned extractor only understands named operations. Identify other
 // speech acts from the current input before attempting project resolution.
-fn speech_act(text: &str, proposal: &Proposal) -> Option<CandidateOutcome> {
+fn speech_act(text: &str, missing: bool) -> Option<CandidateOutcome> {
     let lower = text.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '?' | '!'))
@@ -86,8 +86,6 @@ fn speech_act(text: &str, proposal: &Proposal) -> Option<CandidateOutcome> {
         return Some(hint("restriction", "current_task", &inputs));
     }
     let mut contextual = false;
-    let missing =
-        proposal.action == Intent::Unknown || proposal.ambiguous || proposal.target.is_none();
     // Try only a single literal operand when the extractor abstains. This
     // can retain an intent but can never create a task or supply a target.
     let mut offset = 0;
@@ -221,7 +219,9 @@ impl CandidateProfile {
         context
             .revalidate(host, at)
             .map_err(|_| Rejection::InvalidContext)?;
-        let (query, intent, inputs, missing) = if let Some(outcome) = speech_act(text, &proposal) {
+        let missing =
+            proposal.action == Intent::Unknown || proposal.ambiguous || proposal.target.is_none();
+        let (query, intent, inputs, missing) = if let Some(outcome) = speech_act(text, missing) {
             let (Some(limits), CandidateOutcome::Advisory(hint)) = (focus_limits, &outcome) else {
                 return Ok(outcome);
             };
@@ -395,12 +395,37 @@ impl CandidateProfile {
         let [decision] = basis.decisions.as_slice() else {
             return Err(Rejection::InvalidMeaning);
         };
-        let (start, end) = decision.span;
+        let (expected, rebuilt) =
+            self.rebuild(host, context, at, text, decision.span, focus_limits)?;
+        if &expected != basis || rebuilt.as_ref() != Some(task.as_ref()) {
+            return Err(Rejection::Conflict);
+        }
+        let revision = expected.clarification.semantic_revision;
+        validate_interpretation(host, context, at, &revision, basis, &task)?;
+        Ok(Outcome::Validated {
+            task,
+            revision,
+            input: binding.input.clone(),
+            capture_digest: ContentDigest::new(context.digest())
+                .map_err(|_| Rejection::InvalidContext)?,
+        })
+    }
+
+    fn rebuild(
+        &self,
+        host: &impl SemanticProposalHost,
+        context: &InterpretationContext,
+        at: UnixTimestamp,
+        text: &str,
+        span: (usize, usize),
+        focus_limits: Option<&[String]>,
+    ) -> Result<(CompletenessResult, Option<SemanticTaskIR>), Rejection> {
+        let (start, end) = span;
+        let binding = context.binding();
         let operand = text
             .get(start..end)
             .filter(|s| !s.is_empty())
             .ok_or(Rejection::InvalidMeaning)?;
-        let (intent, mut inputs) = source_inputs(text, decision.span)?;
         let query = if pronoun(&operand.to_lowercase()) {
             if binding.conversation.is_none()
                 || !matches!(
@@ -410,26 +435,42 @@ impl CandidateProfile {
             {
                 return Err(Rejection::InvalidMeaning);
             }
-            inherit_limits(&mut inputs, focus_limits.ok_or(Rejection::InvalidContext)?)?;
-            target_expression(
-                binding,
-                self.kind,
-                decision.span,
-                ReferenceExpression::Focus,
-            )?
+            target_expression(binding, self.kind, span, ReferenceExpression::Focus)?
         } else {
             self.named_operand(context, text)?
         };
-        let (expected, rebuilt) = self.compile(host, context, at, query, intent, inputs)?;
-        let revision = expected.clarification.semantic_revision.clone();
-        if &expected != basis || rebuilt.as_ref() != Some(task.as_ref()) {
-            return Err(Rejection::Conflict);
+        let (intent, mut inputs) = source_inputs(text, query.span)?;
+        if matches!(query.expression, ReferenceExpression::Focus) {
+            inherit_limits(&mut inputs, focus_limits.ok_or(Rejection::InvalidContext)?)?;
         }
-        validate_interpretation(host, context, at, &revision, basis, &task)?;
+        self.compile(host, context, at, query, intent, inputs)
+    }
+
+    /// Recompute the delivery proof from the current input and capture alone.
+    pub(super) fn for_delivery(
+        &self,
+        host: &impl SemanticProposalHost,
+        context: &InterpretationContext,
+        at: UnixTimestamp,
+        text: &str,
+        focus_limits: Option<&[String]>,
+    ) -> Result<gateway_application::natural_language::Outcome, Rejection> {
+        use gateway_application::natural_language::{Outcome, validate_interpretation};
+        let span = match speech_act(text, false) {
+            Some(CandidateOutcome::Advisory(hint)) => {
+                hint.operand.ok_or(Rejection::InvalidMeaning)?
+            }
+            Some(_) => return Err(Rejection::InvalidMeaning),
+            None => self.named_operand(context, text)?.span,
+        };
+        let (basis, task) = self.rebuild(host, context, at, text, span, focus_limits)?;
+        let task = Box::new(task.ok_or(Rejection::InvalidMeaning)?);
+        let revision = basis.clarification.semantic_revision.clone();
+        validate_interpretation(host, context, at, &revision, &basis, &task)?;
         Ok(Outcome::Validated {
             task,
             revision,
-            input: binding.input.clone(),
+            input: context.binding().input.clone(),
             capture_digest: ContentDigest::new(context.digest())
                 .map_err(|_| Rejection::InvalidContext)?,
         })

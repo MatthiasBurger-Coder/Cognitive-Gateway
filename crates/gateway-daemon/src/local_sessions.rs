@@ -294,6 +294,22 @@ impl LocalApplication {
         )
     }
 
+    /// Reproduce the advisory envelope without contacting the model service.
+    pub fn verify_prompt_delivery(
+        &self,
+        text: &str,
+        envelope: &Value,
+        context: &RequestContext,
+    ) -> bool {
+        self.current_text(context).is_ok()
+            && self.text.as_ref().is_some_and(|admission| {
+                admission
+                    .verify_delivery(text, envelope, &self.binding)
+                    .is_some()
+            })
+            && self.current_text(context).is_ok()
+    }
+
     fn host(&self) -> LocalSessionHost {
         let access = Arc::new(LocalSessionAccess {
             binding: self.binding.clone(),

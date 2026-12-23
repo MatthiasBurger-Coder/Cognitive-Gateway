@@ -34,6 +34,21 @@ class InstalledFocus(unittest.TestCase):
         context = output["additionalContext"]
         self.assertNotIn(turn, context)
         self.assertNotIn(self.sessions[session], context)
+        if "<cg-canonical-task>\n" in context:
+            section = context.split("<cg-canonical-task>\n", 1)[1].split("\n</cg-canonical-task>", 1)[0]
+            envelope = json.loads(section)
+            self.assertEqual(set(envelope), {"version", "outcome"})
+            self.assertEqual(envelope["version"], "1.0")
+            outcome = envelope["outcome"]
+            if outcome["status"] == "validated":
+                self.assertEqual(set(outcome), {"status", "task"})
+                task = outcome["task"]
+                self.assertEqual(task["schema_version"], "1.0")
+                return dict(status="validated", goal=task["goal"]["outcome"],
+                            subject_kind=task["target"]["kind"], target=task["target"]["reference"]["id"],
+                            restrictions=[value["role"] for value in task["inputs"]])
+            self.assertEqual(set(outcome), {"status", "reason"})
+            return outcome
         outline = json.JSONDecoder().raw_decode(context[context.index("{"):])[0]
         item = outline["interpretation"]
         self.assertIn(item["status"], ("clarification", "interpreted", "proposed", "unsupported"))
@@ -62,7 +77,8 @@ class InstalledFocus(unittest.TestCase):
                 limits = ["no-push"] if intent == "restriction" else []
                 self.assertEqual(self.send(n, prompt), dict(status=status, intent=intent,
                                  reference=reference, restrictions=limits))
-        self.assertEqual(self.send(12, "Delete projection."), {"status": "unsupported"})
+        self.assertEqual(self.send(12, "Delete projection."),
+                         {"status": "unsupported", "reason": "unsupported_intent"})
 
     def test_installed_turns(self):
         hook = runpy.run_path(str(HOOK))
@@ -77,27 +93,27 @@ class InstalledFocus(unittest.TestCase):
         source = "Analyze projection."
         de = "Mach das schneller, ohne Push!"
         en = "Make it faster without pushing."
-        expected = dict(status="proposed", goal="improve-performance", subject_kind="ARTIFACT",
-                        focus_target="projection", restrictions=["no-push"])
-        self.assertEqual(self.send(1, source)["status"], "proposed")
+        expected = dict(status="validated", goal="improve-performance", subject_kind="ARTIFACT",
+                        target="projection", restrictions=["no-push"])
+        self.assertEqual(self.send(1, source)["status"], "validated")
         self.assertEqual(self.send(2, en, "B")["status"], "clarification")
         self.assertEqual(self.send(3, de), expected)
         self.assertEqual(self.send(4, de)["status"], "clarification")
-        self.assertEqual(self.send(5, source)["status"], "proposed")
+        self.assertEqual(self.send(5, source)["status"], "validated")
         self.assertEqual(self.send(6, en), expected)
         self.send(7, source)
-        self.assertEqual(self.send(6, en)["status"], "clarification")
+        self.assertEqual(self.send(6, en), {"status": "rejected", "reason": "binding_mismatch"})
         self.send(8, source)
         self.send(9, "Prüfe plan ohne Push.")
-        self.assertEqual(self.send(10, "Make it faster."), dict(expected, focus_target="plan"))
+        self.assertEqual(self.send(10, "Make it faster."), dict(expected, target="plan"))
         for n, prompt, intent in [(11, "Wie meinst du das?", "question"),
                                   (13, "Ohne Push!", "restriction"),
                                   (15, "Ohne Push?", "question"),
                                   (17, "ja", None)]:
             self.send(n, source)
             item = self.send(n + 1, prompt)
-            self.assertNotEqual(item["status"], "proposed")
-            self.assertNotIn("focus_target", item)
+            self.assertNotIn(item["status"], ("proposed", "validated"))
+            self.assertNotIn("target", item)
             if intent:
                 self.assertEqual(item["intent"], intent)
                 self.assertEqual(item["restrictions"], ["no-push"] if intent == "restriction" else [])
@@ -105,9 +121,9 @@ class InstalledFocus(unittest.TestCase):
         for n, conflict, followup in [(19, "Analysiere projection und plan.", de),
                                       (23, "Analyze projection and plan.", en)]:
             with self.subTest(followup=followup):
-                self.assertEqual(self.send(n, source)["status"], "proposed")
+                self.assertEqual(self.send(n, source)["status"], "validated")
                 self.assertEqual(self.send(n + 1, followup, "B")["status"], "clarification")
-                self.assertNotEqual(self.send(n + 2, conflict)["status"], "proposed")
+                self.assertNotIn(self.send(n + 2, conflict)["status"], ("proposed", "validated"))
                 self.assertEqual(self.send(n + 3, followup), dict(
                     status="clarification", intent="optimize", reference="conversation",
                     restrictions=["no-push"]))

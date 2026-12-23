@@ -2,13 +2,13 @@
 
 ## Ordinary prompts
 
-The [ordinary-prompt IR contract](ordinary-prompt-ir.md) specifies a future
-versioned handoff. The installed outline described here remains unchanged.
-
 Before Codex starts work, the trusted `UserPromptSubmit` hook asks the local
 `cg-prompt` helper to describe the current prompt. No prefix is needed.
 The original prompt stays in the conversation. The executing model receives
-a JSON outline and any verification history together in `additionalContext`.
+a JSON outline and any verification history in one `additionalContext` event.
+With the installed ordinary profile, a current, independently validated
+canonical task can also appear in its own delimited section under the
+[ordinary-prompt IR contract](ordinary-prompt-ir.md).
 
 For example, `Integriere den UserPromptSubmit-Hook für #357 und teste ohne Push.`
 produces the following baseline outline.
@@ -88,6 +88,16 @@ sets `start_session` to false. It forwards only the operator's
 A validated interpretation adds the registered action, subject kind and
 checked revision. Clarification and unverified outcomes carry no task.
 No outline authorizes actions or creates an inspection marker.
+
+### Canonical tasks for the installed ordinary profile
+
+The private ordinary overlay binds interpretation to one `UserPromptSubmit`
+event. A successful handoff includes the full versioned canonical task.
+The helper rechecks scope, source, interpretation revision and task digest
+without another model call. The binding stays private. A closed status and
+reason describe failed or oversized delivery. The original request remains
+authoritative for ordinary work. Historical verification data stays outside
+the canonical task section.
 
 ## Explicit inspections
 
