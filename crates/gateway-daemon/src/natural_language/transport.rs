@@ -46,8 +46,16 @@ pub(crate) struct Admission {
     model: Option<Model>,
     ordinary_model: Option<Model>,
     ordinary_focus: Option<OrdinaryFocus>,
+    ordinary_turn: Option<OrdinaryTurn>,
     #[serde(skip)]
     focus_active: bool,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdinaryTurn {
+    request: ContentDigest,
+    input: ContentDigest,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -249,12 +257,24 @@ impl Admission {
         capture.relevant_facts.clear();
         capture.temporal_anchors.clear();
         let pin = capture.basis_refs.iter_mut().find(|p| **p == *old)?;
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        capture.binding.request =
-            ReferenceId::new(format!("ordinary-{}-{nonce}", std::process::id())).ok()?;
+        // The private hook reserves a session/turn once. Match this
+        // invocation separately from the input pin before contacting Qwen.
+        capture.binding.request = match (&self.ordinary_turn, std::env::var("CG_PROMPT_REQUEST")) {
+            (Some(turn), Ok(request))
+                if turn.request.as_str() == request && turn.input.as_str() == digest =>
+            {
+                ReferenceId::new(format!("ordinary-{request}")).ok()?
+            }
+            (None, Err(std::env::VarError::NotPresent)) if self.ordinary_focus.is_none() => {
+                // Legacy direct callers can only receive unvalidated proposals.
+                let nonce = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_nanos();
+                ReferenceId::new(format!("ordinary-{}-{nonce}", std::process::id())).ok()?
+            }
+            _ => return None,
+        };
         capture.binding.input.digest = ContentDigest::new(digest).ok()?;
         *pin = capture.binding.input.clone();
         host.admit_focus(at)?;
@@ -310,6 +330,29 @@ impl Admission {
             }
             Ok(CandidateOutcome::ClarifyTarget) => Some(json!({"status":"clarification"})),
             Ok(CandidateOutcome::Proposed { task, basis }) => {
+                let task = if self.ordinary_turn.is_some() {
+                    let validation = profile.validate(
+                        &host,
+                        &context,
+                        at,
+                        text,
+                        host.ordinary_focus
+                            .as_ref()
+                            .map(|f| f.restrictions.as_slice()),
+                        (task, &basis),
+                    );
+                    let task = match validation {
+                        Ok(Outcome::Validated { task, .. }) => task,
+                        Err(Rejection::AmbiguousInput) => {
+                            return Some(json!({"status":"clarification"}));
+                        }
+                        _ => return None,
+                    };
+                    context.revalidate(&host, now().ok()?).ok()?;
+                    task
+                } else {
+                    task
+                };
                 let task = task.data();
                 let restrictions: Vec<_> = task.inputs.iter().map(|i| i.role.as_str()).collect();
                 let mut result = json!({"status":"proposed","goal":task.goal.outcome,
@@ -342,6 +385,10 @@ impl Admission {
         ) -> Result<(SessionSnapshot, RequestedExecution), &'static str>,
         current: impl Fn() -> Result<(), FacadeError>,
     ) -> Result<Value, FacadeError> {
+        // An ephemeral hook admission is never a text/session credential.
+        if self.ordinary_turn.is_some() || self.ordinary_focus.is_some() {
+            return Err(FacadeError::ScopeDenied);
+        }
         if !security::credential_free(request) {
             return Err(FacadeError::SensitivityDenied);
         }
@@ -719,6 +766,7 @@ mod tests {
             model: None,
             ordinary_model: None,
             ordinary_focus: Some(focus),
+            ordinary_turn: None,
             focus_active: false,
         };
         let at = UnixTimestamp::new(102);
@@ -848,6 +896,7 @@ mod tests {
             model: None,
             ordinary_model: None,
             ordinary_focus: None,
+            ordinary_turn: None,
             focus_active: false,
         };
         assert_eq!(admission.artifact_input(text, &plan).unwrap().0, task);

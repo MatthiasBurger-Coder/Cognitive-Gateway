@@ -164,6 +164,21 @@ enum Intent {
     Unknown,
 }
 
+fn inherit_limits(inputs: &mut Vec<SemanticTaskInput>, limits: &[String]) -> Result<(), Rejection> {
+    for limit in limits {
+        let role = match limit.as_str() {
+            "no-push" => "no-push",
+            "preserve-api" => "preserve-api",
+            _ => return Err(Rejection::InvalidContext),
+        };
+        if !inputs.iter().any(|i| i.role.as_str() == role) {
+            inputs.push(restriction(role));
+        }
+    }
+    inputs.sort_by_key(|i| i.role.as_str() != "no-push");
+    Ok(())
+}
+
 impl CandidateProfile {
     pub fn propose(
         &self,
@@ -193,7 +208,7 @@ impl CandidateProfile {
             return Err(Rejection::InvalidText);
         }
         let binding = context.binding();
-        let identity = binding.task.as_ref().ok_or(Rejection::BindingMismatch)?;
+        binding.task.as_ref().ok_or(Rejection::BindingMismatch)?;
         if self.output.schema.scope != binding.scope
             || format!("{:x}", Sha256::digest(text)) != binding.input.digest.as_str()
         {
@@ -226,17 +241,15 @@ impl CandidateProfile {
             }
             let query = target_expression(binding, self.kind, span, ReferenceExpression::Focus)?;
             let (intent, mut inputs) = source_inputs(text, span)?;
-            for limit in limits {
-                let role = match limit.as_str() {
-                    "no-push" => "no-push",
-                    "preserve-api" => "preserve-api",
-                    _ => return Err(Rejection::InvalidContext),
-                };
-                if !inputs.iter().any(|i| i.role.as_str() == role) {
-                    inputs.push(restriction(role));
-                }
+            if proposal.action != Intent::Unknown && proposal.action != intent
+                || proposal
+                    .target
+                    .as_deref()
+                    .is_some_and(|label| !label.eq_ignore_ascii_case(operand))
+            {
+                return Err(Rejection::Conflict);
             }
-            inputs.sort_by_key(|i| i.role.as_str() != "no-push");
+            inherit_limits(&mut inputs, limits)?;
             (query, intent, inputs, outcome)
         } else {
             if proposal.ambiguous {
@@ -262,6 +275,43 @@ impl CandidateProfile {
             let missing = unresolved(intent, "unknown_target", &inputs);
             (query, intent, inputs, missing)
         };
+        let (basis, task) = self.compile(host, context, at, query, intent, inputs)?;
+        match task {
+            Some(task) => Ok(CandidateOutcome::Proposed {
+                task: Box::new(task),
+                basis: Box::new(basis),
+            }),
+            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Ambiguous(_))) =>
+            {
+                // Resolution cannot select an operand, but the source still
+                // establishes the operation and its restrictions.
+                let mut ambiguous = missing;
+                if let CandidateOutcome::Advisory(hint) = &mut ambiguous {
+                    hint.reference = "ambiguous_target";
+                }
+                Ok(ambiguous)
+            }
+            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Unresolved(_))) => {
+                Ok(missing)
+            }
+            None => Err(Rejection::InvalidMeaning),
+        }
+    }
+
+    fn compile(
+        &self,
+        host: &impl SemanticProposalHost,
+        context: &InterpretationContext,
+        at: UnixTimestamp,
+        query: InterpretationQuery,
+        intent: Intent,
+        inputs: Vec<SemanticTaskInput>,
+    ) -> Result<(CompletenessResult, Option<SemanticTaskIR>), Rejection> {
+        let identity = context
+            .binding()
+            .task
+            .as_ref()
+            .ok_or(Rejection::BindingMismatch)?;
         let bytes = serde_json::to_vec(&("ordinary/1.0", context.digest(), self, intent, &inputs))
             .expect("typed candidate manifest");
         let revision = ContentDigest::new(format!("{:x}", Sha256::digest(bytes))).expect("SHA-256");
@@ -288,26 +338,101 @@ impl CandidateProfile {
             };
             self.build(identity.id.clone(), intent, target.clone(), inputs)
         })?;
-        match task {
-            Some(task) => Ok(CandidateOutcome::Proposed {
-                task: Box::new(task),
-                basis: Box::new(basis),
-            }),
-            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Ambiguous(_))) =>
-            {
-                // Resolution cannot select an operand, but the source still
-                // establishes the operation and its restrictions.
-                let mut ambiguous = missing;
-                if let CandidateOutcome::Advisory(hint) = &mut ambiguous {
-                    hint.reference = "ambiguous_target";
-                }
-                Ok(ambiguous)
+        Ok((basis, task))
+    }
+
+    // A proposal cannot choose between different admitted operand spans.
+    // The resolver still checks all evidence for the selected label.
+    fn named_operand(
+        &self,
+        context: &InterpretationContext,
+        text: &str,
+    ) -> Result<InterpretationQuery, Rejection> {
+        let mut found = None;
+        for label in context.alias_labels(self.kind) {
+            if pronoun(&label.to_lowercase()) || !text.contains(label) {
+                continue;
             }
-            None if matches!(basis.decisions.as_slice(), [d] if matches!(d.resolution, SemanticResolution::Unresolved(_))) => {
-                Ok(missing)
+            let Ok(query) = target_query(context.binding(), text, label.to_owned(), self.kind)
+            else {
+                continue;
+            };
+            if source_inputs(text, query.span).is_err() {
+                continue;
             }
-            None => Err(Rejection::InvalidMeaning),
+            if found.as_ref().is_some_and(|prior| prior != &query) {
+                return Err(Rejection::AmbiguousInput);
+            }
+            found = Some(query);
         }
+        found.ok_or(Rejection::InvalidMeaning)
+    }
+
+    /// Reconstruct the entire task from source and current evidence without
+    /// consulting inference. The returned proof is private to this turn.
+    pub fn validate(
+        &self,
+        host: &impl SemanticProposalHost,
+        context: &InterpretationContext,
+        at: UnixTimestamp,
+        text: &str,
+        focus_limits: Option<&[String]>,
+        candidate: (Box<SemanticTaskIR>, &CompletenessResult),
+    ) -> Result<gateway_application::natural_language::Outcome, Rejection> {
+        use gateway_application::natural_language::{Outcome, validate_interpretation};
+        let (task, basis) = candidate;
+        let binding = context.binding();
+        if text.len() > 4096
+            || text.contains('\0')
+            || text.trim().is_empty()
+            || format!("{:x}", Sha256::digest(text)) != binding.input.digest.as_str()
+            || self.output.schema.scope != binding.scope
+            || basis.clarification.binding != *binding
+            || basis.clarification.capture_digest != context.digest()
+        {
+            return Err(Rejection::BindingMismatch);
+        }
+        let [decision] = basis.decisions.as_slice() else {
+            return Err(Rejection::InvalidMeaning);
+        };
+        let (start, end) = decision.span;
+        let operand = text
+            .get(start..end)
+            .filter(|s| !s.is_empty())
+            .ok_or(Rejection::InvalidMeaning)?;
+        let (intent, mut inputs) = source_inputs(text, decision.span)?;
+        let query = if pronoun(&operand.to_lowercase()) {
+            if binding.conversation.is_none()
+                || !matches!(
+                    operand.to_lowercase().as_str(),
+                    "das" | "es" | "dies" | "it" | "this" | "that"
+                )
+            {
+                return Err(Rejection::InvalidMeaning);
+            }
+            inherit_limits(&mut inputs, focus_limits.ok_or(Rejection::InvalidContext)?)?;
+            target_expression(
+                binding,
+                self.kind,
+                decision.span,
+                ReferenceExpression::Focus,
+            )?
+        } else {
+            self.named_operand(context, text)?
+        };
+        let (expected, rebuilt) = self.compile(host, context, at, query, intent, inputs)?;
+        let revision = expected.clarification.semantic_revision.clone();
+        if &expected != basis || rebuilt.as_ref() != Some(task.as_ref()) {
+            return Err(Rejection::Conflict);
+        }
+        validate_interpretation(host, context, at, &revision, basis, &task)?;
+        Ok(Outcome::Validated {
+            task,
+            revision,
+            input: binding.input.clone(),
+            capture_digest: ContentDigest::new(context.digest())
+                .map_err(|_| Rejection::InvalidContext)?,
+        })
     }
 
     fn build(
@@ -374,7 +499,21 @@ fn source_inputs(
     // A proposed name must occupy a whole operand. Do not let a substring
     // of a different identifier consume an action or a qualifier.
     let boundary = |c: char| c.is_whitespace() || matches!(c, ',' | '?' | '.' | '!');
-    if text.contains('@')
+    if text[start..end].to_lowercase().split(boundary).any(|w| {
+        matches!(
+            w,
+            "without"
+                | "ohne"
+                | "not"
+                | "nicht"
+                | "never"
+                | "kein"
+                | "keine"
+                | "no"
+                | "and"
+                | "und"
+        )
+    }) || text.contains('@')
         || text[..start]
             .chars()
             .next_back()

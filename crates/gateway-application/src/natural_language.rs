@@ -94,6 +94,40 @@ impl From<CompletenessError> for Rejection {
     }
 }
 
+/// Final checks shared by exact and dynamic interpretation after compilation
+/// and independent whole-utterance verification. No execution decision is made.
+pub fn validate_interpretation(
+    host: &impl SemanticProposalHost,
+    context: &InterpretationContext,
+    at: UnixTimestamp,
+    revision: &ContentDigest,
+    basis: &CompletenessResult,
+    task: &SemanticTaskIR,
+) -> Result<(), Rejection> {
+    let plan = &basis.clarification;
+    if &plan.binding != context.binding()
+        || plan.capture_digest != context.digest()
+        || &plan.semantic_revision != revision
+    {
+        return Err(Rejection::BindingMismatch);
+    }
+    let target = basis
+        .decisions
+        .iter()
+        .find(|d| d.field.to_string() == "target")
+        .and_then(|d| d.resolution.require_resolved().ok());
+    if !basis.is_complete()
+        || !matches!(target, Some(InterpretationValue::Target(t)) if t == &task.data().target)
+        || !host.validate_meaning(task, basis)
+        || !host.validate_permissions(task, basis)
+    {
+        return Err(Rejection::InvalidMeaning);
+    }
+    context
+        .revalidate(host, at)
+        .map_err(|_| Rejection::InvalidContext)
+}
+
 type Assistance<'a> = (&'a InterpretationPolicy, &'a InterpretationAdapters<'a>);
 
 impl<H: NaturalLanguageHost, R: InterpretationLookup, P: InterpretationLookup>
@@ -164,24 +198,13 @@ impl<H: NaturalLanguageHost, R: InterpretationLookup, P: InterpretationLookup>
             host.build_task(binding, &revision, decisions)
         })?;
         if let Some(task) = task {
-            let target = basis
-                .decisions
-                .iter()
-                .find(|d| d.field.to_string() == "target")
-                .and_then(|d| d.resolution.require_resolved().ok());
             let canonical = task
                 .to_canonical_json()
                 .map_err(|_| Rejection::InvalidMeaning)?;
-            if !matches!(target, Some(InterpretationValue::Target(t)) if t == &task.data().target)
-                || !host.verify_utterance(binding, text, &canonical)
-                || !host.validate_meaning(&task, &basis)
-                || !host.validate_permissions(&task, &basis)
-            {
+            if !host.verify_utterance(binding, text, &canonical) {
                 return Err(Rejection::InvalidMeaning);
             }
-            context
-                .revalidate(host, at)
-                .map_err(|_| Rejection::InvalidContext)?;
+            validate_interpretation(host, context, at, &revision, &basis, &task)?;
             return Ok(Outcome::Validated {
                 task: Box::new(task),
                 revision,

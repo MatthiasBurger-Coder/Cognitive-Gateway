@@ -113,6 +113,38 @@ for the registered shape. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
 
+### Independent interpretation and session authority
+
+[#517](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/517)
+covers IR2, IR3 and IR5 of
+[#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514).
+Update the hook and helper together. With either installed ordinary mode,
+the hook reserves the session and turn under the private file lock described
+below. It hashes the scope, turn, original UTF-8 input digest and a fresh
+nonce into a request ID. The helper checks the launch ID against the
+temporary admission and recomputes the input digest before inference.
+The request enters the capture and therefore the semantic revision.
+The hook rejects replay and superseded responses even with focus disabled.
+
+[Candidate validation](../crates/gateway-daemon/src/natural_language/candidate.rs)
+reconstructs the operation and restrictions from the source. It checks for
+competing admitted aliases, resolves the target again and compares the
+entire task and completeness result with the reconstruction. It shares
+[final meaning and permission checks](../crates/gateway-application/src/natural_language.rs)
+with exact admission. A private interpretation proof cannot substitute for
+an exact receipt or start a session. The temporary admission rejects
+`text.submit`. The helper still renders only `proposed`. Direct legacy
+calls without a reserved turn remain advisory.
+
+The [daemon tests](../crates/gateway-daemon/tests/natural_language.rs)
+exercise the real helper with synthetic inference. A matching request
+returned the bounded proposal. A foreign request, changed input and a
+model start flag yielded no interpretation. No session, grant or effect
+appeared in replies and the project fixture files stayed unchanged.
+[Hook tests](../tests/codex-local/test_gateway_hook.py) cover replay,
+supersession and revision changes. This evidence excludes live Qwen
+qualification and delivery of full IR to the executing model.
+
 ### One-turn artifact focus
 
 [#533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/533)
@@ -153,7 +185,7 @@ Reinstall with just `--all-ordinary` to disable focus while keeping that scope.
    Replaying that event after recovery cannot establish a new focus.
    Replays consume any pending focus. The private file retains hashed turn IDs
    for replay detection, with a limit of 4096 per conversation. At the limit
-   ordinary work continues without focus. Expired records are discarded on
+   ordinary work continues without the optional interpretation. Expired records are discarded on
    the next access. No transcript or raw event IDs are stored.
 
 For example, after `Analyze projection.`, the request
