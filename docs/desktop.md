@@ -154,6 +154,12 @@ the advisory task says validated. In a disposable project pause only the
 model service with `model pause model-service`. Expect advisory
 unavailability within 25 seconds. Always run `model unpause model-service`
 and repeat the check with a fresh turn. Never use a real confidential prompt.
+On a cold CPU runtime the first generation can exceed the 12 second service
+limit. Check `/ready` as well as container health. If the service reports
+quarantined capacity, follow the [inflight job recovery procedure](local-model-runtime.md)
+before retrying. Stop hooks and registry operators first. A service restart
+alone leaves the marker in place. After recovery, check a fresh ordinary
+turn for a validated result before testing the pause.
 Repeat the registry export and recreate hooks after any promotion or rollback.
 The installer checks evidence, alias and protocol before use. Restore the
 base hook with `compose up -d --force-recreate --wait hooks` to opt out. Use `model stop model-service runtime`
@@ -213,16 +219,24 @@ identities, image digests, Compose config hash, scenario, elapsed milliseconds,
 exit code and sanitized result for each trial. Exclude raw prompts, credentials
 and private paths. Repeat clean start and restored upgrade on WSL and
 native Linux. Use the [smoke script](../tests/desktop/smoke.sh) as an
-operator check only. Native Linux qualification remains open until a
-separate native host runs the matrix.
+operator check only. The script measures elapsed time using Linux uptime
+at 10 ms resolution. Hook deadlines still use Unix time.
+
+The native Linux trial used Ubuntu 26.04.1, Engine 29.1.3 and Compose 2.40.3
+at `66ff3e9`. On WSL and native Linux, isolated Codex 0.180.0 installations
+read both published Git facts through the app server. Both clients received
+a denial for a foreign binding.
+The host's confined Snap could not launch Docker. Pi connected through
+`pi mcp list` and exited successfully. These operator checks used known
+inputs and do not qualify for the fresh-task pilot.
 
 | Criterion | Required evidence | Current scope |
 | --- | --- | --- |
-| CG19-01 | Clean start and installed clients on WSL and native Linux | WSL Compose and Pi connection exercised, installed Codex and native Linux pending |
-| CG19-02 | Cold and warm parallel sessions across checkouts within budgets | Parallel Docker calls exercised, installed timing pending |
+| CG19-01 | Clean start and installed clients on WSL and native Linux | Compose, Pi connection and installed Codex MCP exercised on both hosts |
+| CG19-02 | Cold and warm parallel sessions across checkouts within budgets | Parallel Docker calls and checkout isolation exercised, installed timing pending |
 | CG19-03 | Ordinary permit, denied inspections, replay, loss and foreign binding | Component and Docker checks, installed enforcement pending |
 | CG19-04 | Explicit plan, observed selection, separate plan and test faults | Disposable database and focused suites exercised |
-| CG19-05 | Restart, daemon loss, model timeout, database outage, upgrade and rollback | Model timeout and recovery, database recovery and logical restore exercised, WSL candidate rollback exercised, native Linux pending |
+| CG19-05 | Restart, daemon loss, model timeout, database outage, upgrade and rollback | Restart, database and model recovery, logical restore and candidate rollback on both hosts. Unavailable socket simulated on Linux, live daemon loss pending |
 | CG19-06 | Fresh installed pilot after recovery | Open |
 | CG19-07 | Independent reproduction and review | Open |
 
