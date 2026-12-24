@@ -117,6 +117,10 @@ The same commands can be run without installation through Cargo with
 `cargo run --bin cg-registry -- <command>`, but the installation flow above
 makes `cg-registry` directly resolvable from the shell.
 
+For ordinary development follow the [project lifecycle](docs/engineering/project-lifecycle.md)
+and its [verification and delivery rules](docs/engineering/project-lifecycle.md#verification-and-delivery).
+Explicit inspections end at the current-turn hook boundary.
+
 ## Build and quality
 
 Run the complete declarative v0.1 gate from the repository root:

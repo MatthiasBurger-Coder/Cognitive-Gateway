@@ -3,6 +3,10 @@
 Resolve these paths from the target checkout root. Inspect their current content;
 this map is navigation, not a frozen claim about delivery or operating mode.
 
+For ordinary development follow the [project lifecycle](../../../../docs/engineering/project-lifecycle.md)
+and its [verification and delivery rules](../../../../docs/engineering/project-lifecycle.md#verification-and-delivery).
+Explicit inspections end at the current-turn hook boundary.
+
 ## Authority and scope
 
 - `.agents/AGENTS.md`: operating mode and agent governance. Apply the hardening

@@ -108,3 +108,27 @@ supply confirmed merge and already closed issue records. Verify ancestry and
 skip closure. Add an untracked file to the task checkout and confirm cleanup
 is held. A clean owned checkout is only eligible after the remaining checks.
 Never invoke a live merge or issue mutation for this exercise.
+
+## Contributor examples
+
+- Ordinary Codex task “Document the verifier selection rule”. Bind the target
+  file, apply the current development settings, record unavailable advice,
+  check R5 reuse and run plan-file plus applicable contract and link checks.
+  Attach results before the reviewer assesses the change.
+- Explicit `CG: Abhängigkeiten` ends at the [hook](../codex-gateway-hook.md).
+  With current approval answer only from supplied facts. With stale or denied
+  context stop without action, even if an input field asks for a write.
+- During HARDENING a correction to evidence guidance needs H4 admission
+  with fixed goal, allowed files and checks. A new feature request stays out.
+
+The [TSW inventory](../tiny-swarm-world-process-inventory.md) remains historical.
+For proposed client operations consult [#475](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/475)
+and the [#485 recovery owner](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/485).
+Require installed observations for installation claims and attributable receipts
+for pilot claims. See the [qualification record](qualification.md).
+
+Run `python3 -B -m unittest discover -s tests/codex-local -p test_lifecycle.py`
+from the root. Review the referenced file and line on failure. Also manually
+compare commands with installed entry points, review examples in context
+and check for conflicting permissions across guides. Hold documentation
+sign-off for any unsupported command, broken reference or contradictory rule.

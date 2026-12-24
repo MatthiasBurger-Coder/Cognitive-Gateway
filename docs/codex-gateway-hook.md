@@ -1,5 +1,9 @@
 # Cognitive Gateway in Codex
 
+For ordinary development follow the [project lifecycle](engineering/project-lifecycle.md)
+and its [verification and delivery rules](engineering/project-lifecycle.md#verification-and-delivery).
+Explicit inspections end at the current-turn hook boundary.
+
 ## Ordinary prompts
 
 Before Codex starts work, the trusted `UserPromptSubmit` hook asks the local

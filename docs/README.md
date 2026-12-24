@@ -6,6 +6,10 @@ output directory or retain them as CI artifacts.
 
 This repository contains the canonical technical documentation for Cognitive Gateway.
 
+For ordinary development follow the [project lifecycle](engineering/project-lifecycle.md)
+and its [verification and delivery rules](engineering/project-lifecycle.md#verification-and-delivery).
+Explicit inspections end at the current-turn hook boundary.
+
 ## Current architecture and implementation status
 
 See [current architecture state](current-architecture-state.md) for the dated implementation-versus-plan matrix. This distinction is normative: an Epic or target architecture does not by itself mean the runtime capability is implemented.
