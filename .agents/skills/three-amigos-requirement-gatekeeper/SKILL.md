@@ -29,6 +29,31 @@ criteria, claims, examples, and dependencies. Use the full workflow for
 cross-plane integrations and epics. Apply the same three-role participation,
 source checks, evidence levels, and gate rules at either scale.
 
+## Review selection (#297)
+
+Apply the first applicable route after R1. Record scope, candidate, evidence,
+contributors and return owner in the [work record](../../../docs/engineering/project-lifecycle.md#work-record).
+
+- R1 checks authority, mandatory independence and vetoes first. Hold prohibited
+  actions for the authority owner. A wider review cannot clear a veto.
+- R2 sends prior disputes to their owner with counterevidence. Expand only
+  the unresolved question where permitted, retaining dissent and blocks.
+- R3 routes incidents through causal and risk evidence and independent repair
+  review below. Return an invalidated cause to investigation.
+- R4 selects the pinned `five-amigos` route when authorized for material
+  architecture, migration, cross-client contracts, user journeys or unresolved
+  acceptance. Otherwise refer to the owner. Collect separate requirements,
+  test, senior development, architecture and key-user findings before mutual
+  challenge and final positions on the same candidate. Label each contribution
+  with identity, role and provenance (independent, role pass or simulation).
+  A simulated Pi user for #479 cannot accept a changed Pi and Codex contract.
+- R5 cites existing findings for bounded questions only if scope, revision,
+  policy, evidence level and independence still match. Run the local phases
+  for gaps. Missing mandatory contributions keep the gate open.
+- R6 returns findings and dissent to the originating owner for an explicit
+  decision on that candidate. Retain all mandatory local gates. Reopen at
+  R1 on changed evidence. Role passes and simulations cannot supply independence.
+
 ## Phase 1 — Context, authority, and shared language
 
 Record the review goal, scope and non-goals, parent and child criteria (including

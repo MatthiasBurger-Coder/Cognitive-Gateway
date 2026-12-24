@@ -18,6 +18,17 @@ Maximize efficiency. Eliminate all token waste. Be direct, concise, and professi
 - **Telegraphic Style:** Drop unnecessary articles, auxiliary verbs, or adjectives where meaning remains clear.
 - **Strict Neutrality:** No emotional framing, no lecturing, and no unsolicited architectural advice unless security or critical bugs are present.
 
+## Route before work
+
+Apply the [root inspection contract](../AGENTS.md) first for every explicit
+Gateway request. Only an approved current-turn UserPromptSubmit decision
+allows its bounded answer. Missing, denied, unsupported or previous-turn
+decisions stop here. No tools, writes, sessions, delegation or development
+fallback in either case. For ordinary work use the
+[project lifecycle](../docs/engineering/project-lifecycle.md). FULL_PATH
+does not activate HARDENING. Goal Lock through Hardening Workflow below
+apply to HARDENING. Feature freeze also applies in DEVELOPMENT.
+
 ## Operating Mode
 
 The repository may operate in one explicit mode at a time. During stabilization the active mode is:
