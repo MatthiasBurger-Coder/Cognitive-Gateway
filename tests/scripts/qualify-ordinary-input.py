@@ -1,6 +1,7 @@
 """Capture the first Codex Responses request locally. Linux, Python 3.11+."""
 
 import argparse
+import copy
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -20,6 +21,45 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts/codex_gateway_hook.py"
 
 
+def local_reply(outline, prompt):
+    # The runtime has no published HTTP port. Send only the two checked messages.
+    body = json.dumps(
+        dict(
+            model="qwen3:1.7b",
+            stream=False,
+            think=False,
+            options=dict(temperature=0, num_predict=64),
+            messages=[
+                dict(role="system", content=outline),
+                dict(role="user", content=prompt),
+            ],
+        )
+    ).encode()
+    request = (
+        b"POST /api/chat HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+        + f"Content-Length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    response = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            "cg-codex-ordinary-runtime-1",
+            "bash",
+            "-c",
+            "exec 3<>/dev/tcp/127.0.0.1/11434 && cat >&3 && cat <&3",
+        ],
+        input=request,
+        capture_output=True,
+        check=True,
+        timeout=25,
+    ).stdout
+    data = json.loads(response.split(b"\r\n\r\n", 1)[1])
+    check(data["done_reason"] == "stop" and not data["message"].get("tool_calls"))
+    return data["message"]["content"].strip()
+
+
 class Receiver(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -28,12 +68,44 @@ class Receiver(BaseHTTPRequestHandler):
         if self.path == "/v1/responses":
             data = self.rfile.read(int(self.headers["Content-Length"]))
             self.server.requests.append((time.monotonic(), json.loads(data)["input"]))
+            if self.server.case in PAIRS and len(self.server.requests) == 1:
+                case = self.server.case
+                record = json.loads((self.server.home / "observation").read_bytes())
+                items = self.server.requests[0][1]
+                outline = assess(case, items, record)
+                reply = local_reply(outline, CASES[case])
+                check_question(reply)
+                self.server.reply = reply
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                message = dict(
+                    type="message",
+                    role="assistant",
+                    id="msg_local",
+                    content=[dict(type="output_text", text=reply)],
+                )
+                for event in (
+                    dict(type="response.created", response=dict(id="resp_local")),
+                    dict(
+                        type="response.output_item.done", output_index=0, item=message
+                    ),
+                    dict(
+                        type="response.completed",
+                        response=dict(id="resp_local", output=[message]),
+                    ),
+                ):
+                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                return
         self.send_error(400)
 
 
 def execute(home, codex, prompt):
     with HTTPServer(("127.0.0.1", 0), Receiver) as server:
         server.requests = []
+        server.home = home
+        server.case = (home / "case").read_text()
+        server.reply = None
         config = f"""
 model_provider = "capture"
 model = "gpt-5"
@@ -58,9 +130,14 @@ trust_level = "trusted"
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         start = time.monotonic()
+        output = (
+            ["--output-last-message", str(home / "answer")]
+            if server.case in PAIRS
+            else []
+        )
         try:
             proc = subprocess.run(
-                [codex, "exec", "--ephemeral", "--sandbox", "read-only", "-"],
+                [codex, "exec", "--ephemeral", "--sandbox", "read-only", *output, "-"],
                 input=prompt.encode(),
                 capture_output=True,
                 timeout=45,
@@ -76,7 +153,11 @@ trust_level = "trusted"
         finally:
             server.shutdown()
             thread.join()
-        return server.requests, start, proc.stdout + proc.stderr
+        reply = None
+        if server.case in PAIRS and proc.returncode == 0 and server.reply:
+            reply = (home / "answer").read_text().strip()
+            check(reply == server.reply)
+        return server.requests, start, proc.stdout + proc.stderr, reply
 
 
 def digest(value):
@@ -132,6 +213,9 @@ def probe(home):
                 not {"session", "start_session", "authority", "permissions"}
                 & result.keys()
             )
+            if case in PAIRS:
+                check("canonical_ir" not in result)
+                record["outline"] = fingerprint(result)
             envelope = result.get("canonical_ir", {})
             if "binding" in envelope:
                 record["private"] = [
@@ -168,8 +252,8 @@ def probe(home):
     (home / "observation").write_text(json.dumps(record))
 
 
-def customer_profile(profile):
-    """Replace project evidence with one freshly captured synthetic service."""
+def customer_profile(profile, candidates=()):
+    """Replace project evidence with freshly captured synthetic services."""
     capture = profile["capture"]
     shape = json.loads(profile["cgsl"])
     now = int(time.time())
@@ -214,10 +298,26 @@ def customer_profile(profile):
             for label in ("Suche in der Kundenliste", "customer search")
         ],
     )
+    if candidates:
+        # Keep the template fixed. Only the order of the evidence varies.
+        capture["basis_refs"].pop()
+        permission = capture["permitted_sources"].pop()
+        capture["aliases"] = []
+        for name in candidates:
+            source = dict(component, id=name, digest=digest(f"service {name}".encode()))
+            match = copy.deepcopy(fact)
+            match.update(id=name, source=source)
+            match["value"]["value"]["reference"] = source
+            match["provenance"].update(id=name, source_id=name, source_reference=name)
+            capture["basis_refs"].append(source)
+            capture["permitted_sources"].append(dict(permission, source=source))
+            capture["aliases"].append(
+                dict(kind="SERVICE", label="Suche in der Kundenliste", fact=match)
+            )
     check(profile["approval_digest"] == "0" * 64 and profile["model"] is None)
 
 
-def prepare(home, helper, customer=False):
+def prepare(home, helper, customer=None):
     module = runpy.run_path(str(HOOK))
     _, _, options = module["launcher"]()
     original = module["installed_ordinary"](options, "Inspect plan.")
@@ -234,7 +334,8 @@ def prepare(home, helper, customer=False):
         if customer:
             document = json.loads(overlay)
             customer_profile(
-                module["select_mapping"](document, options)["natural_language"]
+                module["select_mapping"](document, options)["natural_language"],
+                PAIRS.get(customer, ()),
             )
             overlay = json.dumps(document).encode()
         (directory / "admission.json").write_bytes(overlay)
@@ -264,6 +365,8 @@ MODIFY = {
     "customer_en": "Could you speed up customer search without changing the API?",
     "customer_plain": "Please speed up customer search.",
 }
+COMPONENTS = ("private-search-east", "private-search-west")
+PAIRS = {"pair": COMPONENTS, "pair_reverse": COMPONENTS[::-1]}
 CASES = {
     **MODIFY,
     # The installed baseline can warm the shared runtime even when it fails.
@@ -280,6 +383,7 @@ CASES = {
     "timeout": "Check process.",
     "large_reply": "Check process.",
     "large_input": "x" * 8193,
+    **dict.fromkeys(PAIRS, MODIFY["customer_de"]),
 }
 TARGETS = {"baseline": "process", "en": "rules", "de": "projection", "plain": "process"}
 TARGETS.update(dict.fromkeys(MODIFY, "customer-search"))
@@ -328,6 +432,52 @@ def check_modification(task, section, module):
         check("rewrite" not in outline and tail == module["render_outline"](outline))
 
 
+def check_question(reply):
+    check(
+        isinstance(reply, str)
+        and re.fullmatch(
+            r"Welche Komponente(?: der Suche(?: in der Kundenliste)?)? "
+            r"(?:meinst du|möchtest du optimieren(?:, um die Geschwindigkeit zu erhöhen)?)\?",
+            reply,
+        )
+    )
+
+
+def check_pair(messages, record):
+    check(record["operations"] == ["prompt.describe"] and not record.get("verified"))
+    for _, text in messages:
+        for name in COMPONENTS:
+            check(name not in text and digest(f"service {name}".encode()) not in text)
+        check("cg-canonical-task" not in text and '"validated"' not in text)
+        check(not re.search(r'"(?:task|candidates|granted)"\s*:', text))
+    ((role, section),) = [
+        (role, text)
+        for role, text in messages
+        if "Cognitive Gateway task outline for this turn." in text
+    ]
+    check(role == "developer")
+    module = runpy.run_path(str(HOOK))
+    brief = json.loads(
+        section[section.index("{") :], object_pairs_hook=module["unique_json"]
+    )
+    check(fingerprint(brief) == record["outline"])
+    check(brief["constraint_cue"] is True)
+    check(
+        brief["interpretation"]
+        == dict(
+            status="clarification",
+            intent="optimize",
+            reference="ambiguous_target",
+            restrictions=["preserve-api"],
+        )
+    )
+    check(section == module["render_outline"](brief))
+    check(
+        "Before taking any action, ask the user which component they mean." in section
+    )
+    return section
+
+
 def assess(case, items, record):
     prompt = CASES[case]
     check(record["source"] == digest(prompt.encode()))
@@ -367,6 +517,8 @@ def assess(case, items, record):
         )
         if "<cg-canonical-task>" in text or "</cg-canonical-task>" in text:
             check(role == "developer" and "<cg-canonical-task>" in text)
+    if case in PAIRS:
+        return check_pair(messages, record)
     sections = [
         text
         for role, text in messages
@@ -476,10 +628,10 @@ def main(codex, installed=False):
         base = home
         for case, prompt in CASES.items():
             home = base
-            if case in MODIFY:
+            if case in MODIFY or case in PAIRS:
                 home = base / case
                 home.mkdir()
-                prepare(home, helper, customer=True)
+                prepare(home, helper, customer=case)
             (home / "case").write_text(case)
             observation = home / "observation"
             observation.unlink(missing_ok=True)
@@ -487,8 +639,13 @@ def main(codex, installed=False):
                 fault = directory / "fault"
                 fault.write_text("#!/bin/sh\n" + FAULTS[case] + "\n")
                 fault.chmod(0o700)
-            state = ("warm" if resident(pin) else "cold") if case in TARGETS else "-"
-            requests, start, logs = execute(home, codex, prompt)
+            state = (
+                ("warm" if resident(pin) else "cold")
+                if case in TARGETS or case in PAIRS
+                else "-"
+            )
+            requests, start, logs, reply = execute(home, codex, prompt)
+            elapsed = round(1000 * (time.monotonic() - start))
             check(token not in logs and token not in json.dumps(requests).encode())
             try:
                 ((_, items),) = requests
@@ -496,6 +653,9 @@ def main(codex, installed=False):
                     check((directory / "isolated").exists())
                 record = json.loads(observation.read_bytes())
                 result = assess(case, items, record)
+                if case in PAIRS:
+                    check_question(reply)
+                    result = f"clarification ambiguous_target preserve-api {elapsed}ms total {reply}"
                 if result.startswith("FAIL") and "diagnostic" in record:
                     result += " " + record["diagnostic"]
                 if result.startswith("validated"):

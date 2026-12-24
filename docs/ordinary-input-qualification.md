@@ -1,6 +1,7 @@
 # Installed Codex input evidence
 
-**Installed WSL passed 16/16** with the [customer-search extension](#customer-search-modification) for
+**Installed WSL passed 18/18** including [two matching components](#two-matching-components).
+The earlier installed WSL run passed 16/16 with the [customer-search extension](#customer-search-modification) for
 [#544](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/544).
 The original [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519)
 results below describe the earlier artifact-only matrix.
@@ -41,8 +42,11 @@ comparison uses the private candidate except for the baseline case.
 The [runner](../tests/scripts/qualify-ordinary-input.py) starts an ephemeral
 read-only Codex process per prompt with a private Codex home, project MCP
 disabled and a loopback Responses provider. The receiver records the first
-request in memory and replies HTTP 400 before any completion. This deliberate
-error ends the turn. No external executing model processes these requests.
+request in memory. For the two [equal matches](#two-matching-components)
+it uses the existing local `qwen3:1.7b` tag in that Docker runtime to
+generate a reply. This requires Bash with TCP support in the container
+and can evict the extractor from GPU memory. All other cases end with a
+deliberate HTTP 400 before completion. No external provider is used.
 
 The project hook command runs through a temporary Python launcher that calls
 the checkout's `handle`. It observes Python subprocess launches and fingerprints
@@ -53,7 +57,7 @@ marker and freshly built helper. The model service, credential, overlay content
 and production validation functions stay the same. Temporary files are removed
 on exit.
 
-Each successful comparison requires one request containing only message items,
+Each validated task comparison requires one request containing only message items,
 the exact user text once, no other test prompt, one canonical developer section,
 a successful `prompt.verify-delivery`, and SHA-256 equality over the complete
 version and outcome serialized with sorted keys and compact Python JSON.
@@ -281,3 +285,76 @@ passed 9/9. They mutate synthetic receiver messages, including a numeric
 matching projection fingerprint. The verifier reported zero previous failures.
 These tests and the [candidate tests](../crates/gateway-daemon/tests/natural_language.rs)
 are separate from observations at the installed receiver.
+
+## Two matching components
+
+[#545](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/545)
+covers [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514)
+IR2–IR5. The [runner](../tests/scripts/qualify-ordinary-input.py) submits
+“Kannst du die Suche in der Kundenliste beschleunigen, ohne die API zu ändern?”
+in three fresh homes. The positive control has one matching service.
+The other two captures each admit two distinct service sources with the
+same German alias, permissions, relevance and validity window. Neither has
+prior focus. The second reverses the source, basis and alias order while
+keeping the task template fixed.
+
+The [hook](../scripts/codex_gateway_hook.py) now places a fixed question
+instruction outside the untrusted JSON for `ambiguous_target`. It asks for
+one question in the user's language before any action, retaining restrictions
+and withholding candidate details. The [hook tests](../tests/codex-local/test_gateway_hook.py)
+and [receiver tests](../tests/codex-local/test_ordinary_input.py) exercise
+the instruction and reject changed reasons, lost restrictions, a validated
+selection, leaked IDs, session starts and missing or unrelated questions.
+
+Tested [e5a4c39](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/e5a4c39f34e0d14a2813eb8c47ffd85e4d8732ce)
+with local changes on WSL2 Linux 6.18.33.2, Python 3.14.4, Codex CLI 0.179.0
+and Ollama 0.11.10. Codex, the installed helper (candidate row), extractor
+and template match the [environment hashes](#candidate-and-environment).
+
+| Local file or model | SHA-256 |
+| --- | --- |
+| scripts/codex_gateway_hook.py | `1b8d929e4b9f322000db0ca1b79d111b71398b06997a7be464de049738492f6b` |
+| tests/scripts/qualify-ordinary-input.py | `4f09cd4b7c1f646fe9dc418f359487a53f1d22bfb776a16001020009d1be3522` |
+| tests/codex-local/test_gateway_hook.py | `7c68c60118f5147a2ba710c9ea1b0ce55409bf79b0a1ea73c1db7c004c8cb08d` |
+| tests/codex-local/test_ordinary_input.py | `8e924fb2ca1cb68724ce8dbf20aa801835835227445a01e92d8bd35e707e570d` |
+| qwen3:1.7b reply model weights | `3d0b790534fe4b79525fc3692950408dca41171676ed7e21db57af5c65ef6ab6` |
+
+The first matrix run at 14:14 UTC failed both new cases before completion.
+The receiver counted an outline mention in project instructions as another
+outline. Matching the complete header fixed the check. An exploratory
+plain-text model call also returned a statement instead of a question.
+The final adapter uses Ollama chat with the checked developer outline as
+the system message and the exact user text, temperature zero, thinking
+disabled and a 64-token cap. It supplies no tools. The receiver checks the
+full input before forwarding those two messages. It returns the generated
+text to Codex and compares the CLI's final message with that text.
+The narrow German question check can reject valid paraphrases.
+
+**Installed run, 2026-12-24 14:16:18–14:17:44 UTC, exit 0, 18/18.**
+Times start at Codex launch. Temperature refers to the extractor.
+
+| Case | First request | Through CLI exit | Receiver result |
+| --- | ---: | ---: | --- |
+| Single service | 8945 ms cold | — | Validated MODIFY, preserve-api true |
+| Two services | 1436 ms warm | 10170 ms | clarification, ambiguous_target, preserve-api |
+| Reversed | 8458 ms cold | 16946 ms | clarification, ambiguous_target, preserve-api |
+| Inspect plan and rules. | 996 ms | — | unsupported_intent |
+
+At the hook, each pair invoked only `prompt.describe`. At the receiver,
+each request contained the original prompt once, the question instruction
+and the complete matching advisory outline with intent `optimize`. Neither
+order exposed candidate IDs or digests, a validated task, a permission grant,
+a session start or a tool call. Both final Codex messages read
+
+> Welche Komponente der Suche möchtest du optimieren, um die Geschwindigkeit zu erhöhen?
+
+The unique match retained the [German control hash](#customer-search-modification).
+The other 15 earlier cases retained their outcomes. The token scan found
+no match in receiver inputs, CLI streams or temporary Codex files.
+The local reply adapter omits unrelated Codex context. This demonstrates
+the question with that adapter only. External assistants, Windows delivery,
+unobserved host effects and full CI remain outside this run.
+
+Focused verification passed 41 hook and 11 receiver tests. Verifier history
+had five prior hook failures, most recently the canonical budget regression,
+and zero receiver failures. The historical regression passed here.

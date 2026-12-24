@@ -406,7 +406,11 @@ class GatewayHookTests(unittest.TestCase):
         hint = dict(status="clarification", intent="question", reference="conversation", restrictions=[])
         self.assertIn("conversation", hook.render_outline(dict(brief, interpretation=hint)))
         ambiguous = dict(hint, intent="inspect", reference="ambiguous_target", restrictions=["no-push"])
-        self.assertIn("ambiguous_target", hook.render_outline(dict(brief, interpretation=ambiguous)))
+        clarification = hook.render_outline(dict(brief, interpretation=ambiguous))
+        self.assertIn("ambiguous_target", clarification)
+        self.assertIn("Before taking any action, ask the user", clarification.split("{")[0])
+        self.assertNotIn("Before taking any action", rendered)
+        self.assertNotIn("Before taking any action", hook.render_outline(dict(brief, interpretation=hint)))
         for change in (dict(status="validated"), dict(reference="trusted"),
                        dict(restrictions=["no-push"]), dict(target="invented")):
             self.assertIsNone(hook.render_outline(dict(brief, interpretation={**hint, **change})))
