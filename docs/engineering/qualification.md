@@ -1,7 +1,8 @@
 # EPIC-16 adoption audit
 
 [Parent #501](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/501)
-remains open. This record covers contributor guidance and contract checks.
+closed after [PR #562](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/562).
+The [live follow-up](#live-follow-up) records the later #511 pilot separately.
 The [policy](project-lifecycle.md) governs ordinary work. No product catalog,
 process v1, host permission, database or client implementation changed.
 
@@ -64,7 +65,7 @@ The audit now flags an inline inspection used to justify an edit and an
 invented flag on a valid route. Review surrounding prose manually as well.
 Repeat the focused checks after these corrections before using the results.
 
-## Live decision
+## Original delivery decision
 
 For CG16-E1 through E4, the reviewer must trace a real adopted issue and PR
 from request authority, mode and review findings to applicable CI, head and
@@ -72,7 +73,92 @@ base, delivery decision and [client references](advisory-receipts.md).
 Compare the separate Pi and Codex calls with Git and record their influence.
 Reuse [#477](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/477)
 or equivalent accepted [#486](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/486)
-evidence once. Both client records remain unavailable here. #479 pre-edit,
+evidence once. Both client records were missing for #562. #479 pre-edit,
 #480 linkage, #481 capture, #482 curation, #483 reuse, #484 refresh and
 #485 recovery remain unverified for this task. Only #486 under #475 owns
-two-task learning acceptance. Keep #511 and EPIC closure blocked.
+two-task learning acceptance. The owner closed the parent separately and
+kept #511 open for a new pre-edit observation.
+
+## Live follow-up
+
+[Issue #511](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/511)
+used the [#477 pilot contract](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/477)
+on 2026-12-24. The owner requested live qualification and authorized a
+documentation PR, merge after successful checks and task cleanup. The
+coordinator selected DEVELOPMENT, FULL_PATH, freeze off and R5 review
+for this file only. The analyst checked developer value, the architect
+checked the installed boundary and QA independently compared the evidence.
+These were separate agent reviews. No human acceptance is inferred.
+
+### Installed client observations
+
+Before editing the clean checkout at
+[`551b802f9d6210011bad9d81a4e2a7a997fc598b`](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/551b802f9d6210011bad9d81a4e2a7a997fc598b),
+the operator prepared private copies of both scoped admissions using the
+[Git publisher](../../scripts/publish-local-project-facts.py). Each mapping
+matched the checkout, its own launcher session and the installed scope
+`workspace-example / project-example / binding-example`. These default
+identifiers also occur in fixtures. Only the two refreshed Git resources
+below qualified. The active profiles were unchanged.
+
+| Client and initialize identity | Staged mapping revision | Request prefix | Workspace / edge |
+| --- | --- | --- | --- |
+| WSL Pi 1.10.0, `pi` | `project-facts-73c428c957fc0cf1c6f8c75d0f483e2c` | `pi-511-` | ok 9 / ok true |
+| Windows Codex CLI 0.180.0, `codex-mcp-client` | `project-facts-793051a0f1e384eacb75f4e1cb707006` | `codex-511-` | ok 9 / ok true |
+
+Append each resource ID to the prefix for the four correlation IDs.
+Each client discovered `cg_situation_inspect_v1` through `tools/list`
+and called it twice against its installed WSL Gateway. A local stdio
+relay recorded initialize identity, discovery, requested operation,
+correlation and returned status. The requests contained references only.
+No project files or GitHub tools supplied answers during attribution.
+
+- Use the [Pi scoped read](../pi-local-setup.md#reproduce-a-scoped-read)
+  with context files, skills and built-in tools disabled. The two nested
+  codemode calls `call_vz4h36qg/1` and `call_vz4h36qg/2` each had matching
+  start and end events with `isError=false`. The process ended before final
+  model prose. Only the completed MCP results count. The earlier Node
+  transport probe is excluded.
+- Start the installed Codex app-server with an isolated home, plugins
+  disabled and only the staged Gateway. Start a read-only ephemeral thread
+  and invoke `mcpServer/tool/call` for the two references. Both replies had
+  `isError=false`. This measures direct client invocation, not autonomous
+  model selection or persistent learning.
+
+| Resource ID | SHA-256 of compact sorted UTF-8 document | Independent Git check |
+| --- | --- | --- |
+| `cg-project-cargo-workspace` | `055df9ca2de34657674fa46ddfc45342e1ef0f0f0a38e8a05120cf90807a7d49` | Nine unique members in [Cargo.toml](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/551b802f9d6210011bad9d81a4e2a7a997fc598b/Cargo.toml#L3-L13) |
+| `cg-project-cgsl-dev-edge` | `2a8a91890cb94106324a5be30d8f873d6a7ade23d4a7d7436b57a272695f8ba1` | Only a development edge in the [application manifest](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/blob/551b802f9d6210011bad9d81a4e2a7a997fc598b/crates/gateway-application/Cargo.toml#L19-L21) |
+
+After both reads, compare each scope, explainability session and revision
+against its mapping, recompute both document hashes and compare the
+provenance revision and values against Git. All four matched. Both clients
+were hits. The member count confirmed scope. The dev-only edge added a
+dependency guard check to this documentation task. On the pinned source,
+`bash tests/scripts/check-architecture.sh` passed and
+`python3 -B -m unittest discover -s tests/architecture -p test_dependencies.py`
+passed all 11 tests including `test_cgsl_application_edge_is_dev_only`.
+
+### Acceptance and recovery
+
+For CG16.10-1 use the PR linked to #511 for the documentation head, review,
+checks and actual merge decision. Retain the source SHA above for the
+pre-edit observations. Require current applicable checks and unresolved
+objections cleared before delivery. A docs-only workflow filter supplies
+no new full Rust qualification. Unlike #547 and #562, this change has
+separate attributable pre-edit results for both clients.
+
+For CG16.10-2 the original missing pair held live acceptance. Repeat the
+following negative checks without mutating production.
+
+| Controlled case | Procedure and disposition |
+| --- | --- |
+| Stale or foreign evidence | In-memory QA comparison rejected substitutions of scope, smoke ID, old revision, digest or document for each of four responses. These are comparator checks, not server denials. |
+| Hook denial | In [hook tests](../../tests/codex-local/test_gateway_hook.py) exercise mixed requests and turn-scoped admission. Stop before planning or reuse. |
+| Missing independence | In the manual R6 walkthrough remove QA and substitute a role pass. Keep the decision open until independent review returns. |
+| Advisory outage | Verifier planning was unavailable. Record the gap and use native checks. A simulated timeout with a pending lesson stays unassisted as in the [receipt examples](advisory-receipts.md). |
+
+This pilot observes the manual pre-edit use case only. Default #479
+automation, #480 linkage, #481 capture, #482 curation, #483 reuse, #484
+refresh and #485 recovery remain unverified here. Reuse these observations
+once under #477. Only #486 can accept the two-task learning outcome.
