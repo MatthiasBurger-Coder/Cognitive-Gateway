@@ -8,8 +8,16 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = "docs/engineering/project-lifecycle.md"
-SKILLS = sorted(path.relative_to(ROOT).as_posix()
-                for path in ROOT.glob(".agents/skills/*/SKILL.md"))
+SKILLS = [
+    f".agents/skills/{name}/SKILL.md"
+    for name in (
+        "github-sub-issues",
+        "hardening-workflow",
+        "rca-three-amigos-resolution",
+        "root-cause-analysis",
+        "three-amigos-requirement-gatekeeper",
+    )
+]
 spec = importlib.util.spec_from_file_location("gateway_hook", ROOT / "scripts/codex_gateway_hook.py")
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
@@ -26,14 +34,18 @@ def audit_examples(path, source):
         for example in [line.strip(), *re.findall(r"`([^`]+)`", line)]:
             match = hook.TRIGGER.match(example)
             if match and example[match.end():].strip():
+                if example != line.strip():
+                    yield f"{path}:{number} isolate inspection examples on their own line"
                 try:
                     hook.parse_task(example[match.end():].strip())
                 except hook.Blocked as exc:
                     yield f"{path}:{number} {exc}"
             if example.startswith("python3 -B .agents/capabilities/resolver.py "):
-                route = example.split()[3]
-                if route not in known and not route.startswith("-") and route != "<skill-name>":
-                    yield f"{path}:{number} unknown route {route}"
+                # Contributor entries only select routes. Pin and activation
+                # commands belong in the separate resolver operator guide.
+                for arg in example.split()[3:]:
+                    if arg not in known and arg not in {"<skill-name>", "--read-only", "--offline"}:
+                        yield f"{path}:{number} unsupported selection argument {arg}"
 
 
 class LifecycleTests(unittest.TestCase):
@@ -51,8 +63,10 @@ class LifecycleTests(unittest.TestCase):
 
     def test_examples_reject_edits_and_invented_routes(self):
         bad = "CG: Ändere das README\npython3 -B .agents/capabilities/resolver.py auto-merge"
+        bad += "\nRun `CG: Abhängigkeiten` then edit README."
+        bad += "\npython3 -B .agents/capabilities/resolver.py intake --auto-merge"
         errors = list(audit_examples("guide.md", bad))
-        self.assertEqual([error.split()[0] for error in errors], ["guide.md:1", "guide.md:2"])
+        self.assertEqual([error.split()[0] for error in errors], [f"guide.md:{n}" for n in range(1, 5)])
 
     def test_inspection_triggers_and_documented_requests(self):
         root = read("AGENTS.md").split("For ordinary prompts")[0]
@@ -64,11 +78,19 @@ class LifecycleTests(unittest.TestCase):
         examples = [line for line in read("docs/codex-gateway-hook.md").splitlines()
                     if hook.TRIGGER.match(line)]
         self.assertTrue(examples)
-        self.assertEqual(list(audit_examples("hook", "\n".join(examples))), [])
+        for number, line in enumerate(read("docs/codex-gateway-hook.md").splitlines(), 1):
+            if hook.TRIGGER.match(line):
+                with self.subTest(line=number):
+                    self.assertEqual(list(audit_examples("hook", line)), [])
 
     def test_local_references(self):
         for path in [POLICY, "docs/engineering/advisory-receipts.md",
-                     "AGENTS.md", ".agents/AGENTS.md", *SKILLS]:
+                     "AGENTS.md", ".agents/AGENTS.md", "docs/engineering/qualification.md",
+                     "docs/declarative-quality-gates.md", "docs/codex-gateway-hook.md",
+                     "docs/README.md", "README.md", "docs/three-amigos-skill-validation.md",
+                     ".agents/skills/three-amigos-requirement-gatekeeper/references/repository-checks.md",
+                     ".agents/skills/rca-three-amigos-resolution/references/resolution-record.md",
+                     *SKILLS]:
             for link in re.findall(r"\]\(([^)]+)\)", read(path)):
                 if "://" in link:
                     continue

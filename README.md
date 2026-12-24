@@ -117,29 +117,24 @@ The same commands can be run without installation through Cargo with
 `cargo run --bin cg-registry -- <command>`, but the installation flow above
 makes `cg-registry` directly resolvable from the shell.
 
+## Build and quality
+
 For ordinary development follow the [project lifecycle](docs/engineering/project-lifecycle.md)
 and its [verification and delivery rules](docs/engineering/project-lifecycle.md#verification-and-delivery).
 Explicit inspections end at the current-turn hook boundary.
 
-## Build and quality
-
-Run the complete declarative v0.1 gate from the repository root:
+Before running the complete gate on Linux, provision the
+[required tools, Python packages and disposable PostgreSQL host](docs/declarative-quality-gates.md#run-the-complete-gate).
+Run from the repository root.
 
 ```bash
 python3 tests/scripts/quality-gate.py
 ```
 
-Requires Bash, Python 3.11+, Git, Rust with `rustfmt`, `clippy` and
-`llvm-tools-preview`, and `cargo-llvm-cov`. The command runs every workspace
-and architecture test, the CLI installation/replay checks and all established
-95% coverage gates. It retains logs, coverage reports, external-project proof
-and a machine-readable summary under `target/release-evidence/`.
-
-[Quality gates and the release checklist](docs/declarative-quality-gates.md)
-describe evidence review and focused commands. The `Rust Quality` GitHub
-Actions workflow runs the same command and uploads evidence on success or
-failure. Markdown-only pushes and pull requests skip this workflow; manual
-`workflow_dispatch` runs remain available. A green gate qualifies the tested revision for release review.
+[CI verification](docs/declarative-quality-gates.md#assess-ci-evidence)
+splits the manifest across four shards and validates their combined evidence.
+Root README.md changes trigger Rust Quality even in Markdown-only PRs.
+Formatting runs separately. A filtered workflow supplies no release evidence.
 
 ## Documentation
 

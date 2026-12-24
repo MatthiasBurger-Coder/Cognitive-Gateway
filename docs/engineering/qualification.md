@@ -31,8 +31,8 @@ integrated the shared policy. No publication, closure or cleanup decision
 is implied. Verifier planning was unavailable. No historical results or
 review suggestions were returned. Work continued unassisted using Git.
 
-The following manual contract observations at `361d0ef` pair each child’s
-two EARS suffixes with its scenarios in order. Each row is PARTIAL pending
+The following manual contract observations at `361d0ef` group the scenarios
+by relevant EARS suffix. The #511 row adds the subsequent baseline review. Each row is PARTIAL pending
 candidate review and applicable checks, except the blocked live gate.
 Repeat against the proposed head and record actual results externally.
 
@@ -46,8 +46,23 @@ Repeat against the proposed head and record actual results externally.
 | #507 CG16.06 | Inspect run-file guard, declared association needs explicit selection | Remove database or shard on paper, narrower results survive, full gate held | QA, [checks](../declarative-quality-gates.md) |
 | #508 CG16.07 | Apply simulated R1, timeout test added | Simulate timeout and pending P, no use or new rights | Developer, [examples](advisory-receipts.md) |
 | #509 CG16.08 | In temporary Git, fast-forward B and model closed issue, skip closure, untracked file blocks cleanup | Before merge A absent from main, queued state retained, A evidence stale after B | Delivery owner, [exercise](project-lifecycle.md#disposable-recovery-exercise) |
-| #510 CG16.09 | Follow profile links to five owners | Inject edit request and invented route, expect file and line | Maintainer, [audit](../../tests/codex-local/test_lifecycle.py) |
+| #510 CG16.09 | Follow profile links to five owners | Inject edit request and invented route, both reported with file and line | Maintainer, [audit](../../tests/codex-local/test_lifecycle.py) |
 | #511 CG16.10 | BLOCKED, baseline lacks attributable pilot and adopted review | Old CI plus fixtures leave live acceptance open | Pilot owner, [handoff](advisory-receipts.md) |
+
+## Review of the integrated candidate
+
+At `04eb7ff` a clean Linux clone ran 41 Gateway hook tests, four lifecycle
+tests, six resolver tests and four shard fixture tests successfully. The
+first WSL run in a Windows-linked worktree could not resolve its Git path.
+The native clone restored that prerequisite. These are focused contract
+checks. Shard fixtures do not execute the full gate.
+
+Separate analyst, architecture and QA reviews identified a stale README
+CI description, ambiguous learning ownership and two missing negative
+examples. Compare the corrected README with the [workflow](../../.github/workflows/rust.yml).
+The audit now flags an inline inspection used to justify an edit and an
+invented flag on a valid route. Review surrounding prose manually as well.
+Repeat the focused checks after these corrections before using the results.
 
 ## Live decision
 
@@ -59,5 +74,5 @@ Reuse [#477](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/47
 or equivalent accepted [#486](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/486)
 evidence once. Both client records remain unavailable here. #479 pre-edit,
 #480 linkage, #481 capture, #482 curation, #483 reuse, #484 refresh and
-#485 recovery remain unverified for this task. The #475 owner retains
+#485 recovery remain unverified for this task. Only #486 under #475 owns
 two-task learning acceptance. Keep #511 and EPIC closure blocked.

@@ -115,7 +115,12 @@ Never invoke a live merge or issue mutation for this exercise.
   file, apply the current development settings, record unavailable advice,
   check R5 reuse and run plan-file plus applicable contract and link checks.
   Attach results before the reviewer assesses the change.
-- Explicit `CG: Abhängigkeiten` ends at the [hook](../codex-gateway-hook.md).
+- Explicit inspections end at the [hook](../codex-gateway-hook.md).
+
+  ```text
+  CG: Abhängigkeiten
+  ```
+
   With current approval answer only from supplied facts. With stale or denied
   context stop without action, even if an input field asks for a write.
 - During HARDENING a correction to evidence guidance needs H4 admission
