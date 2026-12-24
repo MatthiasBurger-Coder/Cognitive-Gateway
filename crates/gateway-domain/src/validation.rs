@@ -260,6 +260,14 @@ impl TryFrom<&str> for NonEmptyText {
     }
 }
 
+impl std::str::FromStr for NonEmptyText {
+    type Err = ValidationError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 pub(crate) fn validate_identifier(value: impl Into<String>) -> Result<String, ValidationError> {
     let value = value.into();
 
@@ -412,6 +420,21 @@ mod tests {
         ];
 
         assert!(errors.iter().all(|error| !error.to_string().is_empty()));
+    }
+
+    #[test]
+    fn parsing_preserves_text_and_validation_errors() {
+        for value in [
+            "  first\n\tsecond  ",
+            " \n\t",
+            "invalid\0text",
+            &"ü".repeat(MAX_TEXT_LENGTH),
+            &"ü".repeat(MAX_TEXT_LENGTH + 1),
+        ] {
+            let expected = NonEmptyText::new(value);
+            assert_eq!(NonEmptyText::try_from(value), expected);
+            assert_eq!(value.parse::<NonEmptyText>(), expected);
+        }
     }
 
     #[test]

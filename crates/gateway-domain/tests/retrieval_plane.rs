@@ -1000,20 +1000,34 @@ fn token_estimates_never_promote_unknown_or_approximate_counts_to_exact() {
 
 #[test]
 fn source_and_strategy_decoding_has_no_unknown_fallback() {
-    for value in ["DOCUMENT", "VECTOR_INDEX", "GRAPH", "MEMORY"] {
-        assert!(RetrievalSourceKind::try_from(value).is_ok());
+    for (value, kind) in [
+        ("DOCUMENT", RetrievalSourceKind::Document),
+        ("VECTOR_INDEX", RetrievalSourceKind::VectorIndex),
+        ("GRAPH", RetrievalSourceKind::Graph),
+        ("MEMORY", RetrievalSourceKind::Memory),
+    ] {
+        assert_eq!(RetrievalSourceKind::try_from(value), Ok(kind));
+        assert_eq!(value.parse::<RetrievalSourceKind>(), Ok(kind));
     }
-    for value in ["LEXICAL", "SEMANTIC", "GRAPH_TRAVERSAL", "MEMORY_RECALL"] {
-        assert!(RetrievalStrategyKind::try_from(value).is_ok());
+    for (value, kind) in [
+        ("LEXICAL", RetrievalStrategyKind::Lexical),
+        ("SEMANTIC", RetrievalStrategyKind::Semantic),
+        ("GRAPH_TRAVERSAL", RetrievalStrategyKind::GraphTraversal),
+        ("MEMORY_RECALL", RetrievalStrategyKind::MemoryRecall),
+    ] {
+        assert_eq!(RetrievalStrategyKind::try_from(value), Ok(kind));
+        assert_eq!(value.parse::<RetrievalStrategyKind>(), Ok(kind));
     }
-    assert_eq!(
-        RetrievalSourceKind::try_from("vendor-db"),
-        Err(RetrievalError::UnsupportedSource)
-    );
-    assert_eq!(
-        RetrievalStrategyKind::try_from("fallback"),
-        Err(RetrievalError::UnsupportedStrategy)
-    );
+    for value in ["vendor-db", "graph", " MEMORY"] {
+        let expected = Err(RetrievalError::UnsupportedSource);
+        assert_eq!(RetrievalSourceKind::try_from(value), expected);
+        assert_eq!(value.parse::<RetrievalSourceKind>(), expected);
+    }
+    for value in ["fallback", "semantic", "LEXICAL "] {
+        let expected = Err(RetrievalError::UnsupportedStrategy);
+        assert_eq!(RetrievalStrategyKind::try_from(value), expected);
+        assert_eq!(value.parse::<RetrievalStrategyKind>(), expected);
+    }
     let mut b = batch();
     b.results[0].score = -1;
     assert_eq!(
