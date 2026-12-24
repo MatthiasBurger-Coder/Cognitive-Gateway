@@ -56,3 +56,22 @@ Link to authorized issue, PR and CI records. Never publish secrets or raw prompt
 - For missing, disputed or stale mandatory evidence hold the affected transition.
   Record the next owner, missing fact and recovery check. Reopen on new facts
   and reassess dependent decisions. Silence never resolves a veto.
+
+## Completion matrix
+
+Use the [gatekeeper matrix](../../.agents/skills/three-amigos-requirement-gatekeeper/SKILL.md)
+with OPEN for pending work, BLOCKED for unmet prerequisites, PARTIAL for
+incomplete evidence and VERIFIED only at the required level on this candidate.
+Reference #480 session linkage and #484 fact refresh by record ID or mark
+each unavailable. Neither replaces source checks.
+
+Illustrative CONTRACT rows for the same change A (simulated, no acceptance).
+
+| EARS | Scenario and risk | Entry and owner | State | Candidate and change | Procedure and expected | Observed and source | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CG16.02-1 | Ordinary planning, accidental admission | Root instructions, maintainer | Freeze off | A, [mode](../../.agents/AGENTS.md) | Read mode and FULL_PATH, expect development | DEVELOPMENT in [settings](../../.agents/AGENTS.md), independent review pending | PARTIAL |
+| CG16.02-2 | Stale hook, unauthorized action | Prompt boundary, QA | Current decision missing | A, [routing](../../AGENTS.md) | Trace previous-turn context, expect stop before tools | No live observation, [contract](../codex-gateway-hook.md) only | OPEN |
+
+If B replaces A, QA marks CG16.02-2 BLOCKED for any required A-only
+report, records B as the target and requests the corresponding check on B.
+Reassess CG16.02-1 separately against B before carrying any evidence forward.

@@ -181,8 +181,14 @@ services, ports, contracts and evidence paths. Reconcile all child criteria
 against the full parent. Record execution scope, substitutions and source
 bindings for every report.
 
-| ID | Requirement/source and example IDs | Production path/owner | Dependencies and actual state | Implementation evidence | Verification and required evidence level | Status |
-| --- | --- | --- | --- | --- | --- | --- |
+| EARS ID and source | Gherkin scenario and risk | Actual entry point and verification owner | Dependencies and state | Candidate and implementation link | Procedure, required level and expected outcome | Observed result and evidence link | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+Keep one row per criterion and scenario in the durable work record. Plan
+observable outcomes and owners before editing. On a head change identify
+affected IDs, retain previous results as history and withhold VERIFIED
+until evidence applies to the new candidate. See the
+[worked example](../../../docs/engineering/project-lifecycle.md#completion-matrix).
 
 Use `OPEN`, `BLOCKED`, `PARTIAL` or `VERIFIED` for matrix status. Assign
 `VERIFIED` only when verification actually ran for the exact criterion scope
