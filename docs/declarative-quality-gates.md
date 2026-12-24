@@ -46,34 +46,76 @@ runtime or deployment permissions change.
 | Partial Rust staging | test_rustfmt_reads_index | Reject unformatted staged Rust until restaged |
 | Workspace | cargo fmt --all --check | Clean with CI toolchain |
 
+## Select checks for ordinary development
+
+Use the [project lifecycle](engineering/project-lifecycle.md) and
+[verifier contract](codex-gateway-hook.md) in a trusted checkout. Record
+previous failures separately from results for the current candidate.
+
+1. For each changed file run `python3 scripts/codex_verify.py plan-file PATH`
+   from the root. Validate any `review_files` against actual callers even
+   when no suite matches. Combine plans and avoid duplicate runs.
+2. With one suitable observed association (`executed`), use
+   `python3 scripts/codex_verify.py run-file PATH`. For declared, absent
+   or ambiguous matches, choose the relevant suite explicitly with
+   `python3 scripts/codex_verify.py run PACKAGE SUITE` for Cargo integration
+   or `python3 scripts/codex_verify.py run python:GROUP test_NAME` for unittest.
+   Append `--for PATH` to an explicit run only to declare a covered file
+   the verifier cannot observe. This declaration cannot establish execution.
+3. If planning or memory is unavailable, record the gap and run authorized
+   native checks. If execution may already have started, reconcile the process,
+   logs and result before retrying. Record #480 session linkage separately
+   when available.
+4. Keep targeted results scoped to the checks run. For integration evidence,
+   identify the actual services and exercised boundaries. If PostgreSQL is
+   missing, retain targeted passes and mark dependent checks and full
+   qualification BLOCKED until the environment owner restores the test host.
+
 ## Run the complete gate
+
+Use Linux with Bash, Git, Python 3.11+, stable Rust, Docker, bubblewrap
+and libseccomp2. Provision dependencies and images before offline use.
 
 ```sh
 rustup component add rustfmt clippy llvm-tools-preview
-cargo install cargo-llvm-cov --locked
+cargo install cargo-llvm-cov --version 0.9.1 --locked
+python3 -m pip install -r tests/contracts/requirements.txt coverage==7.15.2
 python3 tests/scripts/quality-gate.py
 ```
 
-Run from a checkout with Bash, Git, Python 3.11+ and the Rust toolchain installed.
-Install offline contract-validation dependencies with
-`python3 -m pip install -r tests/contracts/requirements.txt` before running the gate.
-Start the local PostgreSQL service with `./operations/postgres/start.sh` before a
-local full gate run. The daemon coverage step executes the CG-22 database
-integration test; CI provides an isolated PostgreSQL service automatically.
-No provider, LLM, database or runtime service is needed. Cargo may need network
-access to fetch dependencies; after provisioning, the core tests run locally.
-`--output <new-directory>` chooses the evidence location; existing directories
-are refused. There is no skip or reduced-threshold option. The runner invokes
-the ordered commands in [quality-gates.json](../tests/scripts/quality-gates.json).
-The [Rust Quality workflow](../.github/workflows/rust.yml) runs the same manifest
-on pull requests, main pushes and manual dispatch. Four jobs run their assigned
-gates in manifest order with separate checkouts, PostgreSQL hosts and coverage
-caches. Gates that read earlier artifacts run in the same job as their producers.
-The final `quality` check requires all four jobs and matches their reports,
-source hashes, commands, logs and artifact hashes to the current checkout. It
-publishes one complete evidence bundle in manifest order. CI keeps the individual
-job bundles for inspecting failures. The default local command runs the whole
-manifest in one process.
+The [runner](../tests/scripts/quality-gate.py) starts a
+[disposable PostgreSQL host](../tests/scripts/cognitive-test-host.py)
+for each local full run and each CI shard. Docker must be able to start
+the image (default `postgres:16`, configurable via `CG_COGNITIVE_TEST_POSTGRES_IMAGE`).
+The host applies migrations, binds to loopback and supplies temporary credentials.
+CI also provisions a separate PostgreSQL 18 service per shard and runs extra
+migration and TLS checks in foundation. Active development database readiness
+belongs to #476. Running the persistent service startup script would migrate
+that database and is unnecessary for this gate.
+
+The default command runs the complete [manifest](../tests/scripts/quality-gates.json)
+in order. `--output <new-directory>` chooses a fresh evidence location.
+A diagnostic subset cannot qualify the complete manifest.
+
+## Assess CI evidence
+
+- [Repository formatting](../.github/workflows/format.yml) covers all PRs,
+  main pushes and manual runs, including documentation changes.
+  [Rust Quality](../.github/workflows/rust.yml) filters out Markdown-only
+  PRs and main pushes unless root `README.md` changed. Manual dispatch is
+  available. A filtered workflow supplies no full qualification evidence.
+- Require successful `foundation`, `application`, `models` and `connectors`
+  shards for full CI qualification. Each runs its assigned manifest commands
+  in order with producers and consumers together. The final `quality` job
+  requires all four jobs to succeed and runs `quality-gate.py --collect`
+  with the downloaded bundles and a fresh output directory. It checks revision,
+  worktree, source hashes, toolchain, command inventory, logs and artifact
+  hashes before combining results in manifest order.
+- QA records the PR head, base, tested revision and run attempt with artifact
+  links. Check formatting, stable Rust and RC1 separately when required.
+  If a required shard or aggregate is missing, failed or stale, identify it,
+  hold full qualification and request current evidence from the CI owner.
+  Retain valid narrower results.
 
 The gate runs architecture and gate-failure regression tests, EPIC-04.02 offline
 versioned schema/fixture validation, formatting,
