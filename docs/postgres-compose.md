@@ -45,7 +45,20 @@ namespace. Keep the project name stable to reuse the same data volume.
 
 ## Migration and runtime credentials
 
-Use `start.sh` before first use and after upgrades. Direct Compose startup
+For an existing installation, first resolve the effective admission's
+`sessions.store_file` and compare the host, port, database and login with
+the running Compose service and its mounted volume. Keep passwords private.
+Check the installed client against the target revision on a restored copy.
+Stop if the target or client is uncertain. Both
+[`start.sh`](../operations/postgres/start.sh) and the
+[patterns CLI](../crates/gateway-daemon/src/declarative_cli/patterns_cli.rs)
+select `cognitive_gateway`. A session store can select another database on
+the same volume. For that case follow the [upgrade and recovery procedure](hard-07-migrations.md)
+and pipe [the migration job](../operations/postgres/migration.sh) to the
+owner's `psql -X -v ON_ERROR_STOP=1` with an explicit database. The login is
+cluster-wide but table grants and schema versions belong to each database.
+
+For the default database, use `start.sh` before first use and after upgrades. Direct Compose startup
 only starts the database. The script runs the [migration job](hard-07-migrations.md)
 and verifies the runtime login. Reserve `postgres.env` for administration.
 Use the separate mode-600 `postgres-runtime.env` for patterns and its password
@@ -113,3 +126,46 @@ responsibility of its owning store. Run the integration test with
 `./tests/scripts/test-postgres.sh`. `cg patterns --scope <project-scope> --json`
 inspects stored experience directly. The CLI does not write verified executions;
 callers use the Rust adapter after verifying a runtime outcome.
+
+## Development migration record · 2026-12-24
+
+For [#476](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/476)
+both Codex admissions selected the same dedicated session database on
+PostgreSQL 18.6. A comparison of the journal through the loopback endpoint
+and inside the Compose container confirmed the target on the project's
+`postgres_data` volume. The original login was the owner. The installed MCP
+binary lacked the v3 checks. The replacement came from a locked offline
+build of [7ead95b](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/7ead95bab4fbcb006bd7998af5713f37eafc78d9).
+The local launcher dropped the unsupported `--persistent-stdio` flag.
+The new server has a five-minute idle timeout. Existing clients need to
+reconnect to load the new binary.
+
+| Public schema | Before | After migration and scoped read | After repeat and restart |
+| --- | --- | --- | --- |
+| Schema version | absent | 3 | 3 |
+| Journals / sessions | 1 / 3 | 1 / 3 | 1 / 3 |
+| Consent keys | absent | 1 | 1 |
+| Memory entries / decisions | absent | 0 / 0 | 0 / 0 |
+| Verified executions | absent | 0 | 0 |
+
+With no other clients connected, the operator workflow used a protected
+custom-format dump and a single-transaction restore into a disposable
+cluster using the same image. The restored journal matched byte for byte.
+The explicit migration and a repeated run both supported scoped reads
+there. The isolated cluster was removed. The prior client, launcher,
+credentials and dump were retained outside Git for recovery.
+
+On the development store the restricted `cg_runtime` login read all six
+tables. It had no database CREATE or TEMP, schema CREATE, version writes,
+key updates or deletes, or journal deletes. The first scoped read initialized
+one 32-byte key. All six tables matched across a second migration and
+PostgreSQL restart. Fresh MCP processes launched through the Windows project configuration used
+[`session.inspect`](../tests/codex-local/test_sessions.py) to read all three
+existing sessions at revision 4. The journal remained at revision 12 with
+its original contents.
+
+The separate unversioned default database held 85 executions, 85 memory
+entries and 170 decisions of unverified origin. It was left unchanged.
+Keep qualification in disposable clusters. These checks establish session
+persistence only. They do not establish learning, default database readiness
+or full qualification.
