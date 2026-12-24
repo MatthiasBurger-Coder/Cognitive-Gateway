@@ -223,6 +223,15 @@ impl TryFrom<&str> for RetrievalSourceKind {
         }
     }
 }
+
+impl std::str::FromStr for RetrievalSourceKind {
+    type Err = RetrievalError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<&str> for RetrievalStrategyKind {
     type Error = RetrievalError;
     fn try_from(value: &str) -> Result<Self, Self::Error> {
@@ -233,5 +242,13 @@ impl TryFrom<&str> for RetrievalStrategyKind {
             "MEMORY_RECALL" => Ok(Self::MemoryRecall),
             _ => Err(RetrievalError::UnsupportedStrategy),
         }
+    }
+}
+
+impl std::str::FromStr for RetrievalStrategyKind {
+    type Err = RetrievalError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
     }
 }
