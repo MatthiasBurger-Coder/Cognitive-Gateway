@@ -1,0 +1,14 @@
+.git
+target
+.codex
+.pi
+.env*
+.idea
+.vscode
+**/__pycache__
+**/*.pem
+**/*.key
+**/*.env
+**/node_modules
+models/artifacts
+media

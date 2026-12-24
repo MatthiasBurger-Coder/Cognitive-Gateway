@@ -1,5 +1,7 @@
 # Codex local setup and operator runbook — EPIC-04.09 #244
 
+For the containerized Windows workflow see the [Docker Compose runbook](desktop.md).
+
 Historical evidence and removed review documents are linked to their archived Git
 revision. They are not current acceptance evidence. Generate fresh reports in an
 output directory or retain them as CI artifacts.

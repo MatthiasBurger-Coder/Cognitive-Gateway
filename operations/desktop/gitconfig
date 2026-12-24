@@ -1,0 +1,4 @@
+# The mounted Git database supplies history only. Hide host remotes and helpers.
+[core]
+    repositoryformatversion = 0
+    bare = false

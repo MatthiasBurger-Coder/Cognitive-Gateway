@@ -1,0 +1,142 @@
+name: ${CG_DESKTOP_ID:?Set CG_DESKTOP_ID to a unique checkout name}
+
+x-client: &client
+  image: ${CG_DESKTOP_ID}-client:local
+  pull_policy: never
+  build:
+    context: .
+    dockerfile: operations/desktop/Dockerfile
+    target: client
+  user: "1000:1000"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  network_mode: none
+  pids_limit: 128
+  mem_limit: 1g
+  cpus: 2
+  environment:
+    CG_WORKSPACE: ${CG_DESKTOP_ID}
+    CG_HOST_ROOT: ${CG_HOST_ROOT:?Set CG_HOST_ROOT to the absolute checkout path}
+    CG_CODEX_VERSION: ${CG_CODEX_VERSION:-0.180.0}
+  # Never project the whole checkout (in particular .env, .pi or host config).
+  volumes:
+    - ./.git:/workspace/.git:ro
+    - ./operations/desktop/gitconfig:/workspace/.git/config:ro
+    - ./Cargo.toml:/workspace/Cargo.toml:ro
+    - ./Cargo.lock:/workspace/Cargo.lock:ro
+    - ./crates:/workspace/crates:ro
+    - ./catalog:/workspace/catalog:ro
+    - ./schemas:/workspace/schemas:ro
+    - ./scripts:/workspace/scripts:ro
+    - ./examples:/workspace/examples:ro
+    - ./operations/codex:/workspace/operations/codex:ro
+  tmpfs:
+    - /tmp:mode=1777,size=256m
+    - /home/cg:uid=1000,gid=1000,mode=0700,size=128m
+    - /workspace/.codex:uid=1000,gid=1000,mode=0700,size=64m
+  healthcheck:
+    test: ["CMD-SHELL", "test -s /home/cg/ready && test \"$$(git rev-parse --verify HEAD)\" = \"$$(cat /home/cg/ready)\""]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+services:
+  hooks:
+    extends:
+      service: codex
+    command: [hooks]
+    volumes:
+      - decisions:/decisions
+  codex:
+    <<: *client
+    command: [codex]
+  pi:
+    <<: *client
+    profiles: [pi]
+    image: ${CG_DESKTOP_ID}-pi:local
+    build:
+      context: .
+      dockerfile: operations/desktop/Dockerfile
+      target: assistant
+    network_mode: bridge
+    command: [pi]
+    healthcheck:
+      disable: true
+  postgres:
+    image: postgres:18.6@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
+    network_mode: none
+    environment:
+      POSTGRES_DB: cognitive_gateway
+      POSTGRES_USER: cognitive_gateway
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+    secrets: [admin, runtime]
+    volumes:
+      - database:/var/lib/postgresql
+      - ./operations/postgres:/deploy/operations/postgres:ro
+      - ./crates/gateway-daemon/migrations:/deploy/crates/gateway-daemon/migrations:ro
+      - ./operations/desktop/migrate.sh:/deploy/migrate.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cognitive_gateway"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  verify:
+    extends:
+      service: codex
+    volumes:
+      - ./models/suites:/workspace/models/suites:ro
+      - ./tests:/workspace/tests:ro
+      - ./operations/desktop:/workspace/operations/desktop:ro
+      - ./compose.desktop.yaml:/workspace/compose.desktop.yaml:ro
+      - ./docs:/workspace/docs:ro
+      - ./README.md:/workspace/README.md:ro
+    profiles: [verification]
+    image: ${CG_DESKTOP_ID}-verify:local
+    build:
+      context: .
+      dockerfile: operations/desktop/Dockerfile
+      target: verifier
+    depends_on:
+      postgres:
+        condition: service_healthy
+    network_mode: service:postgres
+    secrets: [runtime]
+    environment:
+      CG_WORKSPACE: ${CG_DESKTOP_ID}
+      CG_CODEX_VERSION: ${CG_CODEX_VERSION:-0.180.0}
+      RUSTUP_TOOLCHAIN: "1.98.0"
+      CARGO_TARGET_DIR: /build
+    mem_limit: 6g
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /build:exec,uid=1000,gid=1000,mode=0700,size=4g
+      - /home/cg:uid=1000,gid=1000,mode=0700,size=128m
+      - /workspace/.codex:uid=1000,gid=1000,mode=0700,size=64m
+    pids_limit: 512
+    command: [verify]
+    healthcheck:
+      disable: true
+  worker:
+    profiles: [worker]
+    build:
+      context: .
+      dockerfile: services/cognitive-worker/Dockerfile
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 32
+
+volumes:
+  database:
+  decisions:
+secrets:
+  admin:
+    file: ${CG_SECRET_DIR:?Set CG_SECRET_DIR outside the checkout}/admin
+  runtime:
+    file: ${CG_SECRET_DIR}/runtime

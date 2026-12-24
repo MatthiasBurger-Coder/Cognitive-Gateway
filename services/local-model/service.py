@@ -418,9 +418,10 @@ def main():
     parser.add_argument('target', nargs='?')
     args = parser.parse_args()
     if args.operation == 'serve':
-        host = '0.0.0.0' if os.environ.get('CG_MODEL_PRIVATE_NETWORK') == '1' else '127.0.0.1'
+        ordinary = os.environ.get('CG_MODEL_ORDINARY_LOOPBACK') == '1'
+        host = '0.0.0.0' if not ordinary and os.environ.get('CG_MODEL_PRIVATE_NETWORK') == '1' else '127.0.0.1'
         try:
-            with ingress.Server((host, 8091), Handler) as server:
+            with ingress.Server((host, 18093 if ordinary else 8091), Handler) as server:
                 server.serve_forever()
         except (ValueError, OSError):
             raise SystemExit('model service configuration unavailable') from None

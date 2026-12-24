@@ -1,5 +1,7 @@
 # Cognitive Gateway
 
+For the containerized Windows workflow see the [Docker Compose runbook](docs/desktop.md).
+
 [![Watch the Cognitive Gateway trailer in English (41 seconds)](media/preview.jpg)](https://cdn.jsdelivr.net/gh/MatthiasBurger-Coder/Cognitive-Gateway@8fdc051b3286cfb52d7e87b3c6964a5ef27e0482/media/cognitive-gateway.mp4)
 
 Cognitive Gateway is a local, model-independent **AI Context & Agent Control Plane** between clients such as IDEs, CLI tools and CI/CD systems and one or more execution runtimes such as Codex, PraisonAI, local LLMs or cloud models.

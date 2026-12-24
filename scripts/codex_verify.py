@@ -7,8 +7,10 @@ import sys
 import codex_gateway_hook as gateway
 
 
-def main(args):
+def main(args, *, report_stage=None):
     try:
+        if report_stage:
+            report_stage("plan")
         if len(args) == 2 and args[0] in ("plan-file", "run-file"):
             plan = gateway.plan_for_file(args[1])
             action = args[0].removesuffix("-file")
@@ -37,6 +39,11 @@ def main(args):
         if args[0] == "run-file":
             extra = ["--observed", args[1], plan["association_source"]]
         cmd = gateway.verification_command("run", *plan["target"], *extra)
+        if report_stage:
+            report_stage("test")
+            # Arbitrary test diagnostics must not enter deployment logs.
+            return subprocess.run(cmd, cwd=gateway.ROOT, stderr=subprocess.DEVNULL,
+                                  check=False).returncode
         return subprocess.run(cmd, cwd=gateway.ROOT, check=False).returncode
     except (gateway.Blocked, OSError, ValueError, KeyError, subprocess.SubprocessError):
         print(

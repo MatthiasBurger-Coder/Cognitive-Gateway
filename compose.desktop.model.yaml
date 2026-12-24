@@ -1,0 +1,35 @@
+# Use after compose.desktop.yaml and compose.model.yaml, in that order.
+name: ${CG_DESKTOP_ID:?Set CG_DESKTOP_ID}
+services:
+  model-service:
+    ports: !reset []
+    environment:
+      CG_MODEL_ORDINARY_LOOPBACK: "1"
+      CG_MODEL_SUITE: /models/suites/ordinary-candidate-v1.json
+      CG_MODEL_ROUTES: infer
+      CG_MODEL_TOKEN_FILE: /run/private/token
+      CG_MODEL_TIMEOUT: "12"
+    tmpfs:
+      - /run/private:mode=0700
+    command: ["sh", "-ec", "install -m 600 /run/secrets/model_token /run/private/token && exec python service.py serve"]
+    volumes:
+      - qualified:/qualified
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18093/health', timeout=3)"]
+  hooks:
+    network_mode: service:model-service
+    # The existing private installer validates a user-owned cg-prompt copy.
+    tmpfs: !override
+      - /tmp:mode=1777,size=256m
+      - /home/cg:exec,uid=1000,gid=1000,mode=0700,size=128m
+      - /workspace/.codex:uid=1000,gid=1000,mode=0700,size=64m
+    depends_on:
+      model-service:
+        condition: service_healthy
+    environment:
+      CG_DESKTOP_ORDINARY: "1"
+    secrets: [model_token]
+    volumes:
+      - qualified:/qualified:ro
+volumes:
+  qualified:

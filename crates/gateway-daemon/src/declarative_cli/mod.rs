@@ -3,6 +3,11 @@ pub(crate) mod host_mapping;
 mod inputs;
 mod json_input;
 mod patterns_cli;
+
+/// Use the same restricted runtime account as pattern inspection.
+pub fn memory_database_config() -> Result<postgres::Config, &'static str> {
+    patterns_cli::database_config().map_err(|_| "database configuration unavailable")
+}
 mod pipeline;
 mod procedure_cli;
 mod promotion_cli;

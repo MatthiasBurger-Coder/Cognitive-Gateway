@@ -75,6 +75,9 @@ class IngressTests(unittest.TestCase):
                 with patch.dict(os.environ, CG_MODEL_PRIVATE_NETWORK=value):
                     service.main()
                     self.assertEqual(server.call_args.args[0], (host, 8091))
+            with patch.dict(os.environ, CG_MODEL_PRIVATE_NETWORK='1', CG_MODEL_ORDINARY_LOOPBACK='1'):
+                service.main()
+                self.assertEqual(server.call_args.args[0], ('127.0.0.1', 18093))
 
     def test_config(self):
         for key, value in [('CONCURRENCY', '0'), ('QUEUE', '-1'), ('ROUTES', 'other'),

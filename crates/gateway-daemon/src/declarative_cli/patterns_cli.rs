@@ -51,7 +51,7 @@ pub(super) fn inspect_database(options: &Options) -> Result<PatternReport, CliEr
     )
 }
 
-fn database_config() -> Result<postgres::Config, CliError> {
+pub(super) fn database_config() -> Result<postgres::Config, CliError> {
     let path = if let Some(path) = env::var_os("CG_POSTGRES_ENV_FILE") {
         PathBuf::from(path)
     } else {
