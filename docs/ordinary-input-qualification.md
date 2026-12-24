@@ -1,6 +1,11 @@
-# Installed Codex input evidence for [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519)
+# Installed Codex input evidence
 
-**Installed WSL qualification passed 13/13 after repair.** See the
+**Installed WSL passed 16/16** with the [customer-search extension](#customer-search-modification) for
+[#544](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/544).
+The original [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519)
+results below describe the earlier artifact-only matrix.
+
+The original installation passed 13/13 after repair. See the
 [final installed run](#installed-run-after-repair) and
 [RCA519 decision](incident-resolutions/RCA519.md). Earlier runs below
 document the incompatible installation. Parent
@@ -26,7 +31,9 @@ python3 tests/scripts/qualify-ordinary-input.py /absolute/path/to/codex
 ```
 
 Allow natural eviction between runs for independent cold samples.
-With `--installed`, every case uses the existing admission and helper.
+With `--installed`, the artifact cases use the existing admission and helper.
+Each customer-search case uses a private copy of that helper and a fresh
+service overlay. The installed admission and project aliases stay unchanged.
 The three worker faults still substitute temporary commands. The outage
 command runs the installed helper inside a network namespace. The default
 comparison uses the private candidate except for the baseline case.
@@ -206,3 +213,71 @@ suite passed in this run. New-file planning initially returned unavailable
 until the files existed. The final plans had no prior failures for the new
 tests. The rerun also passed the historical Rust bilingual regression.
 No release approval follows from these checks.
+
+## Customer-search modification
+
+For [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514)
+IR1, IR2, IR4 and IR6, the [runner](../tests/scripts/qualify-ordinary-input.py)
+uses a separate temporary Codex home per customer prompt. Each capture has
+one permitted service source, `customer-search`, two aliases and a ten-minute
+validity window. The fixture retains the installed INSPECT shape and output
+schema, replacing the target and recomputing the task pin. No sentence is
+approved. The real local Qwen service supplies the proposal.
+
+Tested [d072e49](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/d072e49db858779cfaf56842a12a633a1ff77876)
+with local qualification changes on WSL2 Linux 6.18.33.2, Python 3.14.4,
+Codex CLI 0.179.0 and Ollama 0.11.10. Codex and Qwen artifact and template
+hashes match the [environment table](#candidate-and-environment). The installed
+helper matches the candidate hash there and the hook matches the
+[repaired installation](#installed-run-after-repair).
+
+| Local file | SHA-256 |
+| --- | --- |
+| tests/scripts/qualify-ordinary-input.py | `2f7c30799ccc27e71dc77593af0de34b6a38d378bd84e175654b1103c9782206` |
+| tests/codex-local/test_ordinary_input.py | `6dab63ad782f4b4f07952923ba57cc02ff44c9be9d269fbcaeb2fc5e055f66f2` |
+
+An initial run during development at 11:31 UTC on 2026-12-24 matched all
+cases but failed the temperature requirement. Qwen was already resident.
+The three warm customer requests took 1613, 1486 and 1513 ms respectively.
+The final runner puts German first so natural eviction gives a cold MODIFY sample.
+
+**Installed run, 2026-12-24 11:38:16–11:39:08 UTC, exit 0, 16/16.**
+Times run from Codex launch to the first loopback Responses request.
+
+| Prompt | ms | First request |
+| --- | ---: | --- |
+| Kannst du die Suche in der Kundenliste beschleunigen, ohne die API zu ändern? | 4454 cold | MODIFY, preserve-api true |
+| Could you speed up customer search without changing the API? | 1323 warm | MODIFY, preserve-api true |
+| Please speed up customer search. | 1502 warm | MODIFY, empty inputs |
+
+Each user prompt appeared once. The receiver observed version 1.0,
+validated task schema 1.0, service ID `customer-search` and goal
+`improve-performance`. Both restricted requests had one Boolean input.
+At the hook, `prompt.describe` and `prompt.verify-delivery` were the only
+observed operations for these prompts. Verification accepted the original
+prompt and envelope. At the receiver, the complete public projection matched
+the verified version and outcome for each case. Both languages yielded SHA-256
+`b29231ca427393feab1285aa1e68ee3063548c7e2c1e3227706c3d191dd13e1f`.
+The control yielded
+`5ef2abdde52d5fb063a243e5f849aa7964795dd0f91b1d6bd9687c9d6e19327d`.
+
+The original 13 cases retained their outcomes and validated hashes.
+Warm INSPECT latencies were 1483, 1173, 1201 and 1311 ms in the order
+shown in the [earlier run](#installed-run-after-repair). Question, ambiguity
+and injection took 1058, 1085 and 984 ms. Stale scope and replay took
+1068 and 967 ms. Outage, deadline, oversized reply and oversized input
+took 538, 17532, 501 and 497 ms.
+
+No private proof, session start, permission grant or action was observed
+at the instrumented boundaries. The token scan found no match in receiver
+inputs, CLI streams or temporary Codex files. The loopback provider ended
+each request before completion. This run covers synthetic service evidence
+and first-request delivery only. It does not establish downstream behavior,
+all host side effects, Windows delivery, full CI or release readiness.
+
+The [receiver regression tests](../tests/codex-local/test_ordinary_input.py)
+passed 9/9. They mutate synthetic receiver messages, including a numeric
+`1` substituted for Boolean `true`, and exercise failures even with a
+matching projection fingerprint. The verifier reported zero previous failures.
+These tests and the [candidate tests](../crates/gateway-daemon/tests/natural_language.rs)
+are separate from observations at the installed receiver.

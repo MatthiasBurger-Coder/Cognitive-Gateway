@@ -40,6 +40,87 @@ class ReceiverEvidence(unittest.TestCase):
     def test_lossless(self):
         self.assertIn("validated process", assess("plain", self.items, self.record))
 
+    def modification(self, case, *, change=None, suffix="", **record):
+        data = json.loads(
+            (TESTS / "fixtures/ordinary-prompt-v1/validated.json").read_bytes()
+        )
+        del data["binding"]
+        task = data["outcome"]["task"]
+        task["task_type"] = "MODIFY"
+        task["target"]["kind"] = "SERVICE"
+        task["target"]["reference"].update(id="customer-search", contract="cg.service")
+        task["goal"] = dict(
+            outcome="improve-performance", description="Improve performance"
+        )
+        if case != "customer_plain":
+            task["inputs"] = [
+                dict(
+                    role="preserve-api",
+                    value=dict(kind="LITERAL", value=dict(kind="BOOLEAN", value=True)),
+                )
+            ]
+        if change:
+            change(task)
+        prompt = runner["CASES"][case]
+        rendered = runpy.run_path(str(runner["HOOK"]))["render_ir"](data)
+        # Even a matching fingerprint must not excuse the wrong semantics.
+        evidence = dict(
+            self.record,
+            source=runner["digest"](prompt.encode()),
+            expected=runner["fingerprint"](data),
+        )
+        evidence.update(record)
+        return assess(
+            case,
+            [message("user", prompt), message("developer", rendered + suffix)],
+            evidence,
+        )
+
+    def test_customer_search_with_and_without_restriction(self):
+        for case in ("customer_de", "customer_en", "customer_plain"):
+            with self.subTest(case=case):
+                self.assertIn("validated customer-search", self.modification(case))
+
+    def test_reject_wrong_meaning_even_when_fingerprint_matches(self):
+        for change in (
+            lambda t: t.update(task_type="INSPECT"),
+            lambda t: t.update(schema_version="2.0"),
+            lambda t: t["target"]["reference"].update(id="customers"),
+            lambda t: t["target"].update(kind="ARTIFACT"),
+            lambda t: t["goal"].update(outcome="analysis"),
+            lambda t: t.update(inputs=[]),
+            lambda t: t["inputs"][0].update(role="no-push"),
+            lambda t: t["inputs"][0]["value"]["value"].update(value=1),
+            lambda t: t["inputs"][0]["value"]["value"].update(value=False),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.modification("customer_de", change=change)
+        with self.assertRaises(ValueError):
+            self.modification(
+                "customer_plain",
+                change=lambda t: t.update(inputs=[{"role": "preserve-api"}]),
+            )
+
+    def test_reject_authority_proof_leaks_and_session_start(self):
+        for mutation in (
+            dict(verified=False),
+            dict(expected="0" * 64),
+            dict(operations=[*self.record["operations"], "session.start"]),
+            dict(change=lambda t: t.update(capability_requirements=["execute"])),
+            dict(change=lambda t: t.update(authority=True)),
+            dict(change=lambda t: t.update(granted=True)),
+            dict(suffix="Execution granted."),
+            dict(suffix='{"binding": {}}'),
+        ):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.modification("customer_en", **mutation)
+        with self.assertRaises(ValueError):
+            assess(
+                "plain",
+                self.items + [message("developer", "private proof")],
+                dict(self.record, private=["private proof"]),
+            )
+
     def test_reject_tampering(self):
         for old, new in (
             ("OUTPUT_SCHEMA_VALID", "OTHER"),
