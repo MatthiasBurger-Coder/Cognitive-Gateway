@@ -7,6 +7,10 @@ description: Erstellt und verknüpft echte native GitHub-Sub-Issues unter einer 
 
 Verwende diesen Skill, wenn der Nutzer Sub-Issues für eine GitHub-Epic erstellen, bestehende Issues unter eine Epic hängen oder Parent-Beziehungen prüfen lassen möchte. Eine Markdown-Checklist oder ein `Parent: #N` im Issue-Text ist keine native Sub-Issue-Beziehung.
 
+Bei Entwicklungsaufgaben gelten die [Freigaben je Schritt](../../../docs/engineering/project-lifecycle.md#verification-and-delivery).
+Vor einer Wiederaufnahme auch geschlossene Duplikate und bereits erfolgte
+Verknüpfungen prüfen. Die Befugnis zum Verknüpfen umfasst keinen Merge.
+
 ## Voraussetzungen
 
 - Repository und Epic eindeutig bestimmen; `owner/repo` und Parent-Issue-Nummer feststellen.

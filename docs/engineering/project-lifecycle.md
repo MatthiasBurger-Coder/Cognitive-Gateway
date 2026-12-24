@@ -75,3 +75,36 @@ Illustrative CONTRACT rows for the same change A (simulated, no acceptance).
 If B replaces A, QA marks CG16.02-2 BLOCKED for any required A-only
 report, records B as the target and requests the corresponding check on B.
 Reassess CG16.02-1 separately against B before carrying any evidence forward.
+
+## Verification and delivery
+
+Before editing and after checks attach [advisory references](advisory-receipts.md).
+Use [verification selection and CI evidence](../declarative-quality-gates.md#select-checks-for-ordinary-development).
+Historical success cannot qualify a changed head or base.
+
+| Checkpoint | Owner and required observation | Next permitted step |
+| --- | --- | --- |
+| Plan | Issue owner compares open and completed work, scope, acceptance and dependencies. For EPICs follow the native sub-issue skill above and reread both sides. | Reuse an equivalent issue. Resolve conflicting parents or uncertain writes before creation or retry. |
+| Reserve | Coordinator records repository, issue, exact base, task branch, worktree path, owner, exclusive files and integration order. Inspect local changes and existing reservations. | Use separate worktrees for parallel changes and one integrator per shared file. Stop on ownership conflict. |
+| Checkpoint | Developer reviews staged delta against scope and records commit, checks and remaining gaps outside the checkout. | With push permission compare remote tip, publish only missing commits and verify tip. Preserve divergent work. |
+| PR | Delivery owner searches by repository, head and base, records PR ID, target branch, base SHA and head SHA. | With PR permission create or update one PR. Reconcile title, scope and issue links. Avoid automatic closure when closure authority is absent. |
+| Decide | Reviewer refreshes head, base, applicable CI including integration candidate, required reviews, unresolved threads, checks and vetoes immediately before merge. | Hold on change, missing evidence or dispute. Reassess affected rows. With distinct merge permission use the reviewed head guard and repository protections. |
+| Confirm | Delivery owner reads authoritative merged state, resulting commit and inclusion on the intended base, accounting for squash or rebase. | Pending queue, timeout, closed without merge or conflicting facts leave issue and resources intact. |
+| Reconcile | Issue owner confirms all criteria and reads actual issue state and closure reason after merge. | Record automatic or previous closure once. Close outstanding accepted scope only with closure permission. Escalate premature closure. |
+| Retire | Resource owner confirms disposition, clean status including untracked files, unchanged tips, delivered commits, retained evidence, no other users and task ownership. | Only with explicit cleanup authority remove eligible resources individually. Recheck each result. Preserve shared, dirty, changed or uncertain resources. |
+
+On resume, refresh each durable effect against Git and GitHub (or verified
+current #484 references), record observation time and source and skip completed
+steps. A failed response is an unknown effect. Reconcile before retry. Neither
+learning acceptance nor local commits authorize external effects or release.
+
+### Disposable recovery exercise
+
+In a temporary Git repository branch from main, commit one tracked file and
+record its head A. Model PR and issue states locally. With a queued PR and
+open issue, inspect ancestry and retain both branch and issue. Advance to B
+and present green evidence for A. Hold for B. Fast-forward main to B and
+supply confirmed merge and already closed issue records. Verify ancestry and
+skip closure. Add an untracked file to the task checkout and confirm cleanup
+is held. A clean owned checkout is only eligible after the remaining checks.
+Never invoke a live merge or issue mutation for this exercise.
