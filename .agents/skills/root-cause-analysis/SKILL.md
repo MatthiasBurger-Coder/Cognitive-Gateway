@@ -47,7 +47,9 @@ Nutze die [RCA-Methodik](references/rca-methodologies.md) für Zeitlinie, Fehler
 Wenn der Auftrag auch Lösungsfindung und Verifikation umfasst, übergib den
 validierten RCA-Stand an den
 [RCA-Three-Amigos-Workflow](../rca-three-amigos-resolution/SKILL.md).
-Übermittle Bericht, Scope und Ausgangsrevision, bestätigte Hypothesen und
-Kausalglieder mit Evidenz-IDs, das bereinigte Evidenzregister, offene Grenzen
-und Korrekturoptionen. Bei `inconclusive` übermittle die offenen Erhebungen und
+Übermittle den Bericht mit `incident_id`, Scope, Ausgangsrevision,
+Hypothesen und Konfidenzen, Kausalgliedern mit Evidenz-IDs, bereinigtem
+Evidenzregister, Risiken, offenen Grenzen und Korrekturoptionen.
+Die Übergabe im Chat erteilt keine Reparaturfreigabe.
+Bei `inconclusive` übermittle die offenen Erhebungen und
 den Stop-Grund. Die RCA endet weiterhin mit Phase 5.

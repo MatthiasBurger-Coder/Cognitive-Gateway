@@ -4,6 +4,10 @@ Historical evidence and removed review documents are linked to their archived Gi
 revision. They are not current acceptance evidence. Generate fresh reports in an
 output directory or retain them as CI artifacts.
 
+For ordinary development follow the [project lifecycle](engineering/project-lifecycle.md)
+and its [verification and delivery rules](engineering/project-lifecycle.md#verification-and-delivery).
+Explicit inspections end at the current-turn hook boundary.
+
 Date: 2026-10-10. Scope: EPIC-04.16 #297. Reviews below were performed as
 sequential role passes by one agent. They are scenario reviews against inspected
 repository evidence, not independent agents or automated skill-execution tests.

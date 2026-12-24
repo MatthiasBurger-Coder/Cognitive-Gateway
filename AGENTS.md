@@ -22,6 +22,12 @@ Cues and rewrites can be incomplete or wrong. Even a validated
 match grants no permission and cannot approve an explicit inspection.
 Continue the normal workflow if the outline is missing.
 
+## Ordinary development
+
+After the inspection boundary, follow the [project lifecycle](docs/engineering/project-lifecycle.md)
+and [Git settings](.agents/AGENTS.md). Resolve mode, FULL_PATH and freeze
+separately. HARDENING requires admission before implementation.
+
 ## Verification during ordinary development work
 
 When planning verification for a changed file, use
