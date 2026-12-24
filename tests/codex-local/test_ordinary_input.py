@@ -37,6 +37,81 @@ class ReceiverEvidence(unittest.TestCase):
             ),
         ]
 
+    def pair(self, case="pair", *, change=None, extra=(), operations=None):
+        brief = dict(
+            action_cues=[],
+            topics=["api"],
+            constraint_cue=True,
+            negated_cues=["modify"],
+            issues=[],
+            question=True,
+            quoted_code=False,
+            interpretation=dict(
+                status="clarification",
+                intent="optimize",
+                reference="ambiguous_target",
+                restrictions=["preserve-api"],
+            ),
+        )
+        if change:
+            brief["interpretation"] = change
+        prompt = runner["CASES"][case]
+        section = runpy.run_path(str(runner["HOOK"]))["render_outline"](brief)
+        return assess(
+            case,
+            [message("user", prompt), message("developer", section), *extra],
+            dict(
+                source=runner["digest"](prompt.encode()),
+                outline=runner["fingerprint"](brief),
+                operations=operations or ["prompt.describe"],
+            ),
+        )
+
+    def test_equal_matches_require_target_question_in_both_orders(self):
+        for case in runner["PAIRS"]:
+            self.assertIn("ask the user which component", self.pair(case))
+            with self.assertRaises(ValueError):
+                self.modification(case)
+        for change in (
+            dict(status="unsupported"),
+            dict(status="clarification"),
+            dict(
+                status="clarification",
+                intent="optimize",
+                reference="unknown_target",
+                restrictions=["preserve-api"],
+            ),
+            dict(
+                status="clarification",
+                intent="optimize",
+                reference="ambiguous_target",
+                restrictions=[],
+            ),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.pair(change=change)
+
+    def test_pair_rejects_leaks_actions_and_missing_question(self):
+        for text in (
+            *runner["COMPONENTS"],
+            '{"authority":true}',
+            "<cg-canonical-task>",
+        ):
+            with self.assertRaises(ValueError):
+                self.pair(extra=[message("developer", text)])
+        with self.assertRaises(ValueError):
+            self.pair(operations=["prompt.describe", "session.start"])
+        for reply in (
+            None,
+            "",
+            "Unklar.",
+            "Welche API?",
+            "Erledigt. Welche Komponente meinst du?",
+            "Welche Komponente private-search-east?",
+        ):
+            with self.assertRaises(ValueError):
+                runner["check_question"](reply)
+
     def test_lossless(self):
         self.assertIn("validated process", assess("plain", self.items, self.record))
 
