@@ -1,4 +1,4 @@
-# Windows Compose runbook for #565
+# Compose runbook for #565
 
 This deployment is under qualification. See [ADR-029](adr/ADR-029-compose-desktop.md)
 and the [evidence matrix](#qualification). Use a trusted full clone with
@@ -8,9 +8,54 @@ checkout settings. Review the [adapter](../operations/desktop/entry.py),
 [PowerShell transport](../operations/desktop/desktop.ps1) and Compose files
 before granting project trust.
 
-## Prepare and start
+## Test environments and startup
 
-Use Windows PowerShell 5.1 or later, Codex and Docker Desktop with Compose,
+Run qualification exclusively on **WSL** and **native Linux**, each with
+its own local Linux Docker Engine and Compose plugin. Record the host kernel
+and engine separately. A Linux container on WSL provides WSL evidence only.
+Use a trusted Linux filesystem checkout, Bash, GNU coreutils and a local
+Docker socket. Run the following in a fresh shell from the checkout root.
+Use a new private directory for each disposable trial. Keep the directory
+and project name together for restarts and recovery.
+
+```bash
+set -euo pipefail
+uname -sr
+docker info --format '{{.OSType}} {{.OperatingSystem}}'
+docker compose version
+export CG_HOST_ROOT="$(pwd -P)"
+export CG_DESKTOP_ID="cg-$(cat /proc/sys/kernel/random/uuid)"
+export CG_SECRET_DIR="$(mktemp -d)"
+(umask 077
+ for name in admin runtime model; do
+   od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$CG_SECRET_DIR/$name"
+ done)
+compose() { docker compose --env-file /dev/null -p "$CG_DESKTOP_ID" -f compose.desktop.yaml "$@"; }
+compose config --quiet
+compose build hooks pi verify
+compose up -d --wait --wait-timeout 90 postgres
+compose exec -T postgres bash /deploy/migrate.sh
+compose up -d --force-recreate --wait --wait-timeout 90 hooks codex
+bash tests/desktop/smoke.sh
+compose run --rm -T --no-deps verify verify run python:desktop test_transport
+compose stop
+```
+
+The client containers run as UID 1000. Use a matching Linux account for
+the private bind-mounted runtime secret. Keep mode 0600. The smoke check
+exercises both hook events via Compose, checks Pi's connection and exit
+status and runs the dependency plan and suite. Record installed client
+observations separately. For recovery tests use the same `compose` function
+before stopping the services. For the optional model set
+`CG_MODEL_TOKEN_FILE=$CG_SECRET_DIR/model` in the environment and append
+`-f compose.model.yaml -f compose.desktop.model.yaml` before the subcommand.
+
+## Windows client installation reference
+
+This section describes the optional client configuration outside the test
+matrix. All verification and acceptance runs use the Linux commands above.
+
+Use Windows PowerShell 5.1 or later, Codex and a Docker CLI with Compose,
 BuildKit, Linux containers and access to this drive. The test engine ran
 Docker 29.10.2 and Compose 5.8.1 on Linux amd64. Use Compose supporting
 `!reset`, `!override`, `--wait` and tmpfs options. No user-distribution tools are required
@@ -32,14 +77,6 @@ $cg = "$PWD\operations\desktop\desktop.ps1"
 $private = & $cg prepare
 & $cg compose config --quiet
 & $cg start
-& $cg compose ps
-& $cg pi mcp list
-& $cg verify plan python:architecture test_dependencies
-& $cg verify run python:architecture test_dependencies
-& $cg verify plan-file tests/architecture/test_dependencies.py
-& $cg verify run-file tests/architecture/test_dependencies.py
-& $cg verify run gateway-domain evaluation
-& "$PWD\tests\desktop\smoke.ps1"
 ```
 
 Check each exit status before continuing. Preparation writes private random
@@ -75,10 +112,7 @@ Use explicit verification to retrieve history.
    settings. The checkout tracks hooks.json. Restore the original before
    staging other changes. Restart Codex, review the project and hook trust
    prompts and verify the effective server and both command hooks.
-3. From the project root and a subdirectory check an ordinary request, then
-   a separate explicit inspection. The latter must return only the approved
-   context or a refusal. Capture tool denial outside the inspection turn.
-   A changed HEAD requires `& $cg start` again, including after rollback.
+3. A changed HEAD requires `& $cg start` again, including after rollback.
 
 ```powershell
 Copy-Item -LiteralPath "$private\hooks.json" -Destination .codex\hooks.json
@@ -103,27 +137,29 @@ Installation downloads weights. Check the registry before repeating any
 operation. Stop on a failed qualification. Only promote a reviewed passing
 candidate. The service runs the ordinary suite on Ollama 0.11.10.
 
-```powershell
-& $cg model up -d --build --wait model-service
-& $cg model exec -T model-service python service.py inspect
-& $cg model exec -T -e CG_MODEL_TIMEOUT=1800 model-service python service.py install /models/qwen3-1.7b-ordinary-candidate-v1.json
-& $cg model exec -T -e CG_MODEL_TIMEOUT=90 model-service python service.py test qwen3-1.7b-ordinary-candidate-v1
-& $cg model exec -T model-service python service.py promote qwen3-1.7b-ordinary-candidate-v1
-& $cg model exec -T model-service install -m 444 /state/registry.json /qualified/registry.json
-& $cg model up -d --force-recreate --wait hooks
+```bash
+export CG_MODEL_TOKEN_FILE="$CG_SECRET_DIR/model"
+model() { compose -f compose.model.yaml -f compose.desktop.model.yaml "$@"; }
+model up -d --build --wait model-service
+model exec -T model-service python service.py inspect
+model exec -T -e CG_MODEL_TIMEOUT=1800 model-service python service.py install /models/qwen3-1.7b-ordinary-candidate-v1.json
+model exec -T -e CG_MODEL_TIMEOUT=90 model-service python service.py test qwen3-1.7b-ordinary-candidate-v1
+model exec -T model-service python service.py promote qwen3-1.7b-ordinary-candidate-v1
+model exec -T model-service install -m 444 /state/registry.json /qualified/registry.json
+model up -d --force-recreate --wait hooks
 ```
 
 For a live check submit an ordinary request to inspect rules. Confirm that
 the advisory task says validated. In a disposable project pause only the
-model service with `& $cg model pause model-service`. Expect advisory
-unavailability within 25 seconds. Always run `& $cg model unpause model-service`
+model service with `model pause model-service`. Expect advisory
+unavailability within 25 seconds. Always run `model unpause model-service`
 and repeat the check with a fresh turn. Never use a real confidential prompt.
 Repeat the registry export and recreate hooks after any promotion or rollback.
 The installer checks evidence, alias and protocol before use. Restore the
-base hook with `& $cg start` to opt out. Use `& $cg model stop model-service runtime`
+base hook with `compose up -d --force-recreate --wait hooks` to opt out. Use `model stop model-service runtime`
 after opting out. Never promote unqualified or timed-out output. See
 [ordinary model guidance](natural-language-ingress.md) for semantics.
-Build the optional offline worker with `& $cg compose build worker`.
+Build the optional offline worker with `compose build worker`.
 For approved MODEL or EVALUATION JSON use the project Compose command
 `run --rm -T worker` with that JSON on stdin. The worker has no mounts,
 authority or provider credentials.
@@ -131,9 +167,9 @@ authority or provider credentials.
 ## Recovery
 
 - For unavailable Docker or a cold service check the daemon, context,
-  `& $cg compose ps -a` and `& $cg compose logs --tail 20 hooks codex`.
-  No automatic local launcher runs. The PowerShell hook maps errors to exit 2
-  and bounds Docker execution inside Codex's 5 and 25 second budgets.
+  `compose ps -a` and `compose logs --tail 20 hooks codex`.
+  No automatic local launcher runs. The smoke test checks the 5 and 25 second
+  budgets and fails on unexpected exits or timeouts.
   Restart with a fresh turn. Never manufacture a permit.
 - For admission errors check HEAD, the clone path, wire identity, workspace
   and session. A full checkout is required. Rebuild after reviewed changes.
@@ -155,19 +191,19 @@ authority or provider credentials.
   role credentials and empty destination database. Reapply migration and
   compare schema version, execution count and selected plans. Never attach a
   legacy trust-authenticated cluster to this deployment.
-- To stop use `& $cg compose stop` or `& $cg model stop` with optional services.
+- To stop use `compose stop` or `model stop` with optional services.
   Preserve volumes. For rollback stop clients, restore the pinned checkout,
   settings and matching saved images and data in a separate project. Use
   `compose up --no-build` with restored image tags. Restore the saved host
   hook and MCP files to return to the legacy workflow. Avoid mixed launchers.
   Never use volume removal as recovery.
 
-```powershell
-& $cg compose exec -T postgres bash -ec 'export PGPASSWORD=$(cat /run/secrets/admin); umask 077; pg_dump -U cognitive_gateway -Fc -f /tmp/gateway.dump cognitive_gateway'
-& $cg compose cp postgres:/tmp/gateway.dump "$private\gateway.dump"
+```bash
+compose exec -T postgres bash -ec 'export PGPASSWORD=$(cat /run/secrets/admin); umask 077; pg_dump -U cognitive_gateway -Fc -f /tmp/gateway.dump cognitive_gateway'
+compose cp postgres:/tmp/gateway.dump "$CG_SECRET_DIR/gateway.dump"
 # In the disposable destination project after provisioning its roles
-& $cg compose cp "$private\gateway.dump" postgres:/tmp/gateway.dump
-& $cg compose exec -T postgres bash -ec 'export PGPASSWORD=$(cat /run/secrets/admin); createdb -U cognitive_gateway rehearsal && pg_restore --exit-on-error -U cognitive_gateway -d rehearsal /tmp/gateway.dump'
+compose cp "$CG_SECRET_DIR/gateway.dump" postgres:/tmp/gateway.dump
+compose exec -T postgres bash -ec 'export PGPASSWORD=$(cat /run/secrets/admin); createdb -U cognitive_gateway rehearsal && pg_restore --exit-on-error -U cognitive_gateway -d rehearsal /tmp/gateway.dump'
 ```
 
 ## Qualification
@@ -175,16 +211,18 @@ authority or provider credentials.
 Record Git SHA and clean status, Docker context and versions, client wire
 identities, image digests, Compose config hash, scenario, elapsed milliseconds,
 exit code and sanitized result for each trial. Exclude raw prompts, credentials
-and private paths. Repeat on clean Windows and a restored upgrade. Use the
-[smoke script](../tests/desktop/smoke.ps1) as an operator check only.
+and private paths. Repeat clean start and restored upgrade on WSL and
+native Linux. Use the [smoke script](../tests/desktop/smoke.sh) as an
+operator check only. Native Linux qualification remains open until a
+separate native host runs the matrix.
 
 | Criterion | Required evidence | Current scope |
 | --- | --- | --- |
-| CG19-01 | Clean Windows start and installed clients | Linux Compose and Pi connection exercised, Windows pending |
+| CG19-01 | Clean start and installed clients on WSL and native Linux | WSL Compose and Pi connection exercised, installed Codex and native Linux pending |
 | CG19-02 | Cold and warm parallel sessions across checkouts within budgets | Parallel Docker calls exercised, installed timing pending |
 | CG19-03 | Ordinary permit, denied inspections, replay, loss and foreign binding | Component and Docker checks, installed enforcement pending |
 | CG19-04 | Explicit plan, observed selection, separate plan and test faults | Disposable database and focused suites exercised |
-| CG19-05 | Restart, daemon loss, model timeout, database outage, upgrade and rollback | Model timeout and recovery, database recovery and logical restore exercised, full rehearsal pending |
+| CG19-05 | Restart, daemon loss, model timeout, database outage, upgrade and rollback | Model timeout and recovery, database recovery and logical restore exercised, WSL candidate rollback exercised, native Linux pending |
 | CG19-06 | Fresh installed pilot after recovery | Open |
 | CG19-07 | Independent reproduction and review | Open |
 
