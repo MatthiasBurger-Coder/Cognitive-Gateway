@@ -15,6 +15,7 @@ import time
 ROOT = Path("/workspace")
 HOME = Path("/home/cg")
 READY = HOME / "ready"
+INSTANCE = HOME / "instance"
 ADMISSION = HOME / "admission.json"
 SCRIPTS = ROOT / "scripts"
 stage = "startup"
@@ -92,6 +93,10 @@ def install(role):
             subprocess.run(["python3", "-B", SCRIPTS / "install_codex_ordinary.py",
                             "--all-ordinary"], check=True, stdout=subprocess.DEVNULL)
     require(revision() == head)
+    if role == "hooks":
+        # A restored decision volume can retain replay denials, but can never
+        # grant a permit from a previous service instance.
+        INSTANCE.write_text(secrets.token_hex(32))
     READY.write_text(head)
     return launch
 
@@ -103,13 +108,13 @@ def inside(root, cwd):
             and ".." not in current.parts and ".." not in base.parts)
 
 
-def decide(event, expected, root, database, gateway, deadline, *, revision_id=""):
+def decide(event, expected, root, database, gateway, deadline, *, revision_id, instance):
     require(event["hook_event_name"] == expected and inside(root, event["cwd"]))
     session, turn = event["session_id"], event["turn_id"]
     require(all(isinstance(x, str) and 0 < len(x.strip()) <= 256 for x in (session, turn)))
     key = hashlib.sha256(json.dumps([root, session]).encode()).hexdigest()
     token = hashlib.sha256(turn.encode()).hexdigest()
-    bound = hashlib.sha256(json.dumps([turn, revision_id]).encode()).hexdigest()
+    bound = hashlib.sha256(json.dumps([turn, revision_id, instance]).encode()).hexdigest()
     with contextlib.closing(sqlite3.connect(database, timeout=0.5)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS current(session TEXT PRIMARY KEY, turn TEXT, generation TEXT, allowed INTEGER)")
         db.execute("CREATE TABLE IF NOT EXISTS seen(session TEXT, turn TEXT, PRIMARY KEY(session, turn))")
@@ -165,7 +170,7 @@ def main(args):
         import codex_gateway_hook as gateway
         event = json.load(sys.stdin, object_pairs_hook=gateway.unique_json)
         decide(event, args[0], os.environ["CG_HOST_ROOT"], "/decisions/turns-v1.db",
-               gateway, float(args[1]), revision_id=head)
+               gateway, float(args[1]), revision_id=head, instance=INSTANCE.read_text())
         return 0
     require(role in ("hooks", "codex", "pi", "verify"))
     report_stage("admission")

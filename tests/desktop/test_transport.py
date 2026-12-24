@@ -27,11 +27,19 @@ class Decisions(unittest.TestCase):
         self.gateway = Mock(TRIGGER=gateway.TRIGGER)
         self.event = dict(session_id="a", turn_id="1", cwd=r"D:\cg\crates")
 
-    def send(self, prompt=None, root=r"D:\cg", deadline=1e12, head="A", **kwargs):
+    def send(self, prompt=None, root=r"D:\cg", deadline=1e12, head="A", instance="one", **kwargs):
         kind = "PreToolUse" if prompt is None else "UserPromptSubmit"
         payload = dict(self.event, hook_event_name=kind, prompt=prompt)
         entry.decide({**payload, **kwargs}, kind, root, self.database, self.gateway,
-                     deadline, revision_id=head)
+                     deadline, revision_id=head, instance=instance)
+
+    def test_restored_volume_only_retains_denials(self):
+        self.send("hello")
+        self.send()
+        self.assertRaises(ValueError, self.send, instance="two")
+        self.assertRaises(ValueError, self.send, "hello", instance="two")
+        self.send("hello", instance="two", turn_id="fresh")
+        self.send(instance="two", turn_id="fresh")
 
     def test_deadlines_and_rollback(self):
         self.send("hello")

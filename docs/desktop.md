@@ -138,8 +138,9 @@ authority or provider credentials.
 - For admission errors check HEAD, the clone path, wire identity, workspace
   and session. A full checkout is required. Rebuild after reviewed changes.
   The generated admission and catalog disappear with the container. Decision
-  state persists in the project volume. Keep that volume private. A missing
-  decision blocks tools.
+  state persists in the project volume. Keep that volume private. Replay
+  denials survive a restart. Permits expire with the service instance.
+  After a restart or restore begin a fresh session and turn.
 - For database failures check health, SCRAM and runtime credentials. Restore
   the matching credentials from backup. A failed plan exits 2. A confirmed
   failing test exits 1. Treat startup, incomplete verdicts and store failures
