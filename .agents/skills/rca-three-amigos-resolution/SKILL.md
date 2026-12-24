@@ -31,10 +31,18 @@ and causal edges, source evidence register, known limits, and correction options
 Keep the RCA read-only. When the RCA report is the only available input, resolve
 its load-bearing evidence and causal links before admitting the handoff.
 
-**Gate 1.** Require `confirmed` and evidence covering the agreed resolution scope.
-For `inconclusive`, record the missing evidence, next acquisition, and owner.
-Return to RCA only when new evidence or access can close the gap, respecting its
-round limit. Keep the resolution blocked until the cause is confirmed.
+**Gate 1.** Apply [review selection](../three-amigos-requirement-gatekeeper/SKILL.md#review-selection-297)
+on entry and return. After R1, route an unresolved dispute after reconciliation
+or a recurring systemic question through R2 to its owner. Any authorized
+Five Amigos recommendation returns via R6 with vetoes and local gates intact.
+
+At R3 require `confirmed` and causal and risk evidence for the repair scope.
+For `inconclusive`, uncertain or invalidated causes, reopen Gate 1 and
+dependent decisions, block repair and return the evidence gap to diagnosis.
+Name the owner and next acquisition. Resume RCA only with new evidence or
+access within its round limit. Missing risk evidence goes to the risk owner
+before discovery. With both requirements met, route once to Gate 2. On
+resumption reuse the recorded handoff for unchanged evidence and scope.
 
 ## 2. Discover, score, and challenge solutions
 
@@ -60,6 +68,10 @@ sharing proposals. Record role participation. If delegation is unavailable or
 partial, use the gatekeeper's role-pass fallback to prepare the analysis and
 identify the missing independent review. Gate 2 remains open until all three
 independent contributions are available and no load-bearing blocker remains.
+Record one Gate 2 decision linking the incident, evidence and proposed
+regression check ID. Name missing contributors explicitly. A simulated
+Quality & Risk Engineer leaves that seat open. A pass permits scoring only.
+Return agreement or a block via R6 to the originating owner.
 
 **Gate 3.** Give every role the same candidate set and have each submit an
 initial scorecard before seeing peer scores. Then have each challenge the other

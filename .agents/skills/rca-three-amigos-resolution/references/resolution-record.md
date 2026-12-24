@@ -4,6 +4,13 @@ Use one linked Markdown record per incident and authorized repair scope. Keep
 stable IDs for options, claims, acceptance criteria, and checks. Reuse RCA
 evidence and hypothesis IDs and retain locators for the source records.
 
+For ordinary CG work link this record from the [work record](../../../../docs/engineering/project-lifecycle.md#work-record)
+after diagnosis, within separate recording authority. Preserve the RCA
+confidence per hypothesis, risk evidence and gaps, Gate 2 decision and check
+IDs, and the source and limits of repair authority. Reference recovery status
+from #485 when available or mark it unknown. Runtime recovery stays with #485
+and experience curation with #482.
+
 ## Scoring and decision
 
 Score each eligible option on a 0–5 scale. A 0 means the option fails the
