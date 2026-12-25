@@ -66,7 +66,9 @@ elif kind == "mcp":
     print('env_vars = []')
     print('startup_timeout_sec = 10')
     print('tool_timeout_sec = 35')
-    print('enabled_tools = ["cg_situation_inspect_v1", "cg_situation_assess_v1"]')
+    sys.path.insert(0, "/opt/desktop")
+    from entry import desktop_tools
+    print("enabled_tools =", json.dumps(desktop_tools()))
 else:
     sys.exit(2)
 PY

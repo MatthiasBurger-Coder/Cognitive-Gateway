@@ -78,6 +78,8 @@ try {
             $hooks[$kind] = @(@{ hooks = @(@{type='command'; command=$cmd; timeout=$budget}) })
         }
         [IO.File]::WriteAllText("$homeDir\hooks.json", (@{hooks=$hooks} | ConvertTo-Json -Depth 8), $utf8)
+        $tools = Get-Content -Raw -LiteralPath "$root\operations\codex\desktop-tools.json" | ConvertFrom-Json
+        $enabledTools = ConvertTo-Json -InputObject @($tools) -Compress
         $toml = @"
 [mcp_servers.cognitive_gateway]
 command = "docker.exe"
@@ -85,7 +87,7 @@ args = ["exec","-i","$id-codex-1","python3","-IB","/opt/desktop/entry.py","mcp"]
 env_vars = []
 startup_timeout_sec = 10
 tool_timeout_sec = 35
-enabled_tools = ["cg_situation_inspect_v1", "cg_situation_assess_v1"]
+enabled_tools = $enabledTools
 "@
         [IO.File]::WriteAllText("$homeDir\config.toml", $toml, $utf8)
         Write-Output $homeDir
