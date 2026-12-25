@@ -115,7 +115,7 @@ class ReceiverEvidence(unittest.TestCase):
     def test_lossless(self):
         self.assertIn("validated process", assess("plain", self.items, self.record))
 
-    def modification(self, case, *, change=None, suffix="", **record):
+    def modification(self, case, *, change=None, suffix="", receiver=assess, **record):
         data = json.loads(
             (TESTS / "fixtures/ordinary-prompt-v1/validated.json").read_bytes()
         )
@@ -145,11 +145,56 @@ class ReceiverEvidence(unittest.TestCase):
             expected=runner["fingerprint"](data),
         )
         evidence.update(record)
-        return assess(
+        return receiver(
             case,
             [message("user", prompt), message("developer", rendered + suffix)],
             evidence,
         )
+
+    def test_model_request_preserves_whole_verified_section_and_prompt(self):
+        case = runner["READBACK"]
+
+        def capture(case, items, record):
+            body = json.loads(runner["model_body"](case, items, record))
+            self.assertNotIn("tools", body)
+            self.assertEqual(
+                body["messages"],
+                [
+                    dict(
+                        role="system",
+                        content=items[1]["content"][0]["text"] + runner["PROBE"],
+                    ),
+                    dict(role="user", content=runner["CASES"][case]),
+                ],
+            )
+
+        self.modification(case, receiver=capture)
+        for mutation in (
+            dict(verified=False),
+            dict(expected="wrong"),
+            dict(suffix="extra"),
+        ):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.modification(case, receiver=runner["model_body"], **mutation)
+
+    def test_model_readback_requires_exact_values(self):
+        receipt = {
+            "task_type": "MODIFY",
+            "target.reference.id": "customer-search",
+            "inputs[0].role": "preserve-api",
+        }
+        verify = runner["check_readback"]
+        verify(json.dumps(receipt))
+        for change in (
+            dict(task_type="INSPECT"),
+            {"target.reference.id": "invented"},
+            {"inputs[0].role": ""},
+            dict(execute=True),
+        ):
+            with self.assertRaises(ValueError):
+                verify(json.dumps(dict(receipt, **change)))
+        with self.assertRaises(ValueError):
+            verify(None)
 
     def test_customer_search_with_and_without_restriction(self):
         for case in ("customer_de", "customer_en", "customer_plain"):

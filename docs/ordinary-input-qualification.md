@@ -1,20 +1,18 @@
 # Installed Codex input evidence
 
-The [same-thread run](#same-thread-isolation-and-session-authority) passed
-16 turns across two installed WSL Codex threads using a temporary overlay.
+For [#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514)
+see the [executing model run](#executing-model-run) and the
+[same-thread controls](#same-thread-isolation-and-session-authority).
+The following matrix maps each criterion to its implementation and evidence.
 
-**Installed WSL passed 18/18** including [two matching components](#two-matching-components).
-The earlier installed WSL run passed 16/16 with the [customer-search extension](#customer-search-modification) for
-[#544](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/544).
-The original [#519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/519)
-results below describe the earlier artifact-only matrix.
-
-The original installation passed 13/13 after repair. See the
-[final installed run](#installed-run-after-repair) and
-[RCA519 decision](incident-resolutions/RCA519.md). Earlier runs below
-document the incompatible installation. Parent
-[#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514)
-still has open evidence outside this qualification.
+| Criterion | Implementation | Evidence and scope |
+| --- | --- | --- |
+| IR1 | [Contract #515](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/520) and [candidate generation #516](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/531) | [Bilingual cases](#customer-search-modification) use project aliases and a task shape without registering the sentence. |
+| IR2 | [Interpretation #532](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/534) and [focus #533](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/535) | [Unique match #544](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/547) preserves the API restriction. [Tied matches #545](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/548) request clarification in either order. The plain control carries no restriction. |
+| IR3 | [Independent validation #517](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/536) | [Domain and transport checks](../crates/gateway-daemon/tests/natural_language.rs) cover changed source and invented evidence. The receiver checks the whole projection and rejects stale scope and replay. |
+| IR4 | [Canonical delivery #518](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/542) | [Executing model run](#executing-model-run) compares the verified projection to the serialized local inference request. [Hook tests](../tests/codex-local/test_gateway_hook.py) cover the rendering budget and omission notice. |
+| IR5 | [Session isolation #546](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/575) | [Two threads](#same-thread-isolation-and-session-authority) exercise history, scoped state and authority. Separate regressions exercise fallback, verification history, structured Intent and explicit inspection. |
+| IR6 | [Installed qualification #519](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/543) | [Original repair](#installed-run-after-repair), [RCA519](incident-resolutions/RCA519.md) and [current WSL evidence](#executing-model-run). |
 
 ## Reproduce
 
@@ -45,7 +43,7 @@ comparison uses the private candidate except for the baseline case.
 The [runner](../tests/scripts/qualify-ordinary-input.py) starts an ephemeral
 read-only Codex process per prompt with a private Codex home, project MCP
 disabled and a loopback Responses provider. The receiver records the first
-request in memory. For the two [equal matches](#two-matching-components)
+request in memory. For the German single match and both [equal matches](#two-matching-components)
 it uses the existing local `qwen3:1.7b` tag in that Docker runtime to
 generate a reply. This requires Bash with TCP support in the container
 and can evict the extractor from GPU memory. All other cases end with a
@@ -67,6 +65,92 @@ version and outcome serialized with sorted keys and compact Python JSON.
 The comparison includes all nested fields and rejects duplicate keys.
 The [receiver tests](../tests/codex-local/test_ordinary_input.py) mutate the
 proof, schema, target, verification contract, message history and action list.
+
+## Executing model run
+
+Tested [399918d](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/399918d39951372644b9a7763fb5530666dc7174)
+with local qualification changes on 2026-12-25. The WSL overlay initially
+failed the current admission digest check. After reviewing the four current
+artifact references and backing up the private overlay and marker, the
+operator-authorized refresh used
+`python3 -I scripts/install_codex_ordinary.py --conversation-focus`.
+The hook then selected the refreshed all-ordinary overlay with focus enabled.
+The [installer](../scripts/install_codex_ordinary.py) left the base admission
+unchanged. The customer-search project evidence remains a synthetic fixture.
+
+The German single-target case now continues beyond the first Responses
+request. Before calling Ollama, the receiver verifies the full developer
+section and checks the serialized chat request against that section and the
+original German text. It compares the fingerprint of the complete public JSON
+in the chat body with the independently verified projection. The adapter
+maps the section to a system message and appends a request to read three
+fields without acting. The output schema names those fields and supplies
+no values. The user message stays separate. Other Codex context and tools
+are excluded.
+
+Qwen returned the following values. The final Codex message matched the
+local reply after trimming outer whitespace.
+
+```json
+{"task_type":"MODIFY","target.reference.id":"customer-search","inputs[0].role":"preserve-api"}
+```
+
+The readback demonstrates model use of selected fields. The full equality
+check is at the inference request boundary. It includes the Boolean
+`preserve-api=true`, the performance goal and version 1.0. German and English
+had the same projection SHA-256
+`c804d34e2c7343181d45ea91f3ea6fd1e201022267f0d97b097cb25be9646e1f`.
+Only the German positive and the two clarification cases generated replies.
+
+Two preliminary matrices failed the positive case. The first reply failed
+the clean completion check. The second returned incorrect values with renamed
+fields. The final probe asks for the original JSON paths after the unmodified
+section. [Regression tests](../tests/codex-local/test_ordinary_input.py)
+reject changed proof, extra section text, missing replies, altered values and
+additional response fields. The runner checks extractor residency before
+loading the reply model because the latter can evict it.
+
+Linux WSL2 6.18.33.2, Python 3.14.4, Codex CLI 0.180.0 and Ollama 0.11.10.
+Codex and hook match the [thread run](#thread-run-identity), the installed
+helper matches the candidate row and extractor and template match the
+[environment table](#candidate-and-environment). The reply model weights
+match the [two-component run](#two-matching-components).
+
+| Local file | SHA-256 |
+| --- | --- |
+| tests/scripts/qualify-ordinary-input.py | `d1df48a9f1698d5b6492879f72221859500460cf0549427781ab27f21633f75b` |
+| tests/codex-local/test_ordinary_input.py | `819154c851b7836baad997be9f01f5317623ceea75b5a8a3f9a83976933790fa` |
+
+**Installed WSL, 13:03:18–13:05:07 UTC, 18/18, exit 0.** Times in ms
+from CLI launch to first request. Cold and warm refer to the extractor.
+
+| Cases in order | First request | Result |
+| --- | --- | --- |
+| German customer, English customer | 9914 cold, 10080 cold | Both validated MODIFY. German CLI completed in 19108 ms including Qwen readback |
+| Plain customer | 1409 warm | MODIFY without a restriction |
+| English rules, German projection | 1592, 1414 warm | INSPECT with no-push |
+| Process, installed baseline | 1364, 1332 warm | Identical unrestricted INSPECT |
+| Question, competing artifacts, injection | 1091, 1053, 1086 | unsupported_intent |
+| Stale scope, replay | 1036, 1027 | rejected binding_mismatch |
+| Outage, timeout, oversized reply | 582, 17577, 595 | service_unavailable, timeout, resource_limit |
+| Oversized input | 581 | Outside the 4096-byte opt-in, omitted before helper launch |
+| Tied services, reverse order | 1509 warm, 9866 cold | Both requested clarification with preserve-api. CLI totals 11339 and 19960 ms |
+
+The token scan found no match in receiver inputs, CLI streams or temporary
+Codex files. The [thread runner](../tests/scripts/qualify-thread.py)
+also passed 16/16 from 13:05:08 to 13:05:35 UTC on the private overlay.
+First requests took 670–1535 ms. Scoped PostgreSQL journals, consent rows,
+admission files and advertised tools stayed unchanged.
+Both [installed focus tests](../tests/codex-local/qualify_focus.py) passed
+against the refreshed operator overlay in 24.130 seconds. These synthetic
+events exercise hook output separately from the receiver runs.
+
+Focused checks passed 15 receiver, 41 hook, 3 ingress, 12 natural-language
+and 66 session-runtime tests. The separate verification profile remained
+stale, so file planning and prior failure counts were unavailable. Native
+unittest and Cargo exercised the regressions. Live history retrieval,
+installed explicit inspections, Windows, external providers and full CI
+were outside this run.
 
 ## Candidate and environment
 
@@ -203,6 +287,9 @@ receiver input, CLI streams, temporary Codex files or the model service and
 runtime Docker logs checked from 18:56:13 to 18:56:54 UTC.
 
 ## Coverage and open evidence for #514
+
+This table records the #519 baseline before #544–546. The
+[current matrix](#installed-codex-input-evidence) incorporates the later checks.
 
 | Criterion | Reproducible evidence and limitations |
 | --- | --- |
