@@ -1,6 +1,7 @@
 //! EPIC-04.03 inbound local MCP infrastructure. No provider SDK or domain mutation.
 mod contracts;
 pub(crate) mod decode;
+mod method_log;
 pub mod runtime;
 pub mod transport;
 pub use runtime::RuntimeLimits;
@@ -89,6 +90,7 @@ pub struct Server {
     application: Box<dyn CodexApplicationPort + Send>,
     limits: RuntimeLimits,
     metrics: runtime::Metrics,
+    method_log: method_log::MethodLog,
     context: Option<gateway_application::codex::RequestContext>,
 }
 
@@ -138,12 +140,32 @@ impl Server {
             limits: RuntimeLimits::default(),
             metrics: runtime::Metrics::default(),
             context: None,
+            method_log: method_log::MethodLog::default(),
         }
     }
 
     /// Synchronous protocol entrypoint for fixtures. Production uses `serve` to
     /// bound dispatch and observe cancellation. No mutation is retried.
     pub fn handle(&mut self, frame: &[u8]) -> Option<Value> {
+        self.dispatch(frame, &method_log::Trace::default())
+    }
+
+    /// Opt in for serve(). A failed private mirror leaves stderr active.
+    pub fn with_method_logging(mut self, mirror: Option<&std::path::Path>) -> Self {
+        self.method_log = method_log::MethodLog::enabled(mirror);
+        self
+    }
+
+    fn logged_handle(&mut self, frame: &[u8], correlation: &str) -> Option<Value> {
+        let log = self.method_log.clone();
+        let trace = log.trace(correlation);
+        let span = trace.enter("Server::handle");
+        let response = self.dispatch(frame, &trace);
+        span.finish(response.as_ref());
+        response
+    }
+
+    fn dispatch(&mut self, frame: &[u8], trace: &method_log::Trace<'_>) -> Option<Value> {
         if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
             return Some(rpc_error(Value::Null, -32000, "Request limit exceeded"));
         }
@@ -195,7 +217,7 @@ impl Server {
             return Some(rpc_error(id, -32600, "Invalid Request"));
         }
         if method == "initialize" {
-            return Some(self.initialize(id, &params));
+            return Some(trace.observe("Server::initialize", || self.initialize(id, &params)));
         }
         if method == "ping" {
             return Some(if params_object(&params, &[], &[]) {
@@ -260,8 +282,8 @@ impl Server {
                 }
                 result(id, json!({"resourceTemplates":templates}))
             }
-            "tools/call" => self.call(id, &params),
-            "resources/read" => self.read(id, &params),
+            "tools/call" => trace.observe("Server::call", || self.call(id, &params)),
+            "resources/read" => trace.observe("Server::read", || self.read(id, &params)),
             "tools/list" | "resources/list" | "resources/templates/list" => {
                 rpc_error(id, -32602, "Invalid params")
             }
