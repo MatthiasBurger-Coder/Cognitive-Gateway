@@ -1,4 +1,4 @@
-# ADR-029 — Compose deployment for a trusted Windows checkout
+# ADR-029 — Compose deployment for a trusted checkout
 
 Proposed for [#565](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/565).
 The existing [stdio trust boundary](ADR-020-codex-local-trust-no-key-contract.md)
@@ -15,7 +15,11 @@ tool budget. Running a Compose controller inside Pi would expose the daemon.
 ## Decision
 
 Use [a separate Compose project](../../compose.desktop.yaml) per absolute checkout.
-Keep Windows Codex, PowerShell configuration and Docker control on the host.
+Keep Codex and Docker control on the host. On WSL and native Linux the
+[transport](../../operations/desktop/desktop.sh) uses Bash and GNU timeout,
+pins a local Unix socket in the generated profiles and requires a successful
+container receipt. An unavailable CLI blocks with exit 2. The separate
+PowerShell adapter remains available outside this qualification matrix.
 Run a warm hook service and a distinct Codex stdio service. Pi runs in a
 disposable container with its own local stdio child. Verification is an explicit
 one-shot command. Both clients use the same path inside their own namespaces.
@@ -25,7 +29,7 @@ the existing restricted database role and the model qualification procedure.
 
 | Component | Owner, mounts and transport |
 | --- | --- |
-| Codex UI | Operator account on Windows, generated MCP and hook entries. Host edits require separate authorization. |
+| Codex UI | Operator account, generated MCP and hook entries. Host edits require separate authorization. |
 | hooks | UID 1000, read-only source, private admission and catalog in tmpfs, SQLite decision volume. No DB secret. Optional ordinary model shares the qualified service's loopback. |
 | codex | UID 1000, read-only source and private admission, Docker exec stdin/stdout with no network. |
 | pi | UID 1000, read-only source, ephemeral home, provider network, clean environment for the MCP child. |
@@ -48,4 +52,4 @@ start a session. Legacy settings remain an explicit rollback option.
 Keep the desktop database separate from legacy volumes to avoid changing
 credentials or authentication on an existing cluster. An operator can rehearse
 migration on a restored copy. No automatic import, fallback or deletion.
-Docker Desktop may itself use WSL2. Its availability remains a prerequisite.
+Qualification uses local Docker Engine on WSL and native Linux only.

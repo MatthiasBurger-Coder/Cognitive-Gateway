@@ -37,8 +37,8 @@ compose up -d --wait --wait-timeout 90 postgres
 compose exec -T postgres bash /deploy/migrate.sh
 compose up -d --force-recreate --wait --wait-timeout 90 hooks codex
 bash tests/desktop/smoke.sh
-compose run --rm -T --no-deps verify verify run python:desktop test_transport
-compose stop
+bash operations/desktop/desktop.sh verify run python:desktop test_transport
+# Keep the services running for the installed client check below.
 ```
 
 The client containers run as UID 1000. Use a matching Linux account for
@@ -49,6 +49,63 @@ observations separately. For recovery tests use the same `compose` function
 before stopping the services. For the optional model set
 `CG_MODEL_TOKEN_FILE=$CG_SECRET_DIR/model` in the environment and append
 `-f compose.model.yaml -f compose.desktop.model.yaml` before the subcommand.
+
+## Installed Linux client and second operator check
+
+Use Codex 0.180.0 with direct access to the selected Unix socket. Review
+[the Linux transport](../operations/desktop/desktop.sh) first. Use a fresh
+disposable clone without personal Codex settings. Generate both candidates
+outside Git, inspect the absolute path, socket, two hooks and two enabled
+MCP tools. A changed checkout path, daemon or project needs new profiles.
+
+```bash
+cg=operations/desktop/desktop.sh
+bash "$cg" profile hooks > "$CG_SECRET_DIR/hooks.json"
+bash "$cg" profile mcp > "$CG_SECRET_DIR/config.toml"
+cat "$CG_SECRET_DIR/hooks.json" "$CG_SECRET_DIR/config.toml"
+```
+
+With Codex closed, install only in that fresh clone. Preserve an existing
+custom profile by merging the registrations manually. Never stage the
+machine-specific hooks file.
+
+```bash
+test ! -e .codex/config.toml
+git diff --exit-code HEAD -- .codex/hooks.json
+cp .codex/hooks.json "$CG_SECRET_DIR/original-hooks.json"
+install -m 600 "$CG_SECRET_DIR/hooks.json" .codex/hooks.json
+install -m 600 "$CG_SECRET_DIR/config.toml" .codex/config.toml
+codex mcp list
+```
+
+Review and trust the project **and both individual hooks** in Codex.
+Check the effective commands and trust status in `/hooks` before sending
+requests. Project trust alone can leave the hooks inactive. Stop on any
+untrusted, missing or duplicate registration. Confirm that an ordinary
+request to print a fixed word runs. In a separate turn use
+`CG: inspect workspace dependencies`. Expect inspection context and no
+tool effects. Check rejection with `CG: unsupported`. Use a new turn after
+any outage. Restart both services on HEAD changes. To check the verifier
+use `bash "$cg" verify run python:architecture test_dependencies`. The
+launcher requires a matching final status. Exit 2 with stage `startup`
+means there was no reliable verdict, even if Docker returned 1.
+
+For independent reproduction record the SHA before installation, kernel,
+Docker and Compose versions, image IDs, configuration hash, client versions,
+exit statuses, timings and expected versus observed effects. Include
+`compose config | sha256sum` and `compose images`. Exclude credentials,
+personal paths and raw prompts. Report any deviations and return the
+sanitized record to the reviewer. After closing Codex, check that only
+your generated files are being restored.
+
+```bash
+cmp "$CG_SECRET_DIR/hooks.json" .codex/hooks.json
+cmp "$CG_SECRET_DIR/config.toml" .codex/config.toml
+cp "$CG_SECRET_DIR/original-hooks.json" .codex/hooks.json
+mv .codex/config.toml "$CG_SECRET_DIR/used-config.toml"
+compose stop
+git status --short
+```
 
 ## Windows client installation reference
 
