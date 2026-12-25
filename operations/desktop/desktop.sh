@@ -3,6 +3,10 @@
 set -euo pipefail
 umask 077
 action=${1:-}
+if [[ $action == --help || $action == -h ]]; then
+    echo 'Usage: bash operations/desktop/desktop.sh profile hooks|mcp | verify ARGS... | hook ID SOCKET EVENT'
+    exit 0
+fi
 shift || exit 2
 if [[ $action == hook ]]; then
     # Codex blocks on exit 2. A CLI failure or a missing receipt must also block.
@@ -15,21 +19,20 @@ if [[ $action == hook ]]; then
         *) exit 2 ;;
     esac
     deadline=$(($(date +%s) + limit))
+    log=$(mktemp)
+    trap 'rm -f -- "$log"; echo "Gateway hook unavailable or denied." >&2; exit 2' EXIT
     result=$(timeout -k .3 "$limit" docker --host "$socket" exec -i "$id-hooks-1" \
-        timeout -k .2 "$limit" python3 -IBu /opt/desktop/entry.py hook "$event" "$deadline" 2>&1)
-    receipt=${result##*$'\n'}
+        timeout -k .2 "$limit" python3 -IBu /opt/desktop/entry.py hook "$event" "$deadline" 2>"$log")
+    # Docker multiplexes stdout and stderr independently. Their arrival order
+    # cannot identify the last record. Only stderr carries the receipt.
+    receipt=$(<"$log")
     pattern='^\{"stage": "hook", "elapsed_ms": [0-9]+, "status": 0\}$'
     [[ $receipt =~ $pattern ]]
-    # Only a single hook response may precede the terminal receipt.
-    if [[ $event == PreToolUse ]]; then
-        [[ $result == "$receipt" ]]
-    elif [[ $result != "$receipt" ]]; then
-        response=${result%$'\n'*}
-        [[ $response != *$'\n'* && $response == '{"hookSpecificOutput": '*'}' ]]
+    if [[ -n $result ]]; then
+        [[ $event == UserPromptSubmit && $result != *$'\n'* && $result == '{"hookSpecificOutput": '*'}' ]]
+        printf '%s\n' "$result"
     fi
-    if [[ $result != "$receipt" ]]; then
-        printf '%s\n' "${result%$'\n'*}"
-    fi
+    rm -f -- "$log"
     trap - EXIT
     exit 0
 fi

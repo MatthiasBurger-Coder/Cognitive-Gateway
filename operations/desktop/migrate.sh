@@ -1,5 +1,10 @@
 #!/bin/bash
 set -euo pipefail
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo 'Usage: bash /deploy/migrate.sh (inside the desktop PostgreSQL container)'
+    exit 0
+fi
+(( $# == 0 )) || exit 2
 export PGUSER=cognitive_gateway PGDATABASE=cognitive_gateway PGHOST=127.0.0.1
 runtime=$(cat /run/secrets/runtime)
 [[ $runtime =~ ^[0-9a-f]{64}$ ]]

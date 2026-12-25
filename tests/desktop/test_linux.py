@@ -14,14 +14,14 @@ class LinuxTransport(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         cli = Path(directory) / "docker"
-        cli.write_text('#!/bin/sh\nprintf "%s\\n" "$RECORD" >&2\nexit "$CODE"\n')
+        cli.write_text('#!/bin/sh\nprintf "%s\\n" "$RECORD" >&2\nprintf "%s" "$RESPONSE"\nexit "$CODE"\n')
         cli.chmod(0o700)
         self.env = dict(os.environ, PATH=directory + ":" + os.environ["PATH"],
                         CG_HOST_ROOT=str(ROOT), CG_DESKTOP_ID="test-project")
 
-    def launch(self, *args, record="", code=0):
+    def launch(self, *args, record="", code=0, response=""):
         return subprocess.run(["bash", ROOT / "operations/desktop/desktop.sh", *args],
-                              env=dict(self.env, RECORD=record, CODE=str(code)),
+                              env=dict(self.env, RECORD=record, CODE=str(code), RESPONSE=response),
                               input="", text=True, capture_output=True, timeout=6)
 
     def test_hook_requires_clean_success_receipt(self):
@@ -35,6 +35,18 @@ class LinuxTransport(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn("private", result.stderr)
+
+    def test_hook_response_can_follow_stderr_receipt(self):
+        receipt = json.dumps(dict(stage="hook", elapsed_ms=8, status=0))
+        body = json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit"}})
+        args = ("hook", "test-project", "unix:///run/docker.sock")
+        result = self.launch(*args, "UserPromptSubmit", record=receipt, response=body)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, body + "\n")
+        for event, response in [("PreToolUse", body), ("UserPromptSubmit", "bad")]:
+            result = self.launch(*args, event, record=receipt, response=response)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
 
     def test_stage_and_exit_must_agree(self):
         for stage, status in [("test", 0), ("test", 1), ("plan", 2),
