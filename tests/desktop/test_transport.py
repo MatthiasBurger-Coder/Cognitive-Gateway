@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -23,17 +24,47 @@ gateway = module(ROOT / "scripts/codex_gateway_hook.py")
 
 
 class DesktopProfiles(unittest.TestCase):
+    def names(self):
+        names = entry.desktop_tools(ROOT)
+        self.assertEqual(set(names), {"cg_situation_inspect_v1", "cg_situation_assess_v1",
+                                     "cg_capabilities_resolve_v1", "cg_state_explain_v1",
+                                     "cg_context_compile_v1"})
+        return names
+
+    def test_refuse_mutation_even_if_listed(self):
+        names = json.loads((ROOT / "operations/codex/desktop-tools.json").read_text())
+        names[0] = "cg_session_start_v1"
+        with patch.object(Path, "read_text", side_effect=[
+            json.dumps(names), (ROOT / "schemas/codex/v1/catalog.json").read_text()
+        ]):
+            self.assertRaises(ValueError, entry.desktop_tools)
+
     def test_shared_server_and_separate_bindings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".codex").mkdir()
+            (root / "schemas").symlink_to(ROOT / "schemas")
+            (root / "operations").symlink_to(ROOT / "operations")
+            with patch.dict(sys.modules, codex_gateway_hook=gateway):
+                inspections = module(ROOT / "scripts/install_codex_inspections.py")
             with (patch.multiple(entry, ROOT=root, HOME=root, READY=root / "ready",
                                  ADMISSION=root / "admission.json"),
                   patch.dict(os.environ, CG_WORKSPACE="cg-test", CG_CODEX_VERSION="0.180.0"),
                   patch.object(entry, "revision", return_value="a" * 40),
+                  patch.dict(sys.modules, install_codex_inspections=inspections),
+                  patch.object(inspections, "catalog_snapshot", return_value=ROOT / "catalog"),
+                  patch.object(gateway, "run", return_value={"resolution": {"basis": {}}}),
                   patch.object(entry.subprocess, "run")):
-                entry.install("codex")
-                entry.install("pi")
+                for client in ("codex", "pi"):
+                    entry.install(client)
+                    mapping, = json.loads((root / "seed.json").read_text())["mappings"]
+                    resources = {r["reference"]["id"]: r for r in mapping["resources"]}
+                    for key in ("plan", "rules", "process"):
+                        self.assertEqual(resources[key]["reference"], mapping["canonical"][key])
+                    self.assertEqual(resources["projection"]["document"]["target_runtime"], client)
+                    self.assertEqual(resources["assembly"]["document"]["scope"], client + "-cg-test")
+                    self.assertEqual(mapping["canonical"]["policy"]["policies"][0]["allowed_capabilities"],
+                                     ["architecture.dependency-analysis"])
             codex = tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"]
             pi = json.loads((root / ".pi/agent/mcp.json").read_text())["mcpServers"]
         self.assertEqual(list(codex), ["cognitive_gateway"])
@@ -41,10 +72,9 @@ class DesktopProfiles(unittest.TestCase):
         server = pi["cognitive_gateway"]
         self.assertTrue(server["enabled"])
         self.assertEqual(server["exposure"], "hidden")
-        self.assertEqual(server["toolExposure"], {
-            "cg_situation_inspect_v1": "codemode",
-            "cg_situation_assess_v1": "codemode",
-        })
+        names = self.names()
+        self.assertEqual(codex["cognitive_gateway"]["enabled_tools"], names)
+        self.assertEqual(server["toolExposure"], dict.fromkeys(names, "codemode"))
         for client, profile in (("pi", pi), ("codex", codex)):
             registration = profile["cognitive_gateway"]
             self.assertEqual(registration["command"], "/usr/bin/env")

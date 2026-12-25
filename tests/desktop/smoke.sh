@@ -45,6 +45,12 @@ check_decision UserPromptSubmit denied 2 'CG: unsupported'
 check_decision PreToolUse denied 2
 check_decision UserPromptSubmit denied 2 Hello
 
+# Each run gets a fresh private home, catalog and admission.
+for client in codex pi; do
+    "${compose[@]}" run --rm -T --no-deps --entrypoint python3 verify \
+        -IB tests/desktop/check_mcp.py "$client"
+done
+
 pi_status=0
 listing=$("${compose[@]}" run --rm -T pi pi mcp list) || pi_status=$?
 printf 'pi_status=%d\n' "$pi_status"

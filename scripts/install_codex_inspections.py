@@ -64,7 +64,7 @@ def catalog_snapshot():
     return target
 
 
-def build(base, route, catalog, cg):
+def build(base, route, catalog, cg, *, desktop_client=None):
     cap = route.capability
     skill = json.loads((catalog / "skills" / (route.skill + ".json")).read_text())
     (capability,) = skill["provided_capabilities"]
@@ -202,7 +202,7 @@ def build(base, route, catalog, cg):
         policies=[
             dict(
                 id="inspect-policy",
-                description="Read-only Codex inspection",
+                description="Read-only desktop inspection" if desktop_client else "Read-only Codex inspection",
                 allowed_capabilities=[cap],
             )
         ],
@@ -223,7 +223,7 @@ def build(base, route, catalog, cg):
         id="compiled-context",
         decision_reference="codex-inspection",
         state_decision="initial-state",
-        target_runtime="codex",
+        target_runtime=desktop_client or "codex",
         state=dict(
             blocker_state="CLEAR", gate_state="PENDING", workflow_state="RUNNING"
         ),
@@ -247,6 +247,9 @@ def build(base, route, catalog, cg):
         policy=policy,
     )
     register("projection", "cg.context-projection", projection)
+    if desktop_client:
+        # The local host accepts assessment input only from an admitted source.
+        register("assembly", "cg.situation-assembly", context)
     return dict(schema_version=1, mappings=[mapping])
 
 

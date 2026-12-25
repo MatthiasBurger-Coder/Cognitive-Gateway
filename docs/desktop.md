@@ -55,7 +55,7 @@ before stopping the services. For the optional model set
 Use Codex 0.180.0 with direct access to the selected Unix socket. Review
 [the Linux transport](../operations/desktop/desktop.sh) first. Use a fresh
 disposable clone without personal Codex settings. Generate both candidates
-outside Git, inspect the absolute path, socket, two hooks and two enabled
+outside Git, inspect the absolute path, socket, two hooks and five enabled
 MCP tools. A changed checkout path, daemon or project needs new profiles.
 
 ```bash
@@ -176,18 +176,26 @@ Copy-Item -LiteralPath "$private\hooks.json" -Destination .codex\hooks.json
 Copy-Item -LiteralPath "$private\config.toml" -Destination .codex\config.toml
 ```
 
-Both Docker clients register `cognitive_gateway` and expose
-`cg_situation_inspect_v1` and `cg_situation_assess_v1`. Codex uses Docker exec
-with stdin and no TTY. Pi starts its own cg-mcp with an empty environment
-and exposes the two tools through codemode. Each client keeps its own
-binding and session.
+Both Docker clients register `cognitive_gateway`. The [desktop allowlist](../operations/codex/desktop-tools.json)
+selects five inspection tools from the [v1 catalog](../schemas/codex/v1/catalog.json).
+Linux and Windows Codex use `enabled_tools`. Pi uses codemode with other tools hidden.
+Each client has its own binding, session, catalog snapshot and admission.
 
-After upgrading, rebuild the Pi image and restart Pi. Update Docker Pi
-references from `cognitive_gateway_prod` to `cognitive_gateway`. Check
-`pi mcp list` inside the Pi container for `cognitive_gateway: connected`.
-The Docker profile no longer exposes capability resolution, context
-compilation or state explanation. The [optional standalone Pi profile](pi-local-setup.md)
-keeps its existing name and five tools.
+Rebuild the client, Pi and verifier images, recreate hooks and Codex, then
+regenerate the Codex MCP profile using the steps above. On Windows run
+`prepare` again before `start`. Merge the updated registration into any
+custom settings and restart the clients. Replace Docker Pi references to
+`cognitive_gateway_prod` with `cognitive_gateway`. The optional standalone
+Pi profile remains separate.
+
+The [canonical host](codex-canonical-host.md) admits the default read-only
+dependency analysis in DEVELOPMENT / FULL_PATH. Inspect a Cargo fact by
+reference and assess the admitted `assembly`. Resolve the pinned plan, rules
+and process. Use the resulting `local-resolution` reference for explain and
+compile. Compile also requires the admitted projection, `step-condition.0`
+and an empty candidate list. References belong to the issuing binding.
+No session mutation or additional inspection route is granted. Explicit
+Codex inspection prompts retain their hook restrictions.
 
 Both publish the two Cargo facts from pinned Git via
 [the existing publisher](../scripts/publish-local-project-facts.py).
