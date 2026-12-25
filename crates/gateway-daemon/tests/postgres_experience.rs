@@ -51,6 +51,118 @@ fn config() -> postgres::Config {
     config
 }
 
+// #597 characterizes CG-18 before reflection. Both simulated callers use
+// the same operator identity and independent PostgreSQL connections.
+#[test]
+#[ignore = "requires isolated PostgreSQL with the project migrations"]
+fn concurrent_handoff_has_one_decision_and_preserves_the_forgotten_key() {
+    let config = config();
+    let project = format!(
+        "handoff-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let source = record(&project, "experience-run", "SUCCESS");
+    let barrier = std::sync::Barrier::new(2);
+    let stores = ["operator", "reflection"].map(|caller| {
+        (
+            caller,
+            PostgresMemoryStore::connect_config(&config).unwrap(),
+        )
+    });
+    let results = std::thread::scope(|threads| {
+        let attempts = stores.map(|(caller, store)| {
+            let source = source.clone();
+            let barrier = &barrier;
+            threads.spawn(move || {
+                barrier.wait();
+                MemoryApplication::new(store).admit(source, id(caller), at())
+            })
+        });
+        attempts.map(|attempt| attempt.join().unwrap())
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(matches!(
+        results.into_iter().find_map(Result::err),
+        Some(MemoryError::Duplicate | MemoryError::RevisionConflict)
+    ));
+
+    // Recover by key after losing the admission reply.
+    let mut memory = MemoryApplication::new(PostgresMemoryStore::connect_config(&config).unwrap());
+    let key = &source.id;
+    let scope = &source.scope;
+    let entry = memory.store().get(scope, key).unwrap().unwrap();
+    assert_eq!(entry.record, source);
+    assert_eq!(entry.state, CurationState::Pending);
+    assert_eq!(memory.store().decisions(scope, key).unwrap().len(), 1);
+    let mut changed = source.clone();
+    changed.source_digest = ContentDigest::new("b".repeat(64)).unwrap();
+    assert_eq!(
+        memory.admit(changed, id("retry"), at()),
+        Err(MemoryError::Duplicate)
+    );
+    assert_eq!(memory.store().get(scope, key).unwrap().unwrap(), entry);
+    let mut alias = source.clone();
+    alias.id = id("another-event");
+    assert_eq!(
+        memory.admit(alias.clone(), id("alias"), at()),
+        Err(MemoryError::Duplicate)
+    );
+    let forgotten = memory
+        .curate(
+            scope,
+            key,
+            entry.revision,
+            MemoryChange {
+                action: MemoryAction::Forget,
+                reason: id("withdraw"),
+                at: at(),
+                replacement: None,
+                successor: None,
+            },
+        )
+        .unwrap();
+    assert!(forgotten.record.payload.is_none());
+    assert_eq!(
+        memory.admit(source.clone(), id("retry"), at()),
+        Err(MemoryError::Duplicate)
+    );
+    // Baseline gap: the partial index excludes forgotten rows. I2 must
+    // reject this alias before reflection can call admission.
+    assert_eq!(
+        memory.admit(alias, id("alias"), at()).unwrap().state,
+        CurationState::Pending
+    );
+    assert_eq!(memory.store().list(scope).unwrap().len(), 2);
+    for (first, second) in [("operator", "reflection"), ("reflection", "operator")] {
+        let input = record(&project, first, "SUCCESS");
+        memory.admit(input.clone(), id(first), at()).unwrap();
+        assert_eq!(
+            memory.admit(input.clone(), id(second), at()),
+            Err(MemoryError::Duplicate)
+        );
+        let decisions = memory.store().decisions(scope, &input.id).unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].reason, id(first));
+    }
+    let mut client = config.connect(postgres::NoTls).unwrap();
+    client
+        .execute(
+            "DELETE FROM cg_memory_decisions WHERE scope = $1",
+            &[&project.as_str()],
+        )
+        .unwrap();
+    client
+        .execute(
+            "DELETE FROM cg_memory_entries WHERE scope = $1",
+            &[&project.as_str()],
+        )
+        .unwrap();
+}
+
 fn record(project: &str, name: &str, outcome: &str) -> ExperienceRecord {
     ExperienceRecord {
         schema_version: MEMORY_SCHEMA_VERSION,

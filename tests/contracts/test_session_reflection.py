@@ -1,0 +1,178 @@
+"""Synthetic #451 examples. These oracles inspect fixtures, never grant admission."""
+
+import base64
+import json
+import unittest
+from dataclasses import dataclass, replace
+from enum import Enum
+from hashlib import sha256
+
+
+class Proof(Enum):
+    CONNECTOR = "post-effect"
+    ARTIFACT = "artifact"
+    FAILURE = "negative-verdict"
+    CORRECTION = "approval"
+
+
+@dataclass(frozen=True)
+class Terminal:
+    owner: str
+    scope: str
+    session: str
+    run: str
+    revision: int
+
+
+@dataclass(frozen=True)
+class Receipt:
+    terminal: Terminal
+    kind: Proof
+    reference: str
+    digest: str
+    validation: str
+    issuer: str
+    subject: str
+
+
+KEY = Terminal("owner-a", "scope-a", "session-a", "run-a", 7)
+
+
+def fixture(kind, ref, issuer, subject):
+    digest = sha256(f"{ref}/{subject}".encode()).hexdigest()
+    return Receipt(KEY, kind, ref, digest, "verified", issuer, subject)
+
+
+# The tuples stand in for independently resolved records in the future service.
+# The correction identifies an earlier finding, with no implied outcome label.
+SOURCES = (
+    (fixture(Proof.CONNECTOR, "receipt-a", "goal-verifier", "after-a"), "SUCCESS"),
+    (fixture(Proof.ARTIFACT, "receipt-b", "artifact-verifier", "artifact-b"), "SUCCESS"),
+    (fixture(Proof.FAILURE, "receipt-c", "goal-verifier", "attempt-c"), "FAILURE"),
+    (fixture(Proof.CORRECTION, "approval-d", "curator", "receipt-c"), None),
+)
+
+
+@dataclass(frozen=True)
+class Proposal:
+    key: tuple[Terminal, str]
+    source: Receipt
+    outcome: str | None
+    state: str = "pending"
+
+
+def check_proposals(proposals, sources):
+    """Compare delivered rows to trusted fixtures, including replay cardinality."""
+    expected = {(r.terminal, r.reference): (r, label) for r, label in sources}
+    for row in proposals:
+        if row.state != "pending" or expected.pop(row.key, None) != (row.source, row.outcome):
+            raise ValueError("unexpected, repeated or mislabeled admission")
+    if expected:
+        raise ValueError("missing admission")
+
+
+class EvidenceContract(unittest.TestCase):
+    def test_exact_binding_and_replay_identity(self):
+        for source, label in SOURCES:
+            proposal = Proposal((KEY, source.reference), source, label)
+            expected = [(source, label)]
+            with self.subTest(kind=source.kind):
+                check_proposals([proposal], expected)
+                for rows in ([], [proposal, proposal], [replace(proposal, state="validated")]):
+                    with self.assertRaises(ValueError):
+                        check_proposals(rows, expected)
+                for field in ("owner", "scope", "session", "run", "revision"):
+                    bad = replace(KEY, **{field: 6 if field == "revision" else "foreign"})
+                    with self.assertRaises(ValueError):
+                        check_proposals([replace(proposal, key=(bad, source.reference))], expected)
+                for field in ("reference", "digest", "issuer", "subject", "validation"):
+                    wrong = replace(source, **{field: "untrusted"})
+                    with self.assertRaises(ValueError):
+                        check_proposals([replace(proposal, source=wrong)], expected)
+                if label != "SUCCESS":
+                    with self.assertRaises(ValueError):
+                        check_proposals([replace(proposal, outcome="SUCCESS")], expected)
+
+    def test_late_approval_preserves_the_original_failure(self):
+        failure, approval = SOURCES[2:]
+        first = Proposal((KEY, "receipt-c"), failure[0], "FAILURE")
+        correction = Proposal((KEY, "approval-d"), approval[0], None)
+        self.assertEqual(correction.source.subject, first.source.reference)
+        check_proposals([first, correction], [failure, approval])
+        with self.assertRaises(ValueError):
+            check_proposals([correction], [failure, approval])
+
+    def test_operational_states_are_never_receipt_types(self):
+        for state in ("ack", "failed", "timeout", "unknown", "cancelled",
+                      "already-satisfied", "unapproved-correction", "log-error"):
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                Proof(state)
+
+
+def check_usage(events, limit):
+    """Audit one aggregate resource across process lifetimes in a synthetic trace."""
+    spent = 0
+    reservations = {}
+    settled = set()
+    for action, operation, units in events:
+        if action == "restart":
+            continue
+        if type(units) is not int or units < 0:
+            raise ValueError("unaccounted usage")
+        if action == "reserve":
+            if operation in settled or operation in reservations:
+                raise ValueError("operation already charged")
+            reservations[operation] = units
+        elif action == "settle" and units <= reservations.get(operation, -1):
+            del reservations[operation]
+            settled.add(operation)
+            spent += units
+        else:
+            raise ValueError("invalid settlement")
+        if spent + sum(reservations.values()) > limit:
+            raise ValueError("limit exceeded")
+    return spent, reservations
+
+
+class BudgetContract(unittest.TestCase):
+    def test_restart_cannot_reset_consumption_or_release_an_uncertain_reservation(self):
+        prefix = [("reserve", "first", 3), ("settle", "first", 2),
+                  ("reserve", "second", 1), ("restart", "", None)]
+        self.assertEqual(check_usage(prefix, 3), (2, {"second": 1}))
+        self.assertEqual(check_usage(prefix + [("settle", "second", 1)], 3), (3, {}))
+        for extra in [("reserve", "late-approval", 1), ("settle", "second", None),
+                      ("settle", "first", 2), ("reserve", "second", 1)]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                check_usage(prefix + [extra], 3)
+
+
+# Only a bounded code is allowed on optional diagnostic sinks in these examples.
+# Review details and unresolved writes belong to a separate authorized view.
+SAFE_EVENTS = {
+    b'{"status":"pending"}', b'{"status":"no-change"}', b'{"status":"unresolved"}'
+}
+
+
+def check_diagnostics(outputs):
+    for data in outputs:
+        if data not in SAFE_EVENTS:
+            raise ValueError("unexpected diagnostic payload")
+
+
+class PrivacyContract(unittest.TestCase):
+    def test_disabled_and_safe_outputs(self):
+        check_diagnostics([])
+        check_diagnostics(SAFE_EVENTS)
+
+    def test_any_unapproved_field_or_value_fails_the_output_oracle(self):
+        canary = "synthetic-451"
+        values = [canary, {"nested": [canary]}, "first\n" + canary, "Δ" + canary,
+                  base64.b64encode(canary.encode()).decode(), canary * 8192,
+                  "scope-b", "foreign-session"]
+        for index, value in enumerate(values):
+            for sink in ("log", "trace", "console", "error"):
+                with self.subTest(sink=sink, fixture=index):
+                    for event in ({"status": "pending", "detail": value}, {"status": value}):
+                        raw = json.dumps(event, separators=(",", ":")).encode()
+                        with self.assertRaises(ValueError):
+                            check_diagnostics([b'{"status":"pending"}', raw])
