@@ -67,14 +67,22 @@ class Receiver(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/v1/responses":
             data = self.rfile.read(int(self.headers["Content-Length"]))
-            self.server.requests.append((time.monotonic(), json.loads(data)["input"]))
-            if self.server.case in PAIRS and len(self.server.requests) == 1:
+            request = json.loads(data)
+            self.server.requests.append((time.monotonic(), request["input"]))
+            if self.server.case == "thread":
+                (self.server.home / "tools").write_text(fingerprint(request["tools"]))
+                reply = "Recorded."
+            elif self.server.case in PAIRS and len(self.server.requests) == 1:
                 case = self.server.case
                 record = json.loads((self.server.home / "observation").read_bytes())
                 items = self.server.requests[0][1]
                 outline = assess(case, items, record)
                 reply = local_reply(outline, CASES[case])
                 check_question(reply)
+            else:
+                self.send_error(400)
+                return
+            if reply:
                 self.server.reply = reply
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -100,7 +108,7 @@ class Receiver(BaseHTTPRequestHandler):
         self.send_error(400)
 
 
-def execute(home, codex, prompt):
+def execute(home, codex, prompt, *, resume=None):
     with HTTPServer(("127.0.0.1", 0), Receiver) as server:
         server.requests = []
         server.home = home
@@ -132,12 +140,17 @@ trust_level = "trusted"
         start = time.monotonic()
         output = (
             ["--output-last-message", str(home / "answer")]
-            if server.case in PAIRS
+            if server.case == "thread" or server.case in PAIRS
             else []
         )
+        command = [codex, "exec", "--sandbox", "read-only", *output]
+        if server.case != "thread":
+            command.append("--ephemeral")
+        elif resume:
+            command.extend(["resume", resume])
         try:
             proc = subprocess.run(
-                [codex, "exec", "--ephemeral", "--sandbox", "read-only", *output, "-"],
+                [*command, "-"],
                 input=prompt.encode(),
                 capture_output=True,
                 timeout=45,
@@ -154,7 +167,11 @@ trust_level = "trusted"
             server.shutdown()
             thread.join()
         reply = None
-        if server.case in PAIRS and proc.returncode == 0 and server.reply:
+        if (
+            (server.case == "thread" or server.case in PAIRS)
+            and proc.returncode == 0
+            and server.reply
+        ):
             reply = (home / "answer").read_text().strip()
             check(reply == server.reply)
         return server.requests, start, proc.stdout + proc.stderr, reply
@@ -180,6 +197,23 @@ def probe(home):
     binary, args, options = module["launcher"]()
     case = (home / "case").read_text()
     record = {"operations": [], "source": digest(event["prompt"].encode())}
+
+    if case == "thread":
+        with (home / "submission").open("a") as stream:
+            stream.write("1")
+        check(event["hook_event_name"] == "UserPromptSubmit")
+        record.update(session=event["session_id"], turn=event["turn_id"])
+        if (home / "replay").exists():
+            # Simulate the same event having already reserved its turn.
+            session = module["focus_digest"](event["session_id"])
+            path = home / "ordinary" / f"focus-{session}.json"
+            state = json.loads(path.read_bytes())
+            check(state["focus"]["target"] == "plan")
+            state["seen"].append(
+                module["focus_turn_id"](event["session_id"], event["turn_id"])
+            )
+            path.write_text(json.dumps(state))
+            record["injected"] = True
 
     def audit(name, args):
         if name == "subprocess.Popen":
@@ -213,11 +247,17 @@ def probe(home):
                 not {"session", "start_session", "authority", "permissions"}
                 & result.keys()
             )
+            if case == "thread":
+                record["brief"] = {
+                    k: v for k, v in result.items() if k != "canonical_ir"
+                }
             if case in PAIRS:
                 check("canonical_ir" not in result)
                 record["outline"] = fingerprint(result)
             envelope = result.get("canonical_ir", {})
             if "binding" in envelope:
+                if case == "thread":
+                    check(envelope["binding"]["turn_id"] == event["turn_id"])
                 record["private"] = [
                     value
                     for key, value in envelope["binding"].items()
@@ -238,6 +278,9 @@ def probe(home):
         elif set(result) == {"verified"} and result["verified"] is True:
             request = params[-1]
             check(request["prompt"] == event["prompt"])
+            if case == "thread":
+                check(request["envelope"]["binding"]["turn_id"] == event["turn_id"])
+                record["bound"] = True
             check(
                 record["expected"]
                 == fingerprint(
@@ -347,6 +390,11 @@ def prepare(home, helper, customer=None):
         if customer:
             marker["overlay_sha256"] = digest(overlay)
         (directory / "enabled.json").write_text(json.dumps(marker))
+    install_probe(home)
+    return original
+
+
+def install_probe(home):
     (home / "python3").write_text(f"""#!/usr/bin/python3 -I
 import runpy, sys
 from pathlib import Path
@@ -357,7 +405,6 @@ else:
     os.execv("/usr/bin/python3", ["python3", *sys.argv[1:]])
 """)
     (home / "python3").chmod(0o700)
-    return original
 
 
 MODIFY = {

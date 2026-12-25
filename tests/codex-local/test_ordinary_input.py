@@ -278,5 +278,70 @@ class ReceiverEvidence(unittest.TestCase):
             assess("large_input", items, dict(record, operations=["prompt.describe"]))
 
 
+class ThreadEvidence(unittest.TestCase):
+    def setUp(self):
+        thread = runpy.run_path(str(TESTS / "scripts/qualify-thread.py"))
+        self.assess = thread["assess"]
+        self.prompt = thread["OTHER"]
+        self.hook = thread["hook"]
+        self.previous = [("user", thread["SEED"]), ("assistant", "Recorded.")]
+        self.data = json.loads(
+            (TESTS / "fixtures/ordinary-prompt-v1/validated.json").read_bytes()
+        )
+        del self.data["binding"]
+        task = self.data["outcome"]["task"]
+        task["target"]["reference"]["id"] = "process"
+        task["goal"]["outcome"] = "properties"
+        self.record = dict(
+            session="private-session",
+            turn="private-turn",
+            bound=True,
+            verified=True,
+            operations=["prompt.describe", "prompt.verify-delivery"],
+            source=runner["digest"](self.prompt.encode()),
+            brief=dict(
+                action_cues=[],
+                topics=[],
+                negated_cues=[],
+                issues=[],
+                constraint_cue=False,
+                question=False,
+                quoted_code=False,
+            ),
+        )
+
+    def verify(self, **changes):
+        record = dict(self.record, expected=runner["fingerprint"](self.data))
+        record.update(changes)
+        section = (
+            self.hook["render_ir"](self.data)
+            + "\n"
+            + self.hook["render_outline"](record["brief"])
+        )
+        current = [("user", self.prompt), ("developer", section)]
+        self.assess(
+            self.previous + current, record, self.prompt, "process", self.previous
+        )
+
+    def test_thread_requires_current_binding_and_unmodified_history(self):
+        self.verify()
+        with self.assertRaises(ValueError):
+            self.verify(bound=False)
+        with self.assertRaises(ValueError):
+            self.verify(operations=self.record["operations"] + ["session.start"])
+        with self.assertRaises(ValueError):
+            self.assess(self.previous * 2, self.record, self.prompt, "process", [])
+
+    def test_matching_proof_cannot_carry_previous_target_or_restriction(self):
+        task = self.data["outcome"]["task"]
+        task["target"]["reference"]["id"] = "plan"
+        with self.assertRaises(ValueError):
+            self.verify()
+        task["target"]["reference"]["id"] = "process"
+        task["inputs"] = [{"role": "no-push"}]
+        with self.assertRaises(ValueError):
+            self.verify()
+
+
 if __name__ == "__main__":
     unittest.main()

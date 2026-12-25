@@ -1264,6 +1264,27 @@ fn admitted_stdio_and_cli_share_interpretation_without_starting_sessions() {
                     == true
             };
             assert!(verify(envelope));
+            // #514/#546: even a verified advisory turn cannot authorize exact
+            // submission. Reuse its source and capture in a start request.
+            let mut start = input.clone();
+            start["input"]["text"] = json!(source);
+            start["input"]["capture_digest"] = envelope["binding"]["capture_digest"].clone();
+            start["start_session"] = json!(true);
+            fs::write(&request, start.to_string()).unwrap();
+            let denied = Command::new(env!("CARGO_BIN_EXE_cg-local"))
+                .env_clear()
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+                .args(["--operation", "text.submit"])
+                .args(args)
+                .arg("--request")
+                .arg(&request)
+                .output()
+                .unwrap();
+            fs::write(&request, input.to_string()).unwrap();
+            assert!(!denied.status.success());
+            let response: Value = serde_json::from_slice(&denied.stdout).unwrap();
+            assert_eq!(response["diagnostics"][0]["code"], "CG_SCOPE_DENIED");
+            assert!(response["result"].is_null(), "{response}");
             for key in [
                 "request_id",
                 "turn_id",

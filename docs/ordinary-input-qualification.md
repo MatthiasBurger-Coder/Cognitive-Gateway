@@ -1,5 +1,8 @@
 # Installed Codex input evidence
 
+The [same-thread run](#same-thread-isolation-and-session-authority) passed
+16 turns across two installed WSL Codex threads using a temporary overlay.
+
 **Installed WSL passed 18/18** including [two matching components](#two-matching-components).
 The earlier installed WSL run passed 16/16 with the [customer-search extension](#customer-search-modification) for
 [#544](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/544).
@@ -358,3 +361,108 @@ unobserved host effects and full CI remain outside this run.
 Focused verification passed 41 hook and 11 receiver tests. Verifier history
 had five prior hook failures, most recently the canonical budget regression,
 and zero receiver failures. The historical regression passed here.
+
+## Same-thread isolation and session authority
+
+[#546](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/546)
+extends the [installed run after repair](#installed-run-after-repair) for
+[#514](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/514)
+IR3 and IR5. On 2026-12-25 from 03:34:28 to 03:34:55 UTC the
+[thread runner](../tests/scripts/qualify-thread.py) passed 16/16, exit 0.
+The [earlier focus checks](../tests/codex-local/qualify_focus.py) observed
+hook replies. This run observed the inputs Codex sent to a loopback Responses
+receiver. It returned only `Recorded.` to complete each turn.
+
+Use the trusted WSL checkout, native Linux CLI, enabled all-ordinary and
+conversation focus markers, qualified local model, Python with Psycopg 3
+and read access to the configured session database.
+
+```sh
+python3 -B tests/scripts/qualify-thread.py /absolute/path/to/codex
+```
+
+The installed overlay's admission hash was stale after resource and revision
+changes. The runner used the [installer](../scripts/install_codex_ordinary.py)
+profile builder and protocol check with the current admission, registered
+model and private copies of the installed helper and token. It redirected
+the hook's admission path only in the temporary home. It neither repaired
+nor qualified the stale operator overlay. Both threads shared this home.
+
+### TST-01 and TST-02
+
+The seed was “Prüfe plan ohne Push.”, the follow-up “Make it faster.”,
+the unrelated named request “Check process.” and the conflict
+“Analyze projection and plan.”. Times measure CLI launch to receipt in ms,
+in submission order. A resumed by ID after B's independent control turn.
+
+| Thread | Sequence | ms | Current receiver evidence |
+| --- | --- | --- | --- |
+| A | Seed | 1582 | plan, no-push |
+| B | Follow-up | 1086 | Clarification, no restriction |
+| A | Follow-up → unrelated | 1131, 1218 | plan, improve-performance, no-push → process, no restriction |
+| A | Seed → conflict → follow-up | 1204, 1120, 1169 | plan, no-push → rejected invalid_meaning → clarification without restrictions |
+| A | Seed → follow-up → repeat | 1292, 1230, 1075 | First follow-up inherited plan and no-push once. Repeat required clarification |
+| A | Seed → unrelated | 1189, 1142 | process replaced pending plan without no-push |
+| A | Seed → expired follow-up | 1239, 1062 | Clarification without restrictions |
+| A | Seed → replay control | 1237, 592 | Rejected binding_mismatch before helper launch |
+
+Earlier developer sections remained visible in normal history. Each resume
+required the exact previous role/text sequence and assistant reply, then
+one new user message and one developer section. Each validated projection
+matched the complete verified version and outcome. The probe compared the
+private turn ID on description and verification to the current hook event.
+Thread IDs stayed distinct and turn IDs never repeated. To inject expiry,
+the runner aged the private focus timestamps. To simulate a duplicate
+reservation, the probe added the current turn hash to the seen list before
+handling the actual submission. Neither case required changing Codex IDs.
+
+### TST-03 and TST-04
+
+The [probe](../tests/scripts/qualify-ordinary-input.py) observed 15
+`prompt.describe` and 10 `prompt.verify-delivery` calls across the turns.
+No other hook subprocess, tool call, automatic start, execution, consent
+or grant appeared. The advertised tool list stayed identical. Before the
+sequence and after each turn, read-only PostgreSQL queries found identical
+scoped journal kinds, revisions, digests and row versions and unchanged
+consent-key row versions. Admission files, session connection file and
+private marker retained their contents, modes and modification times.
+Codex history and two private focus files were expected writes.
+
+The [CLI regression](../crates/gateway-daemon/tests/natural_language.rs)
+reused a verified ordinary source and capture digest for `text.submit`
+with session start requested. It returned `CG_SCOPE_DENIED` and null result
+under a synthetic admission. This was separate from the receiver exercise.
+MCP was disabled. The checks cannot exclude transient or unrelated host
+effects, or establish behavior of an external assistant.
+
+Focused checks passed 41 [hook](../tests/codex-local/test_gateway_hook.py),
+13 [receiver](../tests/codex-local/test_ordinary_input.py), 12 natural-language,
+66 [session runtime](../crates/gateway-application/tests/session_runtime.rs)
+and 3 [ingress](../tests/architecture/test_ingress.py) tests. They cover
+fallback, verification history, explicit inspection separation and structured
+Intent decoding. The inspection profile was stale. Verifier plans and previous
+failure counts were unavailable, so native unittest and Cargo ran. Live
+history and explicit inspection delivery, Windows and full CI remain untested.
+
+Initial assertions incorrectly required an interpretation alongside validated
+IR, expected unsupported_intent for the conflict and required an absent CLI
+result instead of null. The corrected checks passed. Cargo's initial
+incremental cache write ran out of memory. A Linux target directory with
+incremental compilation and test debug information disabled succeeded.
+
+### Thread run identity
+
+Base [ed1658b](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/ed1658ba19f8d1aff6c3105508f6909213992747)
+with local qualification changes, Linux WSL2 6.18.33.2, Python 3.14.4,
+Psycopg 3.3.11, Codex CLI 0.180.0 and Ollama 0.11.10. The installed helper,
+Qwen and template match the candidate helper and model rows in
+[Candidate and environment](#candidate-and-environment).
+
+| File | SHA-256 |
+| --- | --- |
+| Codex | `046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b` |
+| codex_gateway_hook.py | `a74ddf0b3def0e6e64154e3c2b43de9b8ac4e4aa23a997f1069d4471ed5ec3c2` |
+| qualify-thread.py | `e165af4b3c4538d9793d3990c48b5ffa2dc7981eb0d9289deffcae8056092c35` |
+| qualify-ordinary-input.py | `10bbfc9fd4afb84df3da1213b0c42eccd32967d1c25ef242d84e186f24409be9` |
+| test_ordinary_input.py | `cf22a124cc8b8301a2137ad45970ac86c437ea28167052e68913c7db4507d990` |
+| natural_language.rs | `547240be745b4603f9448a2c4895f02d63b25f5f717cb71ff947488f4e52bb63` |
