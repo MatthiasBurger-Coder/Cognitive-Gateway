@@ -83,15 +83,18 @@ class EvidenceContract(unittest.TestCase):
                         check_proposals(rows, expected)
                 for field in ("owner", "scope", "session", "run", "revision"):
                     bad = replace(KEY, **{field: 6 if field == "revision" else "foreign"})
+                    invalid = replace(proposal, key=(bad, source.reference))
                     with self.assertRaises(ValueError):
-                        check_proposals([replace(proposal, key=(bad, source.reference))], expected)
+                        check_proposals([invalid], expected)
                 for field in ("reference", "digest", "issuer", "subject", "validation"):
                     wrong = replace(source, **{field: "untrusted"})
+                    invalid = replace(proposal, source=wrong)
                     with self.assertRaises(ValueError):
-                        check_proposals([replace(proposal, source=wrong)], expected)
+                        check_proposals([invalid], expected)
                 if label != "SUCCESS":
+                    invalid = replace(proposal, outcome="SUCCESS")
                     with self.assertRaises(ValueError):
-                        check_proposals([replace(proposal, outcome="SUCCESS")], expected)
+                        check_proposals([invalid], expected)
 
     def test_late_approval_preserves_the_original_failure(self):
         failure, approval = SOURCES[2:]
