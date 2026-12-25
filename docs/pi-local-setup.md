@@ -1,5 +1,7 @@
 # Optional local Gateway profile for Pi
 
+For the containerized Windows workflow see the [Docker Compose runbook](desktop.md).
+
 Pi on Windows and WSL can connect to the same `cg-mcp` binary in WSL over
 stdio. The optional profile uses the server name `cognitive_gateway_prod` and
 its own Gateway admission and session. It can coexist with the existing

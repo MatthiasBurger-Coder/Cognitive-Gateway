@@ -75,6 +75,11 @@ class IngressTests(unittest.TestCase):
                 with patch.dict(os.environ, CG_MODEL_PRIVATE_NETWORK=value):
                     service.main()
                     self.assertEqual(server.call_args.args[0], (host, 8091))
+            with patch.dict(os.environ, CG_MODEL_PRIVATE_NETWORK='1', CG_MODEL_ORDINARY_LOOPBACK='1'), \
+                    patch.object(service, 'schedule_preload') as schedule:
+                service.main()
+                schedule.assert_called_once()
+                self.assertEqual(server.call_args.args[0], ('127.0.0.1', 18093))
 
     def test_config(self):
         for key, value in [('CONCURRENCY', '0'), ('QUEUE', '-1'), ('ROUTES', 'other'),
@@ -124,6 +129,86 @@ class IngressTests(unittest.TestCase):
         while not condition():
             self.assertLess(time.monotonic(), until)
             time.sleep(.005)
+
+    def test_desktop_residency(self):
+        profile = dict(runtime_model='snapshot', artifact_digest='sha256:abc', context_limit=4096)
+        model = dict(name='snapshot', digest='abc', expires_at='2099-01-01T00:00:00Z')
+        suite = dict(output_schema={}, system='system')
+        with patch.dict(os.environ, CG_MODEL_ORDINARY_LOOPBACK='1'), \
+                patch.object(service.Registry, 'active', return_value=profile), \
+                patch.object(service, 'load', return_value=suite), \
+                patch.object(service.Runtime, 'generate', return_value={}) as generate, \
+                patch.object(service.Runtime, 'call') as call, \
+                patch.object(service, 'schedule_preload') as schedule:
+            for data in ({}, {'models': []}, {'models': [dict(model, digest='other')]},
+                         {'models': [dict(model, name='other')]},
+                         {'models': [dict(model, expires_at='bad')]},
+                         {'models': [dict(model, expires_at='2020-01-01T00:00:00Z')]}):
+                call.return_value = data
+                self.assertEqual(self.status(data=b'{"role":"test","output_schema":{}}'), 503)
+                self.assertEqual(self.status('/ready', None), 503)
+            generate.assert_not_called()
+            self.until(lambda: schedule.called)
+            call.return_value = {'models': [model]}
+            self.assertEqual(self.status('/ready', None), 200)
+            self.assertEqual(self.status(data=b'{"role":"test","output_schema":{}}'), 200)
+            generate.assert_called_once()
+
+    def test_preload_skips_changed_registry(self):
+        def change_during_check(role):
+            # A writer must be able to acquire the lock during runtime checks.
+            with service.Registry().locked() as writer:
+                writer.state['aliases'][role] = 'replacement'
+                writer.save('promote', 'replacement')
+            return {'runtime_model': 'old', 'context_limit': 4096}
+
+        with patch.object(service.Registry, 'active', side_effect=change_during_check) as active, \
+                patch.object(service.Runtime, 'resident', return_value=False) as resident, \
+                patch.object(service.Runtime, 'call') as call:
+            service.schedule_preload(self.server)
+            self.until(lambda: not self.server.preload_lock.locked())
+            active.assert_called_once()
+            resident.assert_called_once()
+            call.assert_not_called()
+            self.assertEqual(self.server.capacity.quarantined, 0)
+
+    def test_desktop_preload(self):
+        entered, resume = threading.Event(), threading.Event()
+
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"models":[]}')
+
+            def do_POST(self):
+                self.server.payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                entered.set()
+                resume.wait(2)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"done":false}')
+
+        profile = dict(runtime_model='snapshot', artifact_digest='sha256:abc', context_limit=4096)
+        with serving(ThreadingHTTPServer(('127.0.0.1', 0), Provider)) as upstream, \
+                patch.dict(os.environ, CG_MODEL_RUNTIME_ENDPOINT=f'http://127.0.0.1:{upstream.server_port}'), \
+                patch.object(service.Registry, 'active', return_value=profile):
+            service.schedule_preload(self.server)
+            try:
+                self.assertTrue(entered.wait(1))
+                self.assertEqual(self.server.capacity.active, 1)
+                self.assertNotIn('prompt', upstream.payload)
+                self.assertEqual(upstream.payload['options']['num_ctx'], 4096)
+                service.schedule_preload(self.server)
+                self.assertEqual(self.server.capacity.available, 59)
+            finally:
+                resume.set()
+            self.until(lambda: self.server.capacity.quarantined == 1)
+            self.assertEqual(ingress.Capacity().quarantined, 1)
+            self.assertEqual(self.status('/ready', None), 503)
 
     def test_pre_dispatch_bound(self):
         sockets = [socket.create_connection(self.server.server_address, timeout=2) for _ in range(4)]

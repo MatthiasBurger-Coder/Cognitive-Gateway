@@ -1284,7 +1284,7 @@ def ordinary_prompt(prompt, event=None):
         print(json.dumps(result))
 
 
-def handle(event):
+def handle(event, *, marker_dir=None):
     kind = event["hook_event_name"]
     if kind == "UserPromptSubmit":
         match = TRIGGER.match(event["prompt"])
@@ -1296,7 +1296,7 @@ def handle(event):
     else:
         require(kind == "PreToolUse", "Unexpected hook")
     key = json.dumps([event["session_id"], event["turn_id"]]).encode()
-    marker = ROOT / "target/codex-gateway" / hashlib.sha256(key).hexdigest()
+    marker = (marker_dir or ROOT / "target/codex-gateway") / hashlib.sha256(key).hexdigest()
     if kind == "PreToolUse":
         require(not marker.exists(), "CG inspection permits no additional tools")
         return

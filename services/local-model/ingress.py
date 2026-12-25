@@ -128,6 +128,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address, handler):
         self.authorization = credential()
         self.capacity = Capacity()
+        self.preload_lock = threading.Lock()
         self.handlers = threading.BoundedSemaphore(self.capacity.limit + self.capacity.queue + 2)
         self.probes = threading.BoundedSemaphore(2)
         self.reserved = set()
@@ -225,9 +226,10 @@ class Guard:
 
     def watch(self):
         poll = select.poll()
-        poll.register(self.client, select.POLLHUP | select.POLLERR | getattr(select, 'POLLRDHUP', 0))
+        if self.client is not None:
+            poll.register(self.client, select.POLLHUP | select.POLLERR | getattr(select, 'POLLRDHUP', 0))
         while not self.stop.wait(0.02):
-            if poll.poll(0):
+            if self.client is not None and poll.poll(0):
                 self.disconnected = True
             if self.disconnected or time.monotonic() >= self.deadline:
                 target = self.upstream if self.phase == 'work' else self.client

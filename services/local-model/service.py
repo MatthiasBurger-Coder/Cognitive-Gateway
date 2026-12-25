@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -106,6 +107,32 @@ class Runtime:
             raise ModelError('provenance_changed')
         return identity
 
+    def options(self, profile):
+        options = {'temperature': 0, 'seed': 0, 'num_ctx': profile['context_limit'], 'num_predict': 256}
+        if self.acceleration == 'cpu':
+            options['num_gpu'] = 0
+        return options
+
+    def resident(self, profile):
+        models = self.call('/api/ps').get('models')
+        if not isinstance(models, list):
+            raise ModelError('runtime_response_invalid')
+        if not models:
+            return False
+        # The desktop runtime has one slot. Never evict another operator's model.
+        if len(models) != 1 or not isinstance(models[0], dict):
+            raise ModelError('runtime_response_invalid')
+        model = models[0]
+        if (model.get('name') != profile['runtime_model'] or
+                model.get('digest') not in (profile['artifact_digest'],
+                                            profile['artifact_digest'].removeprefix('sha256:'))):
+            raise ModelError('runtime_model_mismatch')
+        try:
+            expiry = datetime.datetime.fromisoformat(model['expires_at'].replace('Z', '+00:00'))
+            return expiry > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=self.timeout)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise ModelError('runtime_response_invalid') from error
+
     def generate(self, profile, request, system, cold=False):
         if request.get('schema_version') != '1.0' or request.get('input_contract') not in profile['supported_input_contracts'] or request.get('output_contract') not in profile['supported_output_contracts']:
             raise ModelError('contract_unsupported')
@@ -120,9 +147,7 @@ class Runtime:
             raise ModelError('request_invalid') from error
         if cold:
             self.call('/api/generate', {'model': profile['runtime_model'], 'keep_alive': 0})
-        options = {'temperature': 0, 'seed': 0, 'num_ctx': profile['context_limit'], 'num_predict': 256}
-        if self.acceleration == 'cpu':
-            options['num_gpu'] = 0
+        options = self.options(profile)
         started = time.monotonic()
         result = self.call('/api/generate', {'model': profile['runtime_model'], 'prompt': json.dumps({'request': request['prompt']}),
                            'system': system, 'format': schema, 'stream': False, 'think': False,
@@ -375,11 +400,65 @@ class Registry:
         suite = load(SUITE)
         if request.get('output_schema') != suite['output_schema']:
             raise ModelError('contract_unsupported')
+        if desktop() and not self.runtime.resident(profile):
+            raise ModelError('runtime_cold')
         return self.runtime.generate(profile, request, suite['system'])
+
+
+def desktop():
+    return os.environ.get('CG_MODEL_ORDINARY_LOOPBACK') == '1'
+
+
+def schedule_preload(server):
+    """Warm the qualified snapshot without retaining any caller data."""
+    if not server.preload_lock.acquire(blocking=False):
+        return
+
+    def warm():
+        guard = ingress.Guard(None)
+        guard.phase = 'work'
+        guard.deadline = time.monotonic() + 90
+        monitor = threading.Thread(target=guard.watch, daemon=True)
+        try:
+            monitor.start()
+            with server.capacity.permit(guard):
+                registry = Registry()
+                registry.runtime.guard = guard
+                with registry.locked():
+                    snapshot = digest(registry.state)
+                profile = registry.active(os.environ.get('CG_MODEL_ROLE', 'semantic-interpreter'))
+                if not registry.runtime.resident(profile):
+                    # Runtime identity and residency checks must not block registry writers.
+                    with registry.locked():
+                        if digest(registry.state) != snapshot:
+                            return
+                    registry.runtime.call('/api/generate', {
+                        'model': profile['runtime_model'], 'stream': False,
+                        'keep_alive': '5m', 'options': registry.runtime.options(profile)})
+        except (ModelError, ingress.Failure, OSError, ValueError, KeyError):
+            # No active profile during bootstrap, or unavailable capacity.
+            # A later cold request may retry after rechecking qualification.
+            pass
+        finally:
+            guard.stop.set()
+            server.preload_lock.release()
+
+    try:
+        threading.Thread(target=warm, daemon=True).start()
+    except RuntimeError:
+        server.preload_lock.release()
+        raise
 
 
 class Handler(ingress.Handler):
     maximum = MAX_BYTES
+
+    def dispatch(self, post):
+        self.preload = False
+        super().dispatch(post)
+        # Release the request permit before the independent preload competes for it.
+        if self.preload:
+            schedule_preload(self.server)
 
     def operation(self, request):
         registry = Registry()
@@ -392,7 +471,9 @@ class Handler(ingress.Handler):
             if request is None:
                 if self.server.capacity.quarantined:
                     raise ingress.Failure(503, 'runtime_quarantined')
-                registry.active(os.environ.get('CG_MODEL_ROLE', 'semantic-interpreter'))
+                profile = registry.active(os.environ.get('CG_MODEL_ROLE', 'semantic-interpreter'))
+                if desktop() and not registry.runtime.resident(profile):
+                    raise ModelError('runtime_cold')
                 result = {'status': 'ready'}
             elif self.path == '/v1/invoke':
                 from canonical import invoke
@@ -404,6 +485,7 @@ class Handler(ingress.Handler):
                     raise ModelError('request_invalid')
                 result = registry.infer(request)
         except ModelError as error:
+            self.preload = request is not None and error.code == 'runtime_cold'
             status = 400 if error.code in ('request_invalid', 'contract_unsupported') else 503
             raise ingress.Failure(status, error.code) from error
         with registry.locked():
@@ -418,9 +500,12 @@ def main():
     parser.add_argument('target', nargs='?')
     args = parser.parse_args()
     if args.operation == 'serve':
-        host = '0.0.0.0' if os.environ.get('CG_MODEL_PRIVATE_NETWORK') == '1' else '127.0.0.1'
+        ordinary = desktop()
+        host = '0.0.0.0' if not ordinary and os.environ.get('CG_MODEL_PRIVATE_NETWORK') == '1' else '127.0.0.1'
         try:
-            with ingress.Server((host, 8091), Handler) as server:
+            with ingress.Server((host, 18093 if ordinary else 8091), Handler) as server:
+                if ordinary:
+                    schedule_preload(server)
                 server.serve_forever()
         except (ValueError, OSError):
             raise SystemExit('model service configuration unavailable') from None
