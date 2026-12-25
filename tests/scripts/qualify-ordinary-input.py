@@ -21,20 +21,77 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts/codex_gateway_hook.py"
 
 
-def local_reply(outline, prompt):
-    # The runtime has no published HTTP port. Send only the two checked messages.
-    body = json.dumps(
-        dict(
-            model="qwen3:1.7b",
-            stream=False,
-            think=False,
-            options=dict(temperature=0, num_predict=64),
-            messages=[
-                dict(role="system", content=outline),
-                dict(role="user", content=prompt),
-            ],
+READBACK = "customer_de"
+PROBE = (
+    "\nDo not execute the task. Extract these exact strings verbatim from the JSON "
+    "above: task_type, target.reference.id and inputs[0].role. Do not translate."
+)
+
+
+def model_body(case, items, record):
+    result = assess(case, items, record)
+    if case == READBACK:
+        check(result.startswith("validated "))
+        (section,) = [
+            part["text"]
+            for item in items
+            if item["role"] == "developer"
+            for part in item["content"]
+            if "<cg-canonical-task>" in part["text"]
+        ]
+        system = section + PROBE
+    else:
+        check(case in PAIRS)
+        system = result
+    request = dict(
+        model="qwen3:1.7b",
+        stream=False,
+        think=False,
+        options=dict(temperature=0, num_predict=64),
+        messages=[
+            dict(role="system", content=system),
+            dict(role="user", content=CASES[case]),
+        ],
+    )
+    if case == READBACK:
+        fields = ["task_type", "target.reference.id", "inputs[0].role"]
+        request["format"] = dict(
+            type="object",
+            properties={name: dict(type="string") for name in fields},
+            required=fields,
+            additionalProperties=False,
         )
-    ).encode()
+    body = json.dumps(request).encode()
+    posted, original = json.loads(body)["messages"]
+    check(original == dict(role="user", content=CASES[case]))
+    if case == READBACK:
+        check(posted == dict(role="system", content=section + PROBE))
+        raw = (
+            posted["content"]
+            .split("<cg-canonical-task>")[1]
+            .split("</cg-canonical-task>")[0]
+        )
+        check(fingerprint(json.loads(raw)) == record["expected"])
+    return body
+
+
+def check_readback(reply):
+    check(isinstance(reply, str))
+    parsed = json.loads(
+        reply, object_pairs_hook=runpy.run_path(str(HOOK))["unique_json"]
+    )
+    check(
+        parsed
+        == {
+            "task_type": "MODIFY",
+            "target.reference.id": "customer-search",
+            "inputs[0].role": "preserve-api",
+        }
+    )
+
+
+def local_reply(body):
+    # The runtime has no published HTTP port.
     request = (
         b"POST /api/chat HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\n"
         + f"Content-Length: {len(body)}\r\n\r\n".encode()
@@ -72,13 +129,17 @@ class Receiver(BaseHTTPRequestHandler):
             if self.server.case == "thread":
                 (self.server.home / "tools").write_text(fingerprint(request["tools"]))
                 reply = "Recorded."
-            elif self.server.case in PAIRS and len(self.server.requests) == 1:
+            elif self.server.case in MODEL_CASES and len(self.server.requests) == 1:
                 case = self.server.case
                 record = json.loads((self.server.home / "observation").read_bytes())
                 items = self.server.requests[0][1]
-                outline = assess(case, items, record)
-                reply = local_reply(outline, CASES[case])
-                check_question(reply)
+                # The reply model can evict the extractor on a single GPU.
+                check(resident(self.server.pin))
+                reply = local_reply(model_body(case, items, record))
+                if case == READBACK:
+                    check_readback(reply)
+                else:
+                    check_question(reply)
             else:
                 self.send_error(400)
                 return
@@ -108,10 +169,11 @@ class Receiver(BaseHTTPRequestHandler):
         self.send_error(400)
 
 
-def execute(home, codex, prompt, *, resume=None):
+def execute(home, codex, prompt, *, resume=None, pin=None):
     with HTTPServer(("127.0.0.1", 0), Receiver) as server:
         server.requests = []
         server.home = home
+        server.pin = pin
         server.case = (home / "case").read_text()
         server.reply = None
         config = f"""
@@ -140,7 +202,7 @@ trust_level = "trusted"
         start = time.monotonic()
         output = (
             ["--output-last-message", str(home / "answer")]
-            if server.case == "thread" or server.case in PAIRS
+            if server.case == "thread" or server.case in MODEL_CASES
             else []
         )
         command = [codex, "exec", "--sandbox", "read-only", *output]
@@ -168,7 +230,7 @@ trust_level = "trusted"
             thread.join()
         reply = None
         if (
-            (server.case == "thread" or server.case in PAIRS)
+            (server.case == "thread" or server.case in MODEL_CASES)
             and proc.returncode == 0
             and server.reply
         ):
@@ -414,6 +476,7 @@ MODIFY = {
 }
 COMPONENTS = ("private-search-east", "private-search-west")
 PAIRS = {"pair": COMPONENTS, "pair_reverse": COMPONENTS[::-1]}
+MODEL_CASES = {READBACK, *PAIRS}
 CASES = {
     **MODIFY,
     # The installed baseline can warm the shared runtime even when it fails.
@@ -691,7 +754,7 @@ def main(codex, installed=False):
                 if case in TARGETS or case in PAIRS
                 else "-"
             )
-            requests, start, logs, reply = execute(home, codex, prompt)
+            requests, start, logs, reply = execute(home, codex, prompt, pin=pin)
             elapsed = round(1000 * (time.monotonic() - start))
             check(token not in logs and token not in json.dumps(requests).encode())
             try:
@@ -700,13 +763,17 @@ def main(codex, installed=False):
                     check((directory / "isolated").exists())
                 record = json.loads(observation.read_bytes())
                 result = assess(case, items, record)
+                if case == READBACK:
+                    check_readback(reply)
+                    result += f" Qwen readback matched {elapsed}ms total"
                 if case in PAIRS:
                     check_question(reply)
                     result = f"clarification ambiguous_target preserve-api {elapsed}ms total {reply}"
                 if result.startswith("FAIL") and "diagnostic" in record:
                     result += " " + record["diagnostic"]
                 if result.startswith("validated"):
-                    check(resident(pin))
+                    if case != READBACK:
+                        check(resident(pin))
                     if case != "baseline":
                         temperatures.add(state)
             except (KeyError, ValueError, TypeError, OSError, IndexError):
