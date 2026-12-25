@@ -162,3 +162,50 @@ This pilot observes the manual pre-edit use case only. Default #479
 automation, #480 linkage, #481 capture, #482 curation, #483 reuse, #484
 refresh and #485 recovery remain unverified here. Reuse these observations
 once under #477. Only #486 can accept the two-task learning outcome.
+
+## Codex pilot on the snapshot task
+
+On 2026-12-25 the [#477 pilot](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/477)
+used [#478](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/478)
+as the next task. Both Codex reads preceded edits on clean main at
+[c88ce06](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/commit/c88ce06aee42be8a51b845ced4b35a7309da0108).
+The test change uses a separate worktree based on that commit. The receipts
+apply only to the original checkout and revision.
+
+Windows Codex CLI 0.180.0 used an ephemeral read-only app-server thread,
+an isolated home and the staged Gateway as its only MCP server. The client
+called `cg_situation_inspect_v1` directly with references only. No file
+or GitHub tools supplied answers. The staged mapping
+`project-facts-e754fa5857f653b9f1dffe08c52bd2aa` matched the launcher session
+and scope `workspace-example / project-example / binding-example`.
+Remove the prefix `codex-477-478-` from each correlation ID to get the resource ID.
+
+| RPC | Correlation ID | Result | SHA-256 of the canonical document |
+| --- | --- | --- | --- |
+| 3 | `codex-477-478-cg-project-cargo-workspace` | ok, 9 | `89714e0be385222c03151834c765cb1c0484e5e579cf7d0773d91c9174ec2cf1` |
+| 4 | `codex-477-478-cg-project-cgsl-dev-edge` | ok, true | `c0d5a2ea15643a45acc1decac4fd87ae02e478eaae49913cc51f821acef46de6` |
+
+After retrieval, QA independently checked the Git manifests, source revisions,
+scope, session, mapping and recomputed digests. Substituting a digest, revision,
+smoke ID or foreign binding in each reply failed all eight comparisons.
+These checks exercised the comparator. The architecture guard and all 11
+dependency tests passed on the source revision.
+
+The count confirmed inventory size. RPC 4 changed the test plan for #478.
+A refresh must detect a change of dependency kind even when the crate names
+stay the same. The [publisher regression](../../tests/architecture/test_project_facts.py)
+moves `gateway-cgsl` from development to normal in a temporary Git repository.
+The publisher must reject the new claim, leave no candidate and preserve the
+previous file. This exercises the existing publisher only. Snapshot freshness
+and atomic publication remain with #478.
+
+The regression passed locally on Linux. To reproduce it, use Python 3.11
+or later and native temporary storage.
+
+```sh
+python3 -B -m unittest discover -s tests/architecture -p test_project_facts.py
+```
+
+Pi 1.10.0 returned no completed CLI calls. The owner deferred Pi to a separate
+plugin effort. The two-client criteria remain open. AC3 still requires the
+actual #478 PR and its checks. No automated learning was observed.
