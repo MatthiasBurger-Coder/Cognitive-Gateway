@@ -35,6 +35,17 @@ def revision():
     return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"]).decode().strip()
 
 
+def desktop_tools(root=ROOT):
+    names = json.loads((root / "operations/codex/desktop-tools.json").read_text())
+    catalog = json.loads((root / "schemas/codex/v1/catalog.json").read_text())
+    available = {tool["name"] for tool in catalog["tools"]
+                 if tool["classification"] == "inspect" and tool["availability"] == "defined"
+                 and tool["annotations"]["readOnlyHint"] and not tool["annotations"]["destructiveHint"]}
+    require(isinstance(names, list) and len(names) == len(set(names)) == 5
+            and set(names) <= available)
+    return names
+
+
 def install(role):
     workspace = os.environ["CG_WORKSPACE"]
     require(re.fullmatch("[a-z][a-z0-9-]{1,39}", workspace))
@@ -45,6 +56,15 @@ def install(role):
     mapping = dict(repository=str(ROOT), principal="operator", session_id=session,
                    canonical_scope=binding, revision="mapping-" + head[:16], resources=[],
                    scope=dict(workspace_id=workspace, project_id="main", binding_id=binding))
+    if role in ("codex", "pi"):
+        import install_codex_inspections as inspections
+        tools = desktop_tools(ROOT)
+        # Pin the client's own plan before the publisher adds Git facts and
+        # calculates the revision over the complete admission.
+        profile = inspections.build(mapping, inspections.hook.DEFAULT,
+                                    inspections.catalog_snapshot(), Path("/usr/local/bin/cg"),
+                                    desktop_client=client)
+        mapping, = profile["mappings"]
     seed = HOME / "seed.json"
     seed.write_text(json.dumps(dict(schema_version=1, mappings=[mapping])))
     subprocess.run(["python3", "-B", SCRIPTS / "publish-local-project-facts.py",
@@ -71,15 +91,20 @@ def install(role):
                    stdout=subprocess.DEVNULL)
     launch = ["-i", "/usr/local/bin/cg-mcp", *args]
     if client == "pi":
-        config = json.loads((ROOT / "examples/pi-local/mcp.example.json").read_text())
-        config["mcpServers"]["cognitive_gateway_prod"].update(enabled=True, args=launch)
+        server = {
+            "enabled": True, "type": "stdio", "command": "/usr/bin/env", "args": launch,
+            "exposure": "hidden",
+            "toolExposure": dict.fromkeys(tools, "codemode"),
+        }
+        config = {"mcpServers": {"cognitive_gateway": server}}
         directory = HOME / ".pi/agent"
         directory.mkdir(parents=True)
         (directory / "mcp.json").write_text(json.dumps(config))
     else:
         (ROOT / ".codex/config.toml").write_text(
             '[mcp_servers.cognitive_gateway]\ncommand = "/usr/bin/env"\nargs = '
-            + json.dumps(launch) + "\n")
+            + json.dumps(launch) + "\n"
+            + ("enabled_tools = " + json.dumps(tools) + "\n" if role == "codex" else ""))
         if role in ("hooks", "verify"):
             subprocess.run(["python3", "-B", SCRIPTS / "install_codex_inspections.py"],
                            check=True, stdout=subprocess.DEVNULL)
