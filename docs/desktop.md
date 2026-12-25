@@ -176,8 +176,19 @@ Copy-Item -LiteralPath "$private\hooks.json" -Destination .codex\hooks.json
 Copy-Item -LiteralPath "$private\config.toml" -Destination .codex\config.toml
 ```
 
-The generated Codex entry uses Docker exec with stdin and no TTY. Pi uses
-`cognitive_gateway_prod` and launches its own cg-mcp with an empty environment.
+Both Docker clients register `cognitive_gateway` and expose
+`cg_situation_inspect_v1` and `cg_situation_assess_v1`. Codex uses Docker exec
+with stdin and no TTY. Pi starts its own cg-mcp with an empty environment
+and exposes the two tools through codemode. Each client keeps its own
+binding and session.
+
+After upgrading, rebuild the Pi image and restart Pi. Update Docker Pi
+references from `cognitive_gateway_prod` to `cognitive_gateway`. Check
+`pi mcp list` inside the Pi container for `cognitive_gateway: connected`.
+The Docker profile no longer exposes capability resolution, context
+compilation or state explanation. The [optional standalone Pi profile](pi-local-setup.md)
+keeps its existing name and five tools.
+
 Both publish the two Cargo facts from pinned Git via
 [the existing publisher](../scripts/publish-local-project-facts.py).
 Use the matching scope, session and full reference for each read. Inspect

@@ -71,8 +71,16 @@ def install(role):
                    stdout=subprocess.DEVNULL)
     launch = ["-i", "/usr/local/bin/cg-mcp", *args]
     if client == "pi":
-        config = json.loads((ROOT / "examples/pi-local/mcp.example.json").read_text())
-        config["mcpServers"]["cognitive_gateway_prod"].update(enabled=True, args=launch)
+        # The optional host profile has a separate admission and wider tool set.
+        server = {
+            "enabled": True, "type": "stdio", "command": "/usr/bin/env", "args": launch,
+            "exposure": "hidden",
+            "toolExposure": {
+                "cg_situation_inspect_v1": "codemode",
+                "cg_situation_assess_v1": "codemode",
+            },
+        }
+        config = {"mcpServers": {"cognitive_gateway": server}}
         directory = HOME / ".pi/agent"
         directory.mkdir(parents=True)
         (directory / "mcp.json").write_text(json.dumps(config))

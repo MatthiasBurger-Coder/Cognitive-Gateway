@@ -49,6 +49,9 @@ pi_status=0
 listing=$("${compose[@]}" run --rm -T pi pi mcp list) || pi_status=$?
 printf 'pi_status=%d\n' "$pi_status"
 ((pi_status == 0))
-grep -q '^cognitive_gateway_prod: connected' <<<"$listing"
+grep -q '^cognitive_gateway: connected' <<<"$listing"
+if grep -q '^cognitive_gateway_prod:' <<<"$listing"; then
+    exit 1
+fi
 "${compose[@]}" run --rm -T --no-deps verify verify plan python:architecture test_dependencies
 "${compose[@]}" run --rm -T --no-deps verify verify run python:architecture test_dependencies

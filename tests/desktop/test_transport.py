@@ -1,9 +1,12 @@
 """Focused tests of the deployment decision boundary, without Docker."""
 import importlib.util
+import json
+import os
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -17,6 +20,41 @@ def module(path):
 
 entry = module(ROOT / "operations/desktop/entry.py")
 gateway = module(ROOT / "scripts/codex_gateway_hook.py")
+
+
+class DesktopProfiles(unittest.TestCase):
+    def test_shared_server_and_separate_bindings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".codex").mkdir()
+            with (patch.multiple(entry, ROOT=root, HOME=root, READY=root / "ready",
+                                 ADMISSION=root / "admission.json"),
+                  patch.dict(os.environ, CG_WORKSPACE="cg-test", CG_CODEX_VERSION="0.180.0"),
+                  patch.object(entry, "revision", return_value="a" * 40),
+                  patch.object(entry.subprocess, "run")):
+                entry.install("codex")
+                entry.install("pi")
+            codex = tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"]
+            pi = json.loads((root / ".pi/agent/mcp.json").read_text())["mcpServers"]
+        self.assertEqual(list(codex), ["cognitive_gateway"])
+        self.assertEqual(list(pi), list(codex))
+        server = pi["cognitive_gateway"]
+        self.assertTrue(server["enabled"])
+        self.assertEqual(server["exposure"], "hidden")
+        self.assertEqual(server["toolExposure"], {
+            "cg_situation_inspect_v1": "codemode",
+            "cg_situation_assess_v1": "codemode",
+        })
+        for client, profile in (("pi", pi), ("codex", codex)):
+            registration = profile["cognitive_gateway"]
+            self.assertEqual(registration["command"], "/usr/bin/env")
+            args = registration["args"]
+            self.assertEqual(args[:2], ["-i", "/usr/local/bin/cg-mcp"])
+            options = dict(zip(args[2::2], args[3::2], strict=True))
+            self.assertEqual(options["--workspace"], "cg-test")
+            self.assertEqual(options["--project"], "main")
+            self.assertEqual(options["--binding"], client + "-cg-test")
+            self.assertEqual(options["--session"], "owner-" + client + "-cg-test")
 
 
 class Decisions(unittest.TestCase):
