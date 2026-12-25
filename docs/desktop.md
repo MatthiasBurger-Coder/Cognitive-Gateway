@@ -154,12 +154,28 @@ the advisory task says validated. In a disposable project pause only the
 model service with `model pause model-service`. Expect advisory
 unavailability within 25 seconds. Always run `model unpause model-service`
 and repeat the check with a fresh turn. Never use a real confidential prompt.
-On a cold CPU runtime the first generation can exceed the 12 second service
-limit. Check `/ready` as well as container health. If the service reports
-quarantined capacity, follow the [inflight job recovery procedure](local-model-runtime.md)
-before retrying. Stop hooks and registry operators first. A service restart
-alone leaves the marker in place. After recovery, check a fresh ordinary
-turn for a validated result before testing the pause.
+
+The desktop service preloads the active qualified model at startup. After
+idle eviction the first ordinary request returns advisory unavailability
+and schedules a prompt-free preload. Allow up to 90 seconds for that load.
+The service checks the loaded snapshot name, digest and remaining lifetime
+before inference. It leaves a different loaded model alone. Check readiness
+inside the service and submit a fresh turn after it reports ready.
+
+```bash
+model exec -T model-service python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:18093/ready', timeout=5).status)"
+```
+
+Container health alone only confirms that the process is live. A slow
+generation may still exceed the 12 second service deadline. For quarantined
+capacity follow the [inflight job recovery procedure](local-model-runtime.md).
+Stop hooks and registry operators first. A service restart alone leaves the
+marker in place. See [RCA565](incident-resolutions/RCA565.md).
+
+This upgrade changes the service implementation hash for all profiles.
+Keep the previous image and registry together for rollback. Use a fresh
+registry or new candidate IDs and qualify again before promotion.
+
 Repeat the registry export and recreate hooks after any promotion or rollback.
 The installer checks evidence, alias and protocol before use. Restore the
 base hook with `compose up -d --force-recreate --wait hooks` to opt out. Use `model stop model-service runtime`
