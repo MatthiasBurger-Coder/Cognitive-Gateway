@@ -303,15 +303,20 @@ The host's confined Snap could not launch Docker. Pi connected through
 `pi mcp list` and exited successfully. These operator checks used known
 inputs and do not qualify for the fresh-task pilot.
 
+The [PR #566 evidence matrix](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/566)
+records host versions, image IDs, configuration hashes and failure timings
+for `36aeee1`. Installed hook tests used an offline provider fixture. The
+separate pilot used real MCP calls.
+
 | Criterion | Required evidence | Current scope |
 | --- | --- | --- |
 | CG19-01 | Clean start and installed clients on WSL and native Linux | Compose, Pi connection and installed Codex MCP exercised on both hosts |
-| CG19-02 | Cold and warm parallel sessions across checkouts within budgets | Parallel Docker calls and checkout isolation exercised, installed timing pending |
-| CG19-03 | Ordinary permit, denied inspections, replay, loss and foreign binding | Component and Docker checks, installed enforcement pending |
+| CG19-02 | Cold and warm parallel sessions across checkouts within budgets | Installed clients on both hosts. Maximum measured Docker call 1488 ms at submission and 622 ms before tool use |
+| CG19-03 | Ordinary permit, denied inspections, replay, loss and foreign binding | Installed hooks blocked explicit writes, delegation and MCP calls. Discarded submission replies stopped before provider invocation |
 | CG19-04 | Explicit plan, observed selection, separate plan and test faults | Disposable database and focused suites exercised |
-| CG19-05 | Restart, daemon loss, model timeout, database outage, upgrade and rollback | Restart, database and model recovery, logical restore and candidate rollback on both hosts. Unavailable socket simulated on Linux, live daemon loss pending |
-| CG19-06 | Fresh installed pilot after recovery | Open |
-| CG19-07 | Independent reproduction and review | Open |
+| CG19-05 | Restart, daemon loss, model timeout, database outage, upgrade and rollback | Both hosts recovered and matched restored logical dumps. Live isolated daemon loss on WSL, simulated socket loss on native Linux |
+| CG19-06 | Fresh installed pilot after recovery | Four observations for #540 at `e0e5902` independently checked against Git. See PR #566 for the decision and CI |
+| CG19-07 | Independent reproduction and review | Second operator report pending |
 
 For #477 reserve an untouched open task after recovery. Obtain two independent
 `cg_situation_inspect_v1` results per installed client before edits or direct
