@@ -1,4 +1,5 @@
 """Disposable real cg-mcp contract tests, no model credentials or production profiles."""
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from edit_notice import WARNING, notices
 BRIDGE = ROOT / "scripts/edit_consultation.py"
 TARGET = "crates/gateway-mini/src/lib.rs"
 
@@ -141,7 +144,12 @@ time.sleep(10)
         (self.base / "stall").touch()
         self.assertIn("superseded", self.tool(2))
         self.assertIn("missing_turn", self.tool(2))
-        self.assertEqual(self.invoke(turn_id="new"), {"status": "unassisted"})
+        self.assertIn("notice_unavailable", self.invoke(2, turn_id="lost"))
+        self.assertFalse(list(self.base.glob("turn-*")))
+        output = io.StringIO()
+        with notices(self.base, output):
+            self.assertEqual(self.invoke(turn_id="new"), {"status": "unassisted"})
+            self.assertEqual(output.getvalue(), WARNING + "\n")
 
     def test_corrupted_snapshot_and_conflicting_replay(self):
         self.invoke()

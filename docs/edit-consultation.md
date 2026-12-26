@@ -188,6 +188,17 @@ over external edits is attempted.
    advisory work. Dispatch, denial and explicit inspection failures block.
    A receipt never grants permission to write.
 
+The direct advisory probes also cover workspace opt-out, a missing MCP
+executable and a lookup that stops responding after dispatch in each mode.
+Pi print and Codex exec can hide UI notifications. For direct advisory
+hooks run `python3 -IB scripts/edit_notice.py /private/task` in a visible
+operator terminal, using the directory of the private profile. The
+[listener](../scripts/edit_notice.py) prints a fixed warning to stderr
+and acknowledges it over a private Unix socket before the hook can return
+unassisted. No task data travels over the socket. Missing acknowledgement
+stops the hook and invalidates the turn. Stop the listener with Ctrl+C.
+The installed guarded command remains mandatory-only and needs no listener.
+
 The shared limits are 8192 UTF-8 prompt bytes, 4096 bytes of injected
 context and 5000 ms per consultation. The bridge also bounds waiting for
 the optional MCP reply to two seconds. Rust tests cover exact limits and

@@ -1,4 +1,5 @@
 """Run installed Linux clients on disposable Git + MCP data and a loopback solver."""
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from test_edit_consultation import BRIDGE, ROOT, TARGET, fixture, git, write
+from edit_notice import WARNING, notices
 
 ORDER = runpy.run_path(str(Path(__file__).with_name("probe-edit-ordering.py")))
 
@@ -43,7 +45,10 @@ class Solver(BaseHTTPRequestHandler):
             return
         data = self.rfile.read(int(self.headers["Content-Length"]))
         first = not s.calls
-        if first:
+        if first and s.scenario:
+            expected = (b"cg-project-tests" not in data and
+                        (WARNING in s.output.getvalue()) == (s.scenario == "optional"))
+        elif first:
             row, = s.base.glob("turn-*")
             stored = json.loads(row.read_bytes())
             context = stored["context"]
@@ -70,10 +75,30 @@ class Solver(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
 
 
-def run(client, binary, tool, deny, refresh=False):
+def run(client, binary, tool, deny, refresh=False, scenario=None):
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Solver) as server:
         base = Path(tmp)
         root, profile = fixture(base, client)
+        server.scenario = scenario
+        server.output = io.StringIO()
+        if scenario:
+            fault = base / "mcp"
+            profile.update(kind="advisory" if scenario != "mandatory" else "gateway",
+                           enabled=scenario != "disabled", mcp=str(fault))
+            if scenario != "missing":
+                fault.write_text("""#!/usr/bin/python3 -I
+import json, pathlib, sys, time
+mark = pathlib.Path(__file__).with_name("started")
+mark.touch()
+sys.stdin.readline()
+print('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}', flush=True)
+sys.stdin.readline()
+if json.loads(sys.stdin.readline())["params"]["name"] == "cg_situation_inspect_v1":
+    mark.with_name("dispatched").touch()
+    time.sleep(10)
+""")
+                fault.chmod(0o700)
+            write(base / "profile.json", profile)
         if deny and not refresh and tool not in ("bash", "exec_command"):
             profile["targets"] = ["crates/gateway-mini/Cargo.toml"]
             write(base / "profile.json", profile)
@@ -107,13 +132,26 @@ def run(client, binary, tool, deny, refresh=False):
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:
-            proc = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=45)
+            with notices(base, server.output):
+                proc = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=45)
         finally:
             server.shutdown()
             thread.join()
         rows = [json.loads(row) for row in log.read_text().splitlines()] if log.exists() else []
-        print(client, "failed refresh" if refresh else "deny" if deny else "allow", server.calls, rows, flush=True)
+        print(client, scenario or ("failed refresh" if refresh else "deny" if deny else "allow"),
+              server.calls, rows, flush=True)
+        if scenario:
+            dispatched = scenario in ("mandatory", "optional")
+            if ((base / "started").exists() != dispatched or (base / "dispatched").exists() != dispatched
+                    or (WARNING in server.output.getvalue()) != (scenario == "optional")):
+                raise SystemExit(f"{client} unexpected dispatch or operator notice")
+            if deny:
+                # Direct Pi can still call the solver, but neither client may edit.
+                if (rows != [["UserPromptSubmit", None, 2, "before\n"]]
+                        or server.target.read_text() != "before\n" or list(base.glob("turn-*"))):
+                    raise SystemExit(f"{client} failed to block {scenario}")
+                return
         expected_tool = "Bash" if tool == "exec_command" else tool
         if (proc.returncode or len(server.calls) != 2 or server.calls[0] != (True, "before\n")
                 or len(rows) != 2 or rows[0] != ["UserPromptSubmit", None, 0, "before\n"]
@@ -134,3 +172,6 @@ if __name__ == "__main__":
                 run(name, executable, operation, blocked)
         run(name, executable, "bash" if name == "pi" else "exec_command", True)
         run(name, executable, "edit" if name == "pi" else "apply_patch", True, refresh=True)
+        for scenario in ("disabled", "missing", "mandatory", "optional"):
+            run(name, executable, "edit" if name == "pi" else "apply_patch",
+                scenario in ("missing", "mandatory"), scenario=scenario)

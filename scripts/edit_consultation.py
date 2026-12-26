@@ -15,6 +15,7 @@ from contextlib import contextmanager
 START = time.monotonic()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from edit_notice import notify
 from local_admission import read_admission, write_candidate
 from project_snapshot import Unavailable, canonical, clean_head, digest, git, projected_facts, reconcile, scope_key
 
@@ -277,6 +278,13 @@ def consult(profile_path, client, event):
             require(context and digest(context) == previous["checksum"], "invalid")
             if start:
                 decision.update(status="current", context=context)
+        if decision["status"] == "unassisted":
+            # Pi print and Codex exec can swallow their respective UI notices.
+            # Refuse continuation before persisting a reusable turn on delivery loss.
+            try:
+                notify(state)
+            except OSError as error:
+                raise Stop("notice_unavailable") from error
         require(time.monotonic() - START <= 5, "timeout")
         write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,
                                              key=decision.get("key"), context=context, checksum=digest(context))))
