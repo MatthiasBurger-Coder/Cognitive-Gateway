@@ -50,6 +50,29 @@ Ollama as a native Codex Responses provider.
 
 ## Guarded entry point
 
+To make the separate command available across workspaces for your Linux
+user, run the following from a reviewed checkout with a persistent Python
+3.11+ interpreter. Keep ~/.local/bin on PATH.
+
+```sh
+/usr/bin/python3 -IB scripts/install-guarded-edit.py
+cg-guarded-edit --help
+cg-guarded-edit /private/task/profile.json "Describe the edit"
+```
+
+The installer copies the adapters into a private directory under
+~/.local/lib and prints its exact location. It refuses to overwrite an
+existing launcher. The command keeps the caller's working directory and
+requires the explicit task profile described below. It does not replace
+pi or codex, install global hooks, start a model service or grant access
+to additional workspaces. To disable the command, verify the printed
+link destination with `readlink ~/.local/bin/cg-guarded-edit` and unlink
+that link. For upgrades install again from the reviewed revision.
+
+The foundation CI job checks installation in a temporary home, a real
+MCP receipt from the installed copy, the bridge suite and client-independent
+guard checks. Run the installed-client probes separately on an equipped host.
+
 Use [guarded_edit.py](../scripts/guarded_edit.py) with Linux Bubblewrap
 and user namespaces, /usr/bin/node, /usr/bin/python3 and findmnt.
 The [client launcher](../scripts/edit_client.py) runs Pi 1.10.0 or
