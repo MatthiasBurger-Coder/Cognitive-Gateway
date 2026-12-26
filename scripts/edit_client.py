@@ -89,6 +89,8 @@ model_provider = "guarded"
 model = {json.dumps(model)}
 model_catalog_json = "/cg/models.json"
 approval_policy = "never"
+[sandbox_workspace_write]
+exclude_slash_tmp = true
 [features]
 plugins = false
 [analytics]
@@ -115,7 +117,8 @@ def run(client):
         relay.route = "/v1/responses" if client == "codex" else "/v1/chat/completions"
         cmd = client_command(client, request["model"], f"http://127.0.0.1:{relay.server_port}/v1")
         threading.Thread(target=relay.serve_forever, daemon=True).start()
-        return subprocess.run([*cmd, "--", request["prompt"]], stdin=subprocess.DEVNULL).returncode
+        # Both CLIs support piped prompts. Keep user data out of the argument vector.
+        return subprocess.run(cmd, input=request["prompt"].encode("utf-8")).returncode
 
 
 if __name__ == "__main__":

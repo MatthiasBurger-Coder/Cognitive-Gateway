@@ -309,7 +309,9 @@ def sandbox(host, assets):
     return ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--dev", "/dev", "--proc", "/proc",
+            # Codex needs tmp in the namespace root, private to this sandbox.
+            "--perms", "0700", "--tmpfs", "tmp",
             "--dir", "/home/client", "--ro-bind", str(assets), "/cg", *mounts,
             "--bind", str(host.work), "/work", "--chdir", "/work",
             "/usr/bin/python3", "-IB", "/cg/edit_client.py", "run", host.client]
@@ -358,7 +360,7 @@ def review(patch):
 
 
 def run(profile, prompt, approve=review):
-    with tempfile.TemporaryDirectory(prefix="cg-edit-", dir="/tmp") as name:
+    with tempfile.TemporaryDirectory(prefix="cg-edit-", dir=Path.home()) as name:
         work, assets = Path(name) / "work", Path(name) / "assets"
         assets.mkdir()
         work.mkdir()

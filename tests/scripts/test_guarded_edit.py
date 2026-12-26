@@ -104,7 +104,7 @@ class Guarded(unittest.TestCase):
             with chdir(root), patch.object(guard, "sandbox", fault_injection), patch.dict(
                     os.environ, GIT_DIR=str(base / "foreign"), GIT_WORK_TREE=str(base)):
                 if not fault or fault == "reject":
-                    self.assertEqual(guard.run(config, "Probe", approve), not fault)
+                        self.assertEqual(guard.run(config, "--help\nProbe", approve), not fault)
                 else:
                     with self.assertRaises(guard.Stop):
                         guard.run(config, "Probe", approve)
