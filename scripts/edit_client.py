@@ -71,18 +71,15 @@ def trust_managed_hooks():
             print(f'trusted_hash = {json.dumps(hook["currentHash"])}\nenabled = true', file=out)
 
 
-def client_command(client, model, url):
+def configure(client, model, url):
     if client == "pi":
         provider = dict(baseUrl=url, api="openai-completions", apiKey="local",
                         models=[dict(id=model, name=model)])
         (HOME / "models.json").write_text(json.dumps(dict(providers=dict(local=provider))))
+        (HOME / "settings.json").write_text(json.dumps(dict(defaultProvider="local", defaultModel=model)))
         os.environ.update(PI_OFFLINE="1", PI_CODING_AGENT_DIR=str(HOME),
                           CG_EDIT_BRIDGE="/cg/edit_client.py", CG_EDIT_PROFILE="/cg/managed")
-        return ["/usr/bin/node", "/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-                "--no-session", "--no-extensions", "--no-mcp", "--no-skills",
-                "--no-prompt-templates", "--no-themes", "--no-context-files",
-                "--provider", "local", "--model", model, "--tools", "edit,write",
-                "-e", "/cg/cg-edit.ts", "-p"]
+        return
     os.environ["CODEX_HOME"] = str(HOME)
     (HOME / "config.toml").write_text(f"""
 model_provider = "guarded"
@@ -108,6 +105,16 @@ trust_level = "trusted"
              for name in ("PreToolUse", "UserPromptSubmit")}
     (HOME / "hooks.json").write_text(json.dumps(dict(hooks=hooks)))
     trust_managed_hooks()
+
+
+def client_command(client):
+    if client == "pi":
+        return ["/usr/bin/node", "/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                "--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+                "--no-prompt-templates", "--no-themes", "--no-context-files",
+                "--tools", "edit,write", "-e", "/cg/cg-edit.ts", "-p"]
+    if client != "codex":
+        raise ValueError("Unsupported client")
     return ["/cli", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "workspace-write"]
 
 
@@ -115,7 +122,8 @@ def run(client):
     request = json.load(sys.stdin)
     with HTTPServer(("127.0.0.1", 0), Relay) as relay:
         relay.route = "/v1/responses" if client == "codex" else "/v1/chat/completions"
-        cmd = client_command(client, request["model"], f"http://127.0.0.1:{relay.server_port}/v1")
+        cmd = client_command(client)
+        configure(client, request["model"], f"http://127.0.0.1:{relay.server_port}/v1")
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         # Both CLIs support piped prompts. Keep user data out of the argument vector.
         return subprocess.run(cmd, input=request["prompt"].encode("utf-8")).returncode
