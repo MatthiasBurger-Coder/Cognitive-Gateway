@@ -68,6 +68,10 @@ only dispatched ADVISORY optional lookup loss permits visible unassisted
 continuation. Preserve launcher failure exit 2 and independent authorization.
 The probe does not exercise scoped reads, opt-out or refresh.
 
+Use the [isolated consultation checks](../edit-consultation.md) to
+exercise the Rust policy, Pi extension and Codex adapter with a private
+task snapshot and a loopback provider. Keep the absent-callback control.
+
 ## After verification
 
 QA links the pre-edit row to the #480 session record, issue, base SHA,
