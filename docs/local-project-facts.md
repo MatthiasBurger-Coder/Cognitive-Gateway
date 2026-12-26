@@ -45,8 +45,8 @@ worktrees, run the task-start command again. Use `--current` in place of
 `--refresh` with a new output path to read a matching generation without
 updating the store. A nonzero exit precludes using that output. A dirty
 checkout yields `dirty`, a different HEAD on read yields `historical`, and
-missing or unverifiable inputs yield `unknown`. Configured Git clean or
-process filters and hidden index changes also prevent a current claim.
+missing or unverifiable inputs yield `unknown`. Tracked files with filter attributes,
+submodules and hidden index changes also prevent a current claim.
 
 The [snapshot service](../scripts/project_snapshot.py) binds the canonical
 worktree, Git common directory, admitted scope, principal and session.

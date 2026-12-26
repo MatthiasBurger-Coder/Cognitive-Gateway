@@ -35,14 +35,24 @@ class Unavailable(ValueError):
 
 
 def clean_head(repo):
-    # A configured clean/process filter could run code during status.
-    config = git(repo, "config", "--name-only", "--list").lower().splitlines()
-    if any(re.fullmatch(rb"filter\..+\.(clean|process)", key) for key in config):
-        raise Unavailable("unknown")
     head = git(repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-    if any(row and not row.startswith(b"H ") for row in git(repo, "ls-files", "-v", "-z").split(b"\0")):
+    index = git(repo, "ls-files", "-v", "--stage", "-z").split(b"\0")
+    paths = []
+    for row in filter(None, index):
+        # Skip-worktree, assume-unchanged and nested Git repositories hide changes.
+        if not row.startswith(b"H ") or row.startswith(b"H 160000 "):
+            raise Unavailable("unknown")
+        paths.append(row.split(b"\t", 1)[1])
+    # A global driver (e.g. Git LFS on hosted runners) can be installed but idle.
+    # Inspect attributes without invoking drivers, then disable them during status.
+    attrs = git(repo, "check-attr", "-z", "--stdin", "filter", stdin=b"\0".join(paths))
+    if any(value not in (b"unspecified", b"unset") for value in attrs.split(b"\0")[2::3]):
         raise Unavailable("unknown")
-    if git(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+    overrides = []
+    for key in git(repo, "config", "--name-only", "--list", "-z").split(b"\0"):
+        if re.fullmatch(rb"filter\..+\.(clean|process)", key):
+            overrides.extend(["-c", os.fsdecode(key) + "="])
+    if git(repo, *overrides, "--no-optional-locks", "status", "--porcelain=v1", "-z",
            "--untracked-files=normal", "--ignore-submodules=none"):
         raise Unavailable("dirty")
     return head

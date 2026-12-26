@@ -106,6 +106,19 @@ class ProjectSnapshotTests(unittest.TestCase):
                 self.fail("unsafe destination accepted")
         self.assertFalse((self.root / "outside").exists())
 
+    def test_idle_filter_allowed_but_assigned_filter_never_runs(self):
+        self.git("config", "filter.example.clean", "touch ran; cat")
+        self.publish()
+        self.git("config", "--unset", "filter.example.clean")
+        (self.repo / ".gitattributes").write_text("*.toml filter=example\n")
+        self.git("add", ".gitattributes")
+        self.git("-c", "commit.gpgSign=false", "commit", "-qm", "assign filter")
+        self.assertFalse((self.repo / "ran").exists())
+        self.git("config", "filter.example.clean", "touch ran; cat")
+        self.app.write_text(self.app.read_text() + "# dirty\n")
+        self.publish(expected="unknown")
+        self.assertFalse((self.repo / "ran").exists())
+
     def test_repeat_and_restart(self):
         first, path = self.publish()
         self.assertEqual(self.publish(source=path)[0], first)
