@@ -34,6 +34,40 @@ Keep the reported disposition even for a rejected hit. Record rejection and
 reason separately. Reject foreign, revoked and pending lessons regardless of
 rank. Missing or rejected advice leaves mandatory checks and holds intact.
 
+### Check the pre-edit boundary (#479)
+
+Run the [ordering probe](../../tests/scripts/probe-edit-ordering.py) from
+the repository root with a trusted CLI binary. Use the actual Pi executable
+instead of a launcher that starts services. The Codex probe reads model
+metadata from `~/.codex/models_cache.json` for freeform patches and unified
+exec. It trusts its generated hook for the disposable invocation only.
+Both probes use a local scripted provider and temporary workspaces under
+the home directory. No CG admission or model credentials are needed.
+
+```powershell
+py -3 tests/scripts/probe-edit-ordering.py codex codex
+```
+
+```sh
+python3 tests/scripts/probe-edit-ordering.py pi /absolute/path/to/node_modules/.bin/pi
+```
+
+On 2026-12-26 Windows Codex CLI 0.180.0 (`exec`, patch and shell) and
+WSL Pi 1.10.0 (print, edit, write and bash) observed the original text
+before each attempted write. Denial preserved it and the allowed retry
+changed it. **Every tested tool also wrote with its callback absent.**
+The `absent` control reproduces that gap. A passing probe establishes
+ordering only for these tools with the callback present.
+
+Keep mandatory integration disabled until the host independently requires
+the current turn result. A missing callback cannot count as a receipt.
+Before further edits, invalidate prior advice on workspace, branch, revision,
+target set, issue requirements or policy changes. A failed refresh leaves
+the old receipt superseded. Under [#475](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/475)
+only dispatched ADVISORY optional lookup loss permits visible unassisted
+continuation. Preserve launcher failure exit 2 and independent authorization.
+The probe does not exercise scoped reads, opt-out or refresh.
+
 ## After verification
 
 QA links the pre-edit row to the #480 session record, issue, base SHA,

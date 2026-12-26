@@ -221,11 +221,24 @@ cargo build --locked -p gateway-daemon --bin cg-prompt
 install -m 700 "${CARGO_TARGET_DIR:-target}/debug/cg-prompt" "${CG_BIN_DIR:?}/cg-prompt"
 ```
 
-On Windows, ensure `where.exe bash` resolves to the WSL launcher and the
-default distribution matches the configured `wsl.exe --distribution` name
-and has Git, Python and the project installation. Both
-hooks start Bash so the Windows Store alias for Python cannot intercept
-the command (exit 9009). Review changed commands again in `/hooks`.
+The registered commands use a temporary Git shell alias to start at the
+worktree root, including from subdirectories. Linux uses `python3 -I`.
+On Windows install Git for Windows and the Python launcher. Verify that
+`py.exe -3 -I -S -V` selects Python 3.11 or newer. Git's bundled shell
+starts native Python without relying on the Windows Store alias.
+
+Windows checks the turn marker locally before tools. For explicit prompts
+it writes the marker before starting WSL. The default WSL distribution
+must match the configured `wsl.exe --distribution` name, have access to
+the same checkout and provide Git, /usr/bin/python3 and the project
+installation. The Windows parent allows 21 seconds for the guest within
+the 25-second prompt limit. Failed dispatch discards partial output and
+returns exit 2. Optional lookup failures inside a working guest retain
+their ordinary fallback.
+
+Check user-level hooks separately. A global prompt hook that excludes this
+checkout should check the workspace path on Windows before starting WSL.
+Review changed project and user commands in `/hooks` before relying on them.
 
 Review the catalog, scripts and assignments before
 installing. The installer issues seven local, single-step INSPECT grants.
