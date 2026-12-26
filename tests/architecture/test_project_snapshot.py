@@ -88,6 +88,24 @@ class ProjectSnapshotTests(unittest.TestCase):
             self.assertEqual(resource["provenance"][0]["freshness"], "current")
         return receipt, path
 
+    def test_reject_option_and_multiple_revision_inputs(self):
+        for revision in ("--help", "HEAD\nHEAD"):
+            result = subprocess.run(
+                [sys.executable, "-B", PUBLISHER, "--repository", self.repo, "--session", "task",
+                 "--admission", self.seed, "--revision=" + revision, "--output", self.root / "result"],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("single Git revision", result.stderr)
+            self.assertFalse((self.root / "result").exists())
+
+    def test_reject_traversal_and_unsafe_filename(self):
+        from local_admission import task_candidate
+
+        for name in ("bad\nname", "../outside"):
+            with self.assertRaises((ValueError, PermissionError)), task_candidate(self.store / name):
+                self.fail("unsafe destination accepted")
+        self.assertFalse((self.root / "outside").exists())
+
     def test_repeat_and_restart(self):
         first, path = self.publish()
         self.assertEqual(self.publish(source=path)[0], first)

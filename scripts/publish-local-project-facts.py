@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tomllib
 
@@ -130,6 +131,31 @@ def publish_task(args, repository, admission, mapping):
                           r["reference"] for r in mapping["resources"] if r["reference"]["id"] in MANAGED]}))
 
 
+def publish_pinned(args, repository, admission, mapping):
+    # Batch input keeps the revision out of Git's command-line option parser.
+    if not args.revision or args.revision.startswith("-") or any(c in args.revision for c in "\r\n\0"):
+        raise ValueError("expected a single Git revision")
+    request = (args.revision + "^{commit}\n").encode()
+    result = git(repository, "cat-file", "--batch-check", stdin=request)
+    match = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64}) commit [0-9]+\n", result)
+    if not match:
+        raise ValueError("expected a Git commit")
+    revision = match[1].decode()
+    resources = project_resources(repository, mapping["scope"], revision)
+    for resource in resources:
+        if any(existing["reference"] == resource["reference"] and existing != resource
+               for existing in mapping["resources"]):
+            raise ValueError("existing resource conflicts with the generated reference")
+    additions = [resource for resource in resources if resource not in mapping["resources"]]
+    if additions:
+        mapping["resources"].extend(additions)
+        identity = {key: value for key, value in mapping.items() if key != "revision"}
+        mapping["revision"] = "project-facts-" + digest(identity)[:32]
+    payload = json.dumps(admission, ensure_ascii=False, indent=2) + "\n"
+    write_candidate(args.output, payload)
+    print(json.dumps([resource["reference"] for resource in resources], indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, required=True)
@@ -158,21 +184,7 @@ def main():
         if args.refresh or args.current:
             publish_task(args, repository, admission, mapping)
             return
-        revision = git(repository, "rev-parse", "--verify", "--end-of-options",
-                       f"{args.revision}^{{commit}}").decode().strip()
-        resources = project_resources(repository, mapping["scope"], revision)
-        for resource in resources:
-            if any(existing["reference"] == resource["reference"] and existing != resource
-                   for existing in mapping["resources"]):
-                raise ValueError("existing resource conflicts with the generated reference")
-        additions = [resource for resource in resources if resource not in mapping["resources"]]
-        if additions:
-            mapping["resources"].extend(additions)
-            identity = {key: value for key, value in mapping.items() if key != "revision"}
-            mapping["revision"] = "project-facts-" + digest(identity)[:32]
-        payload = json.dumps(admission, ensure_ascii=False, indent=2) + "\n"
-        write_candidate(args.output, payload)
-        print(json.dumps([resource["reference"] for resource in resources], indent=2))
+        publish_pinned(args, repository, admission, mapping)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         if args.refresh or args.current:
             print(json.dumps({"freshness": str(error) if isinstance(error, Unavailable) else "unknown"}))

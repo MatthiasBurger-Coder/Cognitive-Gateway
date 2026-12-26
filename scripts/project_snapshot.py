@@ -20,13 +20,13 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
-def git(repository, *args):
+def git(repository, *args, stdin=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_NO_LAZY_FETCH"] = "1"
     return subprocess.check_output(
         ["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
          "-c", "core.hooksPath=/dev/null", "-C", str(repository), *args],
-        env=env, stderr=subprocess.DEVNULL,
+        env=env, input=stdin, stderr=subprocess.DEVNULL,
     )
 
 
@@ -69,7 +69,7 @@ def scope_key(repository, mapping):
     })
 
 
-class FileKnowledge:
+class FileKnowledge(ProjectKnowledge):
     def __init__(self, directory, publish, repository, mapping):
         self.directory = directory
         self.publish = publish
@@ -97,6 +97,7 @@ class FileKnowledge:
         self.publish(self.pointer, key.encode())
 
 
+WORKSPACE = "Cargo.toml"
 MEMBER = r"crates/gateway-[a-z][a-z0-9-]{0,48}"
 TEST = rf"{MEMBER}/tests/[a-z][a-z0-9_]{{0,79}}\.rs"
 APP = "crates/gateway-application/Cargo.toml"
@@ -110,7 +111,7 @@ EXCLUDED = re.compile(
 
 
 def tree_changes(repo, head, previous):
-    paths = ("--", "Cargo.toml", "crates", GUARD_TEST)
+    paths = ("--", WORKSPACE, "crates", GUARD_TEST)
     if previous:
         raw = git(repo, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames",
                   previous["revision"], head, *paths)
@@ -131,7 +132,7 @@ def inventory(repo, head, previous):
     files = previous["files"].copy() if previous else {}
     for mode, oid, raw in tree_changes(repo, head, previous):
         path = os.fsdecode(raw)
-        if path not in ("Cargo.toml", GUARD_TEST) and not re.fullmatch(rf"{MEMBER}/Cargo.toml|{TEST}", path):
+        if path not in (WORKSPACE, GUARD_TEST) and not re.fullmatch(rf"{MEMBER}/Cargo.toml|{TEST}", path):
             continue
         if EXCLUDED.search(path):
             continue
@@ -150,26 +151,41 @@ def manifest(repo, oid):
     return tomllib.loads(git(repo, "cat-file", "blob", oid).decode())
 
 
+def resolve_dependency(name, spec, workspace):
+    shared = isinstance(spec, dict) and spec.get("workspace")
+    if shared:
+        spec = workspace["dependencies"][name]
+    package = spec.get("package", name) if isinstance(spec, dict) else name
+    for identifier in (package, name):
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", identifier) or EXCLUDED.search(identifier):
+            raise Unavailable("unknown")
+    return spec, package, shared
+
+
 def dependencies(data, workspace):
     for table in [data, *data.get("target", {}).values()]:
         for kind in KINDS:
             for name, spec in table.get(kind, {}).items():
-                shared = isinstance(spec, dict) and spec.get("workspace")
-                if shared:
-                    spec = workspace["dependencies"][name]
-                package = spec.get("package", name) if isinstance(spec, dict) else name
-                for identifier in (package, name):
-                    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", identifier) or EXCLUDED.search(identifier):
-                        raise Unavailable("unknown")
+                spec, package, shared = resolve_dependency(name, spec, workspace)
                 yield table is data, kind, name, spec, package, shared
+
+
+def reusable(previous, member, files, changed_workspace):
+    path = member + "/Cargo.toml"
+    if not previous or member not in previous["edges"] or previous["files"].get(path) != files[path]:
+        return False
+    if changed_workspace is None:
+        return True
+    pins = previous["inherited"][member]
+    return all(digest(changed_workspace["dependencies"][k]) == v for k, v in pins.items())
 
 
 def reconcile(repo, scope, head, previous):
     files = inventory(repo, head, previous)
     old = previous["files"] if previous else {}
-    root_changed = old.get("Cargo.toml") != files["Cargo.toml"]
+    root_changed = old.get(WORKSPACE) != files[WORKSPACE]
     # Inherited dependency aliases can change without a member blob changing.
-    workspace = manifest(repo, files["Cargo.toml"])["workspace"] if root_changed else None
+    workspace = manifest(repo, files[WORKSPACE])["workspace"] if root_changed else None
     members = workspace["members"] if root_changed else previous["members"]
     if not members or len(set(members)) != len(members) or not all(re.fullmatch(MEMBER, m) for m in members):
         raise Unavailable("unknown")
@@ -177,17 +193,15 @@ def reconcile(repo, scope, head, previous):
     inherited = {}
     for member in members:
         path = member + "/Cargo.toml"
-        if previous and old.get(path) == files[path] and member in previous["edges"]:
-            pins = previous["inherited"][member]
-            if not root_changed or all(digest(workspace["dependencies"][k]) == v for k, v in pins.items()):
-                graph[member] = previous["edges"][member]
-                inherited[member] = pins
-                continue
+        if reusable(previous, member, files, workspace if root_changed else None):
+            graph[member] = previous["edges"][member]
+            inherited[member] = previous["inherited"][member]
+            continue
         data = manifest(repo, files[path])
         if data["package"]["name"] != member.split("/")[1]:
             raise Unavailable("unknown")
         if workspace is None:
-            workspace = manifest(repo, files["Cargo.toml"])["workspace"]
+            workspace = manifest(repo, files[WORKSPACE])["workspace"]
         declarations = list(dependencies(data, workspace))
         graph[member] = sorted([kind, package] for _, kind, _, _, package, _ in declarations)
         inherited[member] = {name: digest(spec) for _, _, name, spec, _, shared in declarations if shared}
@@ -195,8 +209,8 @@ def reconcile(repo, scope, head, previous):
             validate_dev_only(data, workspace)
     tests = [p for p in sorted(files) if p == GUARD_TEST or
              (p.endswith(".rs") and p.split("/tests/")[0] in graph)]
-    return dict(scope=scope, revision=head, source_digest=digest(files), files=files,
-                members=members, edges=graph, inherited=inherited, tests=tests)
+    return {"scope": scope, "revision": head, "source_digest": digest(files), "files": files,
+            "members": members, "edges": graph, "inherited": inherited, "tests": tests}
 
 
 def affected_tests(snapshot):
@@ -228,11 +242,11 @@ def projected_facts(snapshot):
 
     members, graph, tests = snapshot["members"], snapshot["edges"], snapshot["tests"]
     add("cargo-workspace", "workspace.cargo_member_count",
-        {"kind": "INTEGER", "value": len(members)}, "Cargo.toml", members)
+        {"kind": "INTEGER", "value": len(members)}, WORKSPACE, members)
     add("dependencies", "workspace.dependency_count",
-        {"kind": "INTEGER", "value": sum(map(len, graph.values()))}, "Cargo.toml", graph)
+        {"kind": "INTEGER", "value": sum(map(len, graph.values()))}, WORKSPACE, graph)
     add("tests", "workspace.affected_test_count",
-        {"kind": "INTEGER", "value": len(tests)}, "Cargo.toml", affected_tests(snapshot))
+        {"kind": "INTEGER", "value": len(tests)}, WORKSPACE, affected_tests(snapshot))
     if APP.removesuffix("/Cargo.toml") in graph:
         add("cgsl-dev-edge", "architecture.application_cgsl_dev_only",
             {"kind": "BOOLEAN", "value": True}, APP, ["dev-dependencies", "gateway-cgsl"])

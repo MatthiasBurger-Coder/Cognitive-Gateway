@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import sys
@@ -76,13 +77,16 @@ def write_candidate(path, payload):
 @contextmanager
 def task_candidate(path):
     """Expose the complete admission without overwriting an existing path."""
+    name = os.path.basename(path)
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}", name):
+        raise ValueError("expected a simple task admission filename")
     with _parent(path) as parent:
         temp = ".task-" + secrets.token_hex(16)
         fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
         try:
             with os.fdopen(fd, "wb") as stream:
                 yield stream
-            os.link(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            os.link(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
         finally:
             os.unlink(temp, dir_fd=parent)
 
