@@ -1,0 +1,264 @@
+"""Task-scoped Git facts. Persist only structural projections, never source text."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tomllib
+from typing import Protocol
+
+from local_admission import read_admission
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def git(repository, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+         "-c", "core.hooksPath=/dev/null", "-C", str(repository), *args],
+        env=env, stderr=subprocess.DEVNULL,
+    )
+
+
+class Unavailable(ValueError):
+    pass
+
+
+def clean_head(repo):
+    # A configured clean/process filter could run code during status.
+    config = git(repo, "config", "--name-only", "--list").lower().splitlines()
+    if any(re.fullmatch(rb"filter\..+\.(clean|process)", key) for key in config):
+        raise Unavailable("unknown")
+    head = git(repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    if any(row and not row.startswith(b"H ") for row in git(repo, "ls-files", "-v", "-z").split(b"\0")):
+        raise Unavailable("unknown")
+    if git(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+           "--untracked-files=normal", "--ignore-submodules=none"):
+        raise Unavailable("dirty")
+    return head
+
+
+class ProjectKnowledge(Protocol):
+    scope: str
+
+    def previous(self) -> dict | None: ...
+    def stage(self, snapshot: dict) -> str: ...
+    def activate(self, key: str) -> None: ...
+
+
+def scope_key(repository, mapping):
+    common = git(repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return digest({
+        "format": 1,
+        "repository": str(Path(os.fsdecode(common.rstrip(b"\n"))).resolve(strict=True)),
+        "worktree": str(repository),
+        "scope": mapping["scope"],
+        "session": mapping["session_id"],
+        "principal": mapping["principal"],
+        "canonical_scope": mapping["canonical_scope"],
+    })
+
+
+class FileKnowledge:
+    def __init__(self, directory, publish, repository, mapping):
+        self.directory = directory
+        self.publish = publish
+        self.scope = scope_key(repository, mapping)
+        self.pointer = self.scope + ".current"
+
+    def previous(self):
+        try:
+            key = read_admission(self.directory / self.pointer)
+        except FileNotFoundError:
+            return None
+        if not re.fullmatch("[0-9a-f]{64}", key):
+            raise Unavailable("unknown")
+        snapshot = json.loads(read_admission(self.directory / (key + ".json")))
+        if digest(snapshot) != key or snapshot["scope"] != self.scope:
+            raise Unavailable("unknown")
+        return snapshot
+
+    def stage(self, snapshot):
+        key = digest(snapshot)
+        self.publish(key + ".json", canonical(snapshot))
+        return key
+
+    def activate(self, key):
+        self.publish(self.pointer, key.encode())
+
+
+MEMBER = r"crates/gateway-[a-z][a-z0-9-]{0,48}"
+TEST = rf"{MEMBER}/tests/[a-z][a-z0-9_]{{0,79}}\.rs"
+APP = "crates/gateway-application/Cargo.toml"
+GUARD_TEST = "tests/architecture/test_dependencies.py"
+KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+EXCLUDED = re.compile(
+    r"(?:^|[/_-])(?:(?:generated|secrets?|credentials?|tokens?|password|api[_-]?key)(?:[_.-]|$)"
+    r"|sk[-_]|gh[pousr]_|github_pat_|npm_|hf_|(?:akia|asia)[a-z0-9]{16})", re.I)
+
+
+def tree_changes(repo, head, previous):
+    paths = ("--", "Cargo.toml", "crates", GUARD_TEST)
+    if previous:
+        raw = git(repo, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames",
+                  previous["revision"], head, *paths)
+        records = iter(raw.split(b"\0"))
+        for meta in records:
+            if meta:
+                _, mode, _, oid, _ = meta.split()
+                yield mode, oid, next(records)
+    else:
+        for record in git(repo, "ls-tree", "-rz", head, *paths).split(b"\0"):
+            if record:
+                meta, path = record.split(b"\t", 1)
+                mode, _, oid = meta.split()
+                yield mode, oid, path
+
+
+def inventory(repo, head, previous):
+    files = previous["files"].copy() if previous else {}
+    for mode, oid, raw in tree_changes(repo, head, previous):
+        path = os.fsdecode(raw)
+        if path not in ("Cargo.toml", GUARD_TEST) and not re.fullmatch(rf"{MEMBER}/Cargo.toml|{TEST}", path):
+            continue
+        if EXCLUDED.search(path):
+            continue
+        if mode == b"000000":
+            files.pop(path, None)
+            continue
+        if mode not in (b"100644", b"100755"):
+            raise Unavailable("unknown")
+        files[path] = oid.decode()
+    return files
+
+
+def manifest(repo, oid):
+    if int(git(repo, "cat-file", "-s", oid)) > 262144:
+        raise Unavailable("unknown")
+    return tomllib.loads(git(repo, "cat-file", "blob", oid).decode())
+
+
+def dependencies(data, workspace):
+    for table in [data, *data.get("target", {}).values()]:
+        for kind in KINDS:
+            for name, spec in table.get(kind, {}).items():
+                shared = isinstance(spec, dict) and spec.get("workspace")
+                if shared:
+                    spec = workspace["dependencies"][name]
+                package = spec.get("package", name) if isinstance(spec, dict) else name
+                for identifier in (package, name):
+                    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", identifier) or EXCLUDED.search(identifier):
+                        raise Unavailable("unknown")
+                yield table is data, kind, name, spec, package, shared
+
+
+def reconcile(repo, scope, head, previous):
+    files = inventory(repo, head, previous)
+    old = previous["files"] if previous else {}
+    root_changed = old.get("Cargo.toml") != files["Cargo.toml"]
+    # Inherited dependency aliases can change without a member blob changing.
+    workspace = manifest(repo, files["Cargo.toml"])["workspace"] if root_changed else None
+    members = workspace["members"] if root_changed else previous["members"]
+    if not members or len(set(members)) != len(members) or not all(re.fullmatch(MEMBER, m) for m in members):
+        raise Unavailable("unknown")
+    graph = {}
+    inherited = {}
+    for member in members:
+        path = member + "/Cargo.toml"
+        if previous and old.get(path) == files[path] and member in previous["edges"]:
+            pins = previous["inherited"][member]
+            if not root_changed or all(digest(workspace["dependencies"][k]) == v for k, v in pins.items()):
+                graph[member] = previous["edges"][member]
+                inherited[member] = pins
+                continue
+        data = manifest(repo, files[path])
+        if data["package"]["name"] != member.split("/")[1]:
+            raise Unavailable("unknown")
+        if workspace is None:
+            workspace = manifest(repo, files["Cargo.toml"])["workspace"]
+        declarations = list(dependencies(data, workspace))
+        graph[member] = sorted([kind, package] for _, kind, _, _, package, _ in declarations)
+        inherited[member] = {name: digest(spec) for _, _, name, spec, _, shared in declarations if shared}
+        if path == APP:
+            validate_dev_only(data, workspace)
+    tests = [p for p in sorted(files) if p == GUARD_TEST or
+             (p.endswith(".rs") and p.split("/tests/")[0] in graph)]
+    return dict(scope=scope, revision=head, source_digest=digest(files), files=files,
+                members=members, edges=graph, inherited=inherited, tests=tests)
+
+
+def affected_tests(snapshot):
+    """Match each crate to its own and downstream crates' integration test roots."""
+    graph = snapshot["edges"]
+    result = {}
+    for member in graph:
+        impacted = {member}
+        while True:
+            consumers = {owner for owner, edges in graph.items()
+                         if any("crates/" + package in impacted for _, package in edges)}
+            if consumers <= impacted:
+                break
+            impacted.update(consumers)
+        result[member] = sorted(impacted)
+    return {"tests": snapshot["tests"], "affected_members": result, "manifest_test": (
+        GUARD_TEST if GUARD_TEST in snapshot["tests"] else None)}
+
+
+MANAGED = {"cg-project-cargo-workspace", "cg-project-cgsl-dev-edge",
+           "cg-project-dependencies", "cg-project-tests"}
+
+
+def projected_facts(snapshot):
+    facts = {}
+
+    def add(name, subject, value, path, details):
+        facts["cg-project-" + name] = (subject, value, path, details)
+
+    members, graph, tests = snapshot["members"], snapshot["edges"], snapshot["tests"]
+    add("cargo-workspace", "workspace.cargo_member_count",
+        {"kind": "INTEGER", "value": len(members)}, "Cargo.toml", members)
+    add("dependencies", "workspace.dependency_count",
+        {"kind": "INTEGER", "value": sum(map(len, graph.values()))}, "Cargo.toml", graph)
+    add("tests", "workspace.affected_test_count",
+        {"kind": "INTEGER", "value": len(tests)}, "Cargo.toml", affected_tests(snapshot))
+    if APP.removesuffix("/Cargo.toml") in graph:
+        add("cgsl-dev-edge", "architecture.application_cgsl_dev_only",
+            {"kind": "BOOLEAN", "value": True}, APP, ["dev-dependencies", "gateway-cgsl"])
+    return facts
+
+
+def validate_dev_only(app, workspace):
+    uses = [(direct, kind, name, spec)
+            for direct, kind, name, spec, package, _ in dependencies(app, workspace)
+            if package == "gateway-cgsl"]
+    if uses != [(True, "dev-dependencies", "gateway-cgsl", {"path": "../gateway-cgsl"})]:
+        raise Unavailable("unknown")
+
+
+def task_snapshot(repo, store: ProjectKnowledge, refresh, prepare):
+    head = clean_head(repo)
+    previous = store.previous()
+    changed = previous is None or previous["revision"] != head
+    if changed and not refresh:
+        raise Unavailable("historical" if previous else "unknown")
+    snapshot = reconcile(repo, store.scope, head, previous) if changed else previous
+    prepare(snapshot)
+    if changed:
+        key = store.stage(snapshot)
+    if clean_head(repo) != head:
+        raise Unavailable("unknown")
+    if changed:
+        store.activate(key)
+    return snapshot

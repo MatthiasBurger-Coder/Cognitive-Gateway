@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import secrets
 import stat
 import sys
 
@@ -70,3 +71,47 @@ def read_admission(path):
 def write_candidate(path, payload):
     with _private(path, True) as stream:
         stream.write(payload.encode("utf-8"))
+
+
+@contextmanager
+def task_candidate(path):
+    """Expose the complete admission without overwriting an existing path."""
+    with _parent(path) as parent:
+        temp = ".task-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                yield stream
+            os.link(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            os.unlink(temp, dir_fd=parent)
+
+
+@contextmanager
+def locked_store(directory, *, writer):
+    """Serialize publishers on the trusted directory, without a lock-file race."""
+    import fcntl
+
+    with _parent(directory / "index") as parent:
+        if writer:
+            fcntl.flock(parent, fcntl.LOCK_EX)
+
+        def publish(name, data):
+            if len(data) >= 1_048_576 or Path(name).name != name:
+                raise ValueError("invalid snapshot file")
+            temp = ".stage-" + secrets.token_hex(16)
+            fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+                os.fsync(parent)
+            finally:
+                try:
+                    os.unlink(temp, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+
+        yield publish

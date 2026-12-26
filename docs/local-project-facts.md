@@ -15,7 +15,78 @@ facts include no coverage measurement. Publication of a coverage claim
 requires the report and its reproduction command, measured scope, metric,
 and commit.
 
-## Prepare and verify admission
+## Refresh at task start
+
+Use the [publisher](../scripts/publish-local-project-facts.py) on Linux with
+Python 3.11+, a clean trusted Gateway checkout and an existing private
+admission. The following example uses the default Pi binding. Keep the
+store on native Linux storage outside the checkout. Use a fresh task
+directory each time.
+
+```sh
+set -e
+session=pi-local-cognitive-gateway
+admission="$HOME/.config/cognitive-gateway/pi-local/admission.json"
+binary="$HOME/.local/lib/cognitive-gateway/0.174-profile/bin/cg-mcp"
+store="$(dirname "$admission")/project-snapshots"
+mkdir -p -m 700 "$store"
+task=$(mktemp -d "$(dirname "$admission")/task.XXXXXX")
+python3 -B scripts/publish-local-project-facts.py --refresh --store "$store" \
+  --repository "$PWD" --session "$session" --admission "$admission" \
+  --output "$task/admission.json"
+python3 -B tests/scripts/check-local-project-facts.py --snapshot \
+  --repository "$PWD" --session "$session" --revision "$(git rev-parse HEAD)" \
+  --admission "$task/admission.json" --binary "$binary" --client-version 1.10.0
+```
+
+Launch a fresh host with the task admission after successful verification.
+Existing hosts retain their original resources. After changing branches or
+worktrees, run the task-start command again. Use `--current` in place of
+`--refresh` with a new output path to read a matching generation without
+updating the store. A nonzero exit precludes using that output. A dirty
+checkout yields `dirty`, a different HEAD on read yields `historical`, and
+missing or unverifiable inputs yield `unknown`. Configured Git clean or
+process filters and hidden index changes also prevent a current claim.
+
+The [snapshot service](../scripts/project_snapshot.py) binds the canonical
+worktree, Git common directory, admitted scope, principal and session.
+The receipt identifies the full commit, generation and SHA-256 of the
+sorted path-to-blob map. Situation evidence carries that source digest.
+The reference digest covers the individual situation document.
+
+- `cg-project-cargo-workspace` lists explicit `crates/gateway-*` members.
+- `cg-project-dependencies` lists declared package names and dependency
+  kinds per member, including aliases, inherited and target declarations.
+- `cg-project-cgsl-dev-edge` checks the application declaration below.
+  A conflicting edge prevents publication. Removing the application
+  removes the rule from the task admission.
+- `cg-project-tests` lists direct Rust integration test files and the
+  dependency guard test when present. For a changed crate, use
+  `affected_members` to select its own and downstream test directories.
+  These are candidate tests. No test execution or coverage is inferred.
+
+The first refresh indexes pinned Git objects. Later refreshes use Git
+tree differences, treating renames as deletion and addition, and reparse
+changed manifests and consumers of changed inherited declarations.
+Only structural data is retained. The importer skips generated and
+credential-shaped paths, never runs project code and writes no experience.
+
+Writers serialize in the private store. Replacing the scoped `.current`
+pointer commits the validated generation. Interrupted staging leaves
+the previous pointer intact. Unreferenced files cannot serve reads.
+A failed task export after publication reports `export: failed` with the
+stored generation. Retry with `--current` and a new file. Use only the
+publisher to read the store. A copied admission records freshness at export.
+
+The [regression cases](../tests/architecture/test_project_snapshot.py)
+extend the [#477 dependency-kind observation](engineering/qualification.md#codex-pilot-on-the-snapshot-task).
+Run them and the pinned publisher regression on native Linux storage.
+
+```sh
+python3 -B -m unittest discover -s tests/architecture -p 'test_project*.py'
+```
+
+## Prepare and verify a pinned admission
 
 Run from the checkout root in WSL with Python 3.11 or later. Run
 `pi mcp list` to find the launch arguments for `cognitive_gateway`.

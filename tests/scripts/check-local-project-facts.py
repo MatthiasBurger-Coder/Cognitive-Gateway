@@ -13,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from local_admission import read_admission
+from project_snapshot import MANAGED, canonical, clean_head, projected_facts, reconcile, scope_key
 
 FACT_IDS = {"cg-project-cargo-workspace", "cg-project-cgsl-dev-edge"}
 
@@ -86,6 +87,7 @@ def main():
     parser.add_argument("--session", required=True)
     parser.add_argument("--revision", required=True, help="Full source commit from the published references")
     parser.add_argument("--client-version", required=True, help="Qualified Pi wire version")
+    parser.add_argument("--snapshot", action="store_true")
     args = parser.parse_args()
     try:
         repository = args.repository.resolve(strict=True)
@@ -96,14 +98,35 @@ def main():
         if len(matching) != 1:
             raise ValueError("expected exactly one mapping for the repository and session")
         mapping = matching[0]
+        expected = FACT_IDS
+        if args.snapshot:
+            if clean_head(repository) != args.revision:
+                raise ValueError("checkout changed since publication")
+            snapshot = reconcile(repository, scope_key(repository, mapping), args.revision, None)
+            projection = projected_facts(snapshot)
+            expected = set(projection)
         resources = [resource for resource in mapping["resources"]
-                     if resource["reference"]["id"] in FACT_IDS
-                     and resource["reference"]["revision"] == args.revision]
-        if ({resource["reference"]["id"] for resource in resources} != FACT_IDS
-                or len(resources) != len(FACT_IDS)
-                or any(resource["provenance"][0]["source_revision"] != args.revision
+                     if resource["reference"]["id"] in (MANAGED if args.snapshot else expected)
+                     and (args.snapshot or resource["reference"]["revision"] == args.revision)]
+        if ({resource["reference"]["id"] for resource in resources} != expected
+                or len(resources) != len(expected)
+                or any(resource["reference"]["revision"] != args.revision
+                       or resource["provenance"][0]["source_revision"] != args.revision
+                       or resource["provenance"][0]["freshness"] != "current"
                        for resource in resources)):
-            raise ValueError("expected both project facts with provenance for the requested commit")
+            raise ValueError("expected one set of current project facts at the requested commit")
+        if args.snapshot:
+            for resource in resources:
+                records = resource["document"]["records"]
+                evidence = json.loads(records["evidence"][0]["content"]["value"])
+                subject, value, path, details = projection[resource["reference"]["id"]]
+                entry, = resource["document"]["observed_state"]["entries"]
+                source = f"git:{snapshot['scope']}/{args.revision}/{path}"
+                if (evidence["source_digest"] != snapshot["source_digest"]
+                        or records["provenances"][0]["source_reference"] != source
+                        or entry["subject"] != subject or canonical(entry["value"]) != canonical(value)
+                        or canonical(evidence["facts"]) != canonical(details)):
+                    raise ValueError("snapshot disagrees with Git")
         scope = mapping["scope"]
         command = [str(args.binary.resolve()), "--client-name", "pi", "--client-version", args.client_version,
                    "--principal", mapping["principal"], "--session", args.session,
