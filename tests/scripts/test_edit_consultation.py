@@ -65,6 +65,11 @@ class Consultation(unittest.TestCase):
         self.event = dict(session_id="test", turn_id="turn", cwd=str(self.root),
                           hook_event_name="UserPromptSubmit", prompt="private prompt")
 
+    def test_windows_git_requires_windows_mount(self):
+        self.profile["windows_git"] = True
+        write(self.config, self.profile)
+        self.assertIn("invalid_windows_git", self.invoke(code=2))
+
     def invoke(self, code=0, **changes):
         p = subprocess.run([sys.executable, "-IB", BRIDGE, self.profile["client"], self.config],
                            cwd=self.root, input=json.dumps({**self.event, **changes}), text=True,

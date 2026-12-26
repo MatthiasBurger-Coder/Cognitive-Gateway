@@ -38,6 +38,16 @@ and synthetic file state. The probe checks an in-scope edit, a different
 target, opaque shell calls and a failed refresh after a branch change.
 Run the original ordering probe separately for the missing-callback control.
 
+For a live model check, start a trusted loopback Ollama with `qwen3:1.7b`
+and an 8192-token or larger context. With the CLI paths above set, run
+`python3 -B tests/scripts/probe-qwen-edit.py pi PORT` using its HTTP port.
+The disposable Pi home gets a private models.json pointing at the guarded
+relay. The probe accepts only the exact synthetic one-line diff.
+The `codex PORT` variant uses a local catalog entry for the CLI protocol
+and a test-only converter for Ollama's chat API. It maps developer messages
+to system messages and offers only apply_patch. This does not qualify
+Ollama as a native Codex Responses provider.
+
 ## Guarded entry point
 
 Use [guarded_edit.py](../scripts/guarded_edit.py) with Linux Bubblewrap
@@ -56,6 +66,15 @@ the example admission for a real project. Create a private directory on
 native Linux storage outside the checkout (0700) and a profile (0600).
 The following is a template. Supply actual absolute paths, issue inputs,
 session, a trusted local model and its HTTP port.
+
+For a Windows checkout mounted under /mnt on WSL, Linux Git status alone
+can exceed the five-second consultation budget. A trusted operator can add
+`"windows_git": true` to the private profile for a primary checkout on 9p.
+This opts into Git for Windows at `C:\Program Files\Git\cmd\git.exe` and
+its configuration for both clean-worktree checks. WSL interop is required.
+Verify that both Git installations agree on ignores and line endings.
+The bridge checks the repository root and HEAD across hosts and stops on
+failure. Other profiles continue to use Linux Git.
 
 ```json
 {

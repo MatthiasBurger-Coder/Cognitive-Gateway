@@ -159,7 +159,7 @@ class Supervisor:
                     "unsupported_target")
             entry = git(self.root, "ls-files", "-s", "--", name)
             require(entry.startswith(b"100644 "), "untracked_target")
-        self.identity = current(self.root)
+        self.identity = current(self.root, p)
         self.drvfs = subprocess.check_output(
             ["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", self.root]).strip() == b"9p"
         self.base = read_tree(self.root, p["targets"], drvfs=self.drvfs)
@@ -188,7 +188,7 @@ class Supervisor:
         self.calls = 0
 
     def verify(self):
-        require(read_admission(self.path) == self.raw and current(self.root) == self.identity
+        require(read_admission(self.path) == self.raw and current(self.root, self.profile) == self.identity
                 and read_tree(self.root, self.base, drvfs=self.drvfs) == self.base, "base_changed")
         names = {p.relative_to(self.work).as_posix() for p in self.work.rglob("*")
                  if p.is_symlink() or not p.is_dir()}

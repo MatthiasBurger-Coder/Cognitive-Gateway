@@ -98,10 +98,33 @@ def inspect(profile, mapping, root, resource):
     return {"status": "hit", "evidence": [ref["id"], ref["digest"]]}
 
 
-def current(root):
+def windows_git(root, *args, stdin=None):
+    # Keep index, attributes, filter configuration and status on the same host.
+    # Never resolve an executable via a checkout directory or a profile string.
+    return subprocess.check_output(
+        ["/mnt/c/Program Files/Git/cmd/git.exe", "--no-replace-objects",
+         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL",
+         "-c", "core.untrackedCache=false", *args],
+        cwd=root, input=stdin, stderr=subprocess.DEVNULL,
+        env={"WSLENV": "GIT_NO_LAZY_FETCH", "GIT_NO_LAZY_FETCH": "1"},
+    )
+
+
+def current(root, profile):
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
     try:
-        return branch, clean_head(root)
+        if "windows_git" not in profile:
+            return branch, clean_head(root)
+        require(profile["windows_git"] is True and re.match(r"^/mnt/[a-z]/", str(root))
+                and subprocess.check_output(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", root]).strip()
+                == b"9p", "invalid_windows_git")
+        # Reject a different repository, index location or revision across WSL interop.
+        top = windows_git(root, "rev-parse", "--show-toplevel").decode().strip()
+        require(subprocess.check_output(["/usr/bin/wslpath", "-u", top]).decode().strip() == str(root)
+                and (root / ".git").is_dir() and not (root / ".git").is_symlink(), "foreign_workspace")
+        head = clean_head(root, git=windows_git)
+        require(git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip() == head, "stale")
+        return branch, head
     except Unavailable as error:
         raise Stop("stale") from error
 
@@ -232,7 +255,7 @@ def consult(profile_path, client, event):
         admission = read_admission(admission_path)
         require(Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n"))) == root,
                 "foreign_workspace")
-        identity = current(root)
+        identity = current(root, profile)
         mapping, resource, details, source = project(profile, root, json.loads(admission), identity)
         task = {k: profile[k] for k in ("issue", "requirements", "constraints", "tests")}
         task.update(client=client, turn=turn, workspace=scope_key(root, mapping),
@@ -246,7 +269,7 @@ def consult(profile_path, client, event):
         if decision["status"] == "stop":
             raise Stop(decision["reason"])
         require(decision["status"] in ("current", "reused", "unassisted"))
-        require(current(root) == identity and read_admission(profile_path) == raw
+        require(current(root, profile) == identity and read_admission(profile_path) == raw
                 and read_admission(admission_path) == admission, "stale")
         context = decision.get("context")
         if decision["status"] == "reused":
