@@ -1284,6 +1284,50 @@ def ordinary_prompt(prompt, event=None):
         print(json.dumps(result))
 
 
+def turn_marker(event, marker_dir=None):
+    key = json.dumps([event["session_id"], event["turn_id"]]).encode()
+    return (marker_dir or ROOT / "target/codex-gateway") / hashlib.sha256(key).hexdigest()
+
+
+def windows_prompt(event):
+    # Keep the inspection guard effective even if the guest never starts.
+    if TRIGGER.match(event["prompt"]):
+        marker = turn_marker(event)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+
+    import threading
+
+    # Windows communicate() can block writing stdin or draining inherited
+    # pipes. Keep all pipe I/O off the deadline thread, including cleanup.
+    deadline = time.monotonic() + 21
+    guest = subprocess.Popen(
+        ["wsl.exe", "--exec", "/usr/bin/python3", "-I", "scripts/codex_gateway_hook.py"],
+        cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    replies = []
+
+    def exchange():
+        try:
+            replies.append(guest.communicate(json.dumps(event).encode()))
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=exchange, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    if worker.is_alive() or not replies:
+        guest.kill()
+        guest.wait(timeout=1)
+        raise Blocked("CG hook dispatch failed or timed out in WSL.")
+    output, error = replies[0]
+    if guest.returncode:
+        if guest.returncode == 2 and error:
+            sys.stderr.buffer.write(error)
+        raise Blocked("CG hook rejected the request or failed to start.")
+    sys.stdout.buffer.write(output)
+
+
 def handle(event, *, marker_dir=None):
     kind = event["hook_event_name"]
     if kind == "UserPromptSubmit":
@@ -1295,11 +1339,14 @@ def handle(event, *, marker_dir=None):
             return
     else:
         require(kind == "PreToolUse", "Unexpected hook")
-    key = json.dumps([event["session_id"], event["turn_id"]]).encode()
-    marker = (marker_dir or ROOT / "target/codex-gateway") / hashlib.sha256(key).hexdigest()
+    marker = turn_marker(event, marker_dir)
     if kind == "PreToolUse":
-        require(not marker.exists(), "CG inspection permits no additional tools")
-        return
+        try:
+            marker.stat()
+        except FileNotFoundError:
+            ROOT.stat()
+            return
+        raise Blocked("CG inspection permits no additional tools")
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
     prompt = event["prompt"][match.end() :].strip()
@@ -1323,7 +1370,11 @@ def handle(event, *, marker_dir=None):
 
 if __name__ == "__main__":
     try:
-        handle(json.load(sys.stdin))
+        event = json.load(sys.stdin.buffer)
+        if sys.platform == "win32" and event["hook_event_name"] == "UserPromptSubmit":
+            windows_prompt(event)
+        else:
+            handle(event)
     except Exception as error:
         # Never echo rejected input, host output, or configuration.
         print(

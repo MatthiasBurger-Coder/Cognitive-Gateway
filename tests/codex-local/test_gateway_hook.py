@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -28,11 +29,11 @@ class GatewayHookTests(unittest.TestCase):
         )
         self.tool = dict(self.event, hook_event_name="PreToolUse", tool_name="Bash")
 
-    def test_registered_hooks_start_bash_and_propagate_rejection(self):
+    def test_registered_hooks_from_subdirectory_propagate_rejection(self):
         hooks = json.loads((ROOT / ".codex/hooks.json").read_text())["hooks"]
         for event in (dict(self.event, prompt="Hello"), self.tool):
             command = hooks[event["hook_event_name"]][0]["hooks"][0]
-            self.assertTrue(command["command"].startswith("bash -c "))
+            self.assertTrue(command["command"].startswith("git -c "))
             for payload, expected in ((event, 0), ({}, 2)):
                 result = subprocess.run(
                     command["command"],
@@ -44,6 +45,57 @@ class GatewayHookTests(unittest.TestCase):
                     timeout=command["timeout"],
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_native_guard_never_launches_guest_and_denies_marker_errors(self):
+        tool = dict(self.tool, session_id="prüfung")
+        with patch.object(subprocess, "Popen", side_effect=AssertionError):
+            hook.handle(tool)
+            marker = hook.turn_marker(tool)
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            with self.assertRaises(hook.Blocked):
+                hook.handle(tool)
+            hook.handle(dict(tool, turn_id="next"))
+            with patch.object(Path, "stat", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    hook.handle(tool)
+
+    def test_windows_prompt_premarks_before_stalled_guest_and_bounds_cleanup(self):
+        event = dict(self.event, prompt="CG: Ändere das README")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with patch.object(subprocess, "Popen") as start, patch.object(
+            hook.time, "monotonic", side_effect=[0, 22]
+        ), patch.object(sys, "stdout") as output:
+            guest = start.return_value
+            guest.communicate.side_effect = lambda data: release.wait(2)
+            with self.assertRaisesRegex(hook.Blocked, "timed out"):
+                hook.windows_prompt(event)
+            guest.kill.assert_called_once()
+            guest.wait.assert_called_once_with(timeout=1)
+            output.buffer.write.assert_not_called()
+        with self.assertRaises(hook.Blocked):
+            hook.handle(self.tool)
+
+    def test_windows_prompt_forwards_only_successful_output(self):
+        event = dict(self.event, prompt="Prüfung")
+        with patch.object(subprocess, "Popen") as start, patch.object(sys, "stdout") as output:
+            guest = start.return_value
+            guest.communicate.return_value = (b"partial", b"")
+            guest.returncode = 1
+            with self.assertRaises(hook.Blocked):
+                hook.windows_prompt(event)
+            output.buffer.write.assert_not_called()
+            guest.returncode = 0
+            guest.communicate.return_value = (b"complete", b"")
+            hook.windows_prompt(event)
+            self.assertEqual(json.loads(guest.communicate.call_args.args[0]), event)
+            output.buffer.write.assert_called_once_with(b"complete")
+            self.assertFalse(hook.turn_marker(event).exists())
+            start.side_effect = FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                hook.windows_prompt(dict(event, prompt="CG: test"))
+            self.assertTrue(hook.turn_marker(event).exists())
 
     def test_windows_launcher_requires_current_distribution_and_isolation(self):
         config = self.root / ".codex/config.toml"
