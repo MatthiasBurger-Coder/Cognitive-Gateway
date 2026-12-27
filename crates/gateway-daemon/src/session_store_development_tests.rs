@@ -17,12 +17,10 @@ impl ChangeVerifier for Source {
     }
 }
 
-#[test]
-fn postgres_development_reopen_and_replay() {
-    let Some(repo) = repository() else { return };
+fn completed_task(repo: &PostgresSessionStore) -> Assignment {
     let mut task = assignment();
     task.scope = repo.store.scope().clone();
-    let mut end = append(&start_session(&repo, "task").unwrap());
+    let mut end = append(&start_session(repo, "task").unwrap());
     end.next.snapshot.state = SessionState::Completed;
     let bytes = b"{}".to_vec();
     let reference = content_reference("evidence", &bytes).unwrap();
@@ -33,6 +31,13 @@ fn postgres_development_reopen_and_replay() {
         bytes,
     });
     repo.append(&owner(), end).unwrap();
+    task
+}
+
+#[test]
+fn postgres_development_reopen_and_replay() {
+    let Some(repo) = repository() else { return };
+    let mut task = completed_task(&repo);
     let mut foreign = task.clone();
     foreign.owner.workspace = WorkspaceId::new("other").unwrap();
     assert!(repo.assess_development(&foreign, &Source(3)).is_err());
@@ -128,4 +133,48 @@ fn postgres_development_stops_survive_archive_without_success() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn postgres_development_changed_suite_cannot_reuse_a_verified_attempt() {
+    let Some(repo) = repository() else { return };
+    let task = completed_task(&repo);
+    let original = repo.assess_development(&task, &Source(3)).unwrap();
+    let mut disputed = task.clone();
+    disputed.check_suite += 1;
+    assert_eq!(disputed.key().unwrap(), original.key());
+    assert_eq!(
+        repo.assess_development(&disputed, &Source(3)),
+        Err(SessionError::StaleRevision)
+    );
+
+    let peer = reconnect(&repo);
+    for candidate in [&task, &disputed] {
+        assert_eq!(
+            peer.development_history(candidate),
+            Err(SessionError::StaleRevision)
+        );
+    }
+    // A replay of the original evidence cannot clear a disputed suite.
+    assert_eq!(
+        peer.assess_development(&task, &Source(3)),
+        Err(SessionError::StaleRevision)
+    );
+    let row = peer
+        .store
+        .pool
+        .get()
+        .unwrap()
+        .query_one(
+            "SELECT revision, payload FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2",
+            &[
+                &task.scope.as_str(),
+                &format!("development-v1-{}", original.key()),
+            ],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 2);
+    let entry: serde_json::Value = serde_json::from_str(row.get(1)).unwrap();
+    assert_eq!(entry["quarantined"], true);
+    assert_eq!(entry["receipt"], serde_json::to_value(original).unwrap());
 }
