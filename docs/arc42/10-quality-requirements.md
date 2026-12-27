@@ -31,6 +31,19 @@ Required v0.1 evidence includes:
 - deterministic regression tests;
 - end-to-end vertical-slice test.
 
+### Acceptance evidence (proposed)
+
+For each acceptance criterion, a reviewer should be able to locate the
+requirement revision, Gherkin example, check, implementation and observed
+result for the candidate. A missing result stays `NOT_RUN`. For example,
+a policy test can show that a missing callback requires a stop. Proving
+that the installed client actually stopped requires observing zero solver
+requests at an independent boundary.
+
+[ADR-031](../adr/ADR-031-acceptance-tests.md) describes the proposed
+test harness, evidence levels and rollout. Existing release gates continue
+to apply.
+
 ## 10.5 Modularity
 
 The core must remain independent from specific model providers, agent frameworks, vector databases and IDE integrations.
