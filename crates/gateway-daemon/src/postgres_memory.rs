@@ -13,6 +13,7 @@ use postgres::Row;
 
 pub struct PostgresMemoryStore {
     pool: Database,
+    require_fresh_admission: bool,
 }
 
 impl PostgresMemoryStore {
@@ -26,7 +27,16 @@ impl PostgresMemoryStore {
 
     pub(crate) fn from_pool(pool: Database) -> Result<Self, DatabaseError> {
         pool.get()?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            require_fresh_admission: false,
+        })
+    }
+
+    pub(crate) fn for_capture(connection: &str) -> Result<Self, DatabaseError> {
+        let mut store = Self::connect(connection)?;
+        store.require_fresh_admission = true;
+        Ok(store)
     }
 }
 
@@ -206,6 +216,19 @@ impl MemoryStore for PostgresMemoryStore {
         let previous = previous.map(|row| row.get::<_, i64>(0));
         if previous != expected.map(number).transpose()? {
             return Err(MemoryError::RevisionConflict);
+        }
+        if self.require_fresh_admission {
+            // Waiting for another writer may consume the remaining lifetime.
+            tx.batch_execute("SET LOCAL synchronous_commit = on")
+                .map_err(|_| MemoryError::Storage)?;
+            let now = crate::session_store::now_seconds().map_err(|_| MemoryError::Storage)?;
+            use gateway_domain::memory::MemoryReason;
+            if now < entry.record.observed_at.seconds() {
+                return Err(MemoryError::Ineligible(vec![MemoryReason::NotYetValid]));
+            }
+            if now >= entry.record.expires_at.seconds() {
+                return Err(MemoryError::Ineligible(vec![MemoryReason::Expired]));
+            }
         }
         let revision = number(entry.revision)?;
         let eligibility_version = number(entry.eligibility_version)?;

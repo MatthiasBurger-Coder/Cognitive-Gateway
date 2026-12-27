@@ -1,4 +1,4 @@
-//! Explicit operator handoff to EPIC-03 governed memory.
+//! Verified session handoff to EPIC-03 governed memory.
 use super::{LocalSessionHost, PostgresSessionStore};
 use crate::local_sessions::invalid_input;
 use crate::{
@@ -85,73 +85,22 @@ pub(super) fn record(
 
     let now = seconds(host.now_ms()?)?;
     let observed = seconds(after.verified_at_ms)?;
-    let expires = observed
-        .checked_add(i64::from(retention))
-        .ok_or(SessionError::LimitExceeded)?;
-    if now < observed || now >= expires {
-        return Err(SessionError::StaleRevision);
-    }
-    let reference = |value: &str| ReferenceId::new(value).map_err(invalid_input);
-    let source = reference(evidence.id().as_str())?;
-    let id = reference(&format!("experience-{}", checkpoint.snapshot.run.as_str()))?;
-    let digest = ContentDigest::new(&evidence.digest()[7..]).map_err(invalid_input)?;
-    let record = ExperienceRecord {
-        schema_version: MEMORY_SCHEMA_VERSION,
-        id: id.clone(),
-        scope: scope.clone(),
-        provenance: ProvenanceId::new(source.as_str()).map_err(invalid_input)?,
-        source_snapshot: source.clone(),
-        source_version: NonEmptyText::new(evidence.revision().as_str()).map_err(invalid_input)?,
-        source_digest: digest,
-        created_at: UnixTimestamp::new(now),
-        observed_at: UnixTimestamp::new(observed),
-        valid_from: UnixTimestamp::new(observed),
-        expires_at: UnixTimestamp::new(expires),
-        max_age_seconds: u64::from(retention),
-        quality: QualityMetadata::new(
-            TrustClass::DerivedAssessment,
-            SensitivityClass::Normal,
-            Confidence::score(1.0).map_err(invalid_input)?,
-            FreshnessStatus::Fresh,
-            Uncertainty::None,
-        ),
-        validation: Some(reference(validation)?),
-        outcome: Some(NonEmptyText::new("SUCCESS").map_err(invalid_input)?),
-        label_basis: Some(reference(label)?),
-        payload: Some(MemoryPayload::Reference(source)),
-    };
     let store = PostgresMemoryStore::from_pool(repository.database())
         .map_err(|_| SessionError::StorageUnavailable)?;
     let mut memory = MemoryApplication::new(store);
+    let (mut entry, inserted) = VerifiedOutcome {
+        scope,
+        run: &checkpoint.snapshot.run,
+        evidence,
+        validation,
+        label,
+        observed,
+        retention,
+    }
+    .record(&mut memory, now, curate)?;
+    let id = entry.record.id.clone();
     let at = UnixTimestamp::new(now);
-    let newly_admitted = if curate {
-        None
-    } else {
-        match memory.admit(record.clone(), reference("verified-session-handoff")?, at) {
-            Ok(entry) => Some(entry),
-            Err(MemoryError::Duplicate | MemoryError::Conflict | MemoryError::RevisionConflict) => {
-                None
-            }
-            Err(error) => return Err(memory_error(error)),
-        }
-    };
-    let inserted = newly_admitted.is_some();
-    let mut entry = match newly_admitted {
-        Some(entry) => entry,
-        None => {
-            let entry = memory
-                .store()
-                .get(scope, &id)
-                .map_err(|_| SessionError::StorageUnavailable)?
-                .ok_or(SessionError::StaleRevision)?;
-            let mut expected = record;
-            expected.created_at = entry.record.created_at;
-            if entry.record != expected {
-                return Err(SessionError::StaleRevision);
-            }
-            entry
-        }
-    };
+    let reference = |value: &str| ReferenceId::new(value).map_err(invalid_input);
     if curate {
         let references = |field: &str| {
             receipt[field]
@@ -208,10 +157,105 @@ pub(super) fn record(
     Ok(experience_receipt(&entry, inserted, evidence))
 }
 
+pub(super) struct VerifiedOutcome<'a> {
+    pub scope: &'a gateway_domain::ContextScopeId,
+    pub run: &'a gateway_application::sessions::RunId,
+    pub evidence: &'a gateway_application::sessions::RecordRef,
+    pub validation: &'a str,
+    pub label: &'a str,
+    pub observed: i64,
+    pub retention: u32,
+}
+
+impl VerifiedOutcome<'_> {
+    pub(super) fn record(
+        self,
+        memory: &mut MemoryApplication<PostgresMemoryStore>,
+        now: i64,
+        curate: bool,
+    ) -> Result<(MemoryEntry, bool), SessionError> {
+        let Self {
+            scope,
+            run,
+            evidence,
+            validation,
+            label,
+            observed,
+            retention,
+        } = self;
+        let expires = observed
+            .checked_add(i64::from(retention))
+            .ok_or(SessionError::LimitExceeded)?;
+        if now < observed || now >= expires {
+            return Err(SessionError::StaleRevision);
+        }
+        let reference = |value: &str| ReferenceId::new(value).map_err(invalid_input);
+        let source = reference(evidence.id().as_str())?;
+        let id = reference(&format!("experience-{}", run.as_str()))?;
+        let digest = ContentDigest::new(&evidence.digest()[7..]).map_err(invalid_input)?;
+        let record = ExperienceRecord {
+            schema_version: MEMORY_SCHEMA_VERSION,
+            id: id.clone(),
+            scope: scope.clone(),
+            provenance: ProvenanceId::new(source.as_str()).map_err(invalid_input)?,
+            source_snapshot: source.clone(),
+            source_version: NonEmptyText::new(evidence.revision().as_str())
+                .map_err(invalid_input)?,
+            source_digest: digest,
+            created_at: UnixTimestamp::new(now),
+            observed_at: UnixTimestamp::new(observed),
+            valid_from: UnixTimestamp::new(observed),
+            expires_at: UnixTimestamp::new(expires),
+            max_age_seconds: u64::from(retention),
+            quality: QualityMetadata::new(
+                TrustClass::DerivedAssessment,
+                SensitivityClass::Normal,
+                Confidence::score(1.0).map_err(invalid_input)?,
+                FreshnessStatus::Fresh,
+                Uncertainty::None,
+            ),
+            validation: Some(reference(validation)?),
+            outcome: Some(NonEmptyText::new("SUCCESS").map_err(invalid_input)?),
+            label_basis: Some(reference(label)?),
+            payload: Some(MemoryPayload::Reference(source)),
+        };
+        let at = UnixTimestamp::new(now);
+        let newly_admitted = if curate {
+            None
+        } else {
+            match memory.admit(record.clone(), reference("verified-session-handoff")?, at) {
+                Ok(entry) => Some(entry),
+                Err(
+                    MemoryError::Duplicate | MemoryError::Conflict | MemoryError::RevisionConflict,
+                ) => None,
+                Err(error) => return Err(memory_error(error)),
+            }
+        };
+        let inserted = newly_admitted.is_some();
+        let entry = match newly_admitted {
+            Some(entry) => entry,
+            None => {
+                let entry = memory
+                    .store()
+                    .get(scope, &id)
+                    .map_err(|_| SessionError::StorageUnavailable)?
+                    .ok_or(SessionError::StaleRevision)?;
+                let mut expected = record;
+                expected.created_at = entry.record.created_at;
+                if entry.record != expected {
+                    return Err(SessionError::StaleRevision);
+                }
+                entry
+            }
+        };
+        Ok((entry, inserted))
+    }
+}
+
 fn memory_error(error: MemoryError) -> SessionError {
     match error {
         MemoryError::Storage => SessionError::StorageUnavailable,
-        MemoryError::RevisionConflict => SessionError::StaleRevision,
+        MemoryError::RevisionConflict | MemoryError::Ineligible(_) => SessionError::StaleRevision,
         _ => SessionError::AuthorityDenied,
     }
 }

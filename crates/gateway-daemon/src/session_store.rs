@@ -10,6 +10,7 @@ mod observation_audit;
 use observation_audit::ObservationPolicyAudit;
 #[path = "session_store_development.rs"]
 mod development_evidence;
+pub(crate) use development_evidence::now_seconds;
 #[path = "session_store_retention.rs"]
 mod retention;
 use retention::Lookup;

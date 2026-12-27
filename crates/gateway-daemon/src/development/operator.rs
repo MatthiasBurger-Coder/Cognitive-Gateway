@@ -16,6 +16,7 @@ struct Profile {
     checkout: PathBuf,
     workspace: PathBuf,
     assignment: Assignment,
+    capture_admission: Option<PathBuf>,
 }
 
 impl Profile {
@@ -46,14 +47,27 @@ impl Profile {
                 git: self.git.clone(),
             },
             workspace: Checkout {
-                root: self.workspace,
+                root: self.workspace.clone(),
                 git: self.git,
             },
             github: CurlReader::new(self.curl, Some(self.token))
                 .map_err(|_| SessionError::InvalidInput)?,
         };
         let store = CognitiveStore::connect(&self.database, self.assignment.scope.clone())?;
-        PostgresSessionStore::new(store)?.verify_development(&self.assignment, &source)
+        let repository = PostgresSessionStore::new(store)?;
+        match self.capture_admission {
+            None => repository.verify_development(&self.assignment, &source),
+            Some(path) => {
+                let capture = crate::local_sessions::development_capture::Capture {
+                    admission: &path,
+                    workspace: &self.workspace,
+                    database: &self.database,
+                };
+                repository.verify_and_capture(&self.assignment, &source, |receipt, observed| {
+                    capture.record(receipt, observed, crate::session_store::now_seconds)
+                })
+            }
+        }
     }
 }
 

@@ -6,6 +6,7 @@ mod before_inspection_tests;
 #[path = "local_sessions/boundary_tests.rs"]
 mod boundary_tests;
 mod definition_json;
+pub(crate) mod development_capture;
 mod experience;
 mod observed_goal;
 mod semantic_artifact;
@@ -731,16 +732,19 @@ impl LocalSessionAccess {
         Ok(host)
     }
     fn owner(&self) -> Result<OwnerBinding, SessionError> {
-        let scope = &self.binding.scope;
-        let token = |k: &str| scope[k].as_str().ok_or(SessionError::ScopeDenied);
-        Ok(OwnerBinding {
-            principal: PrincipalId::new(&self.binding.session.principal)?,
-            workspace: WorkspaceId::new(token("workspace_id")?)?,
-            project: ProjectId::new(token("project_id")?)?,
-            binding: BindingId::new(token("binding_id")?)?,
-            client_owner: ClientOwnerId::new(&self.binding.session.session_id)?,
-        })
+        binding_owner(&self.binding)
     }
+}
+fn binding_owner(binding: &ScopeBinding) -> Result<OwnerBinding, SessionError> {
+    let scope = &binding.scope;
+    let token = |k: &str| scope[k].as_str().ok_or(SessionError::ScopeDenied);
+    Ok(OwnerBinding {
+        principal: PrincipalId::new(&binding.session.principal)?,
+        workspace: WorkspaceId::new(token("workspace_id")?)?,
+        project: ProjectId::new(token("project_id")?)?,
+        binding: BindingId::new(token("binding_id")?)?,
+        client_owner: ClientOwnerId::new(&binding.session.session_id)?,
+    })
 }
 impl InteractionAuthorityPort for LocalSessionHost {
     fn load_consent(
