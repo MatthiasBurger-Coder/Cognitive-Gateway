@@ -8,6 +8,17 @@ use gateway_application::sessions::development::*;
 struct Entry {
     receipt: Option<Receipt>,
     quarantined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_at: Option<i64>,
+}
+
+pub(crate) fn now_seconds() -> Result<i64, SessionError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| SessionError::Unavailable)?
+        .as_secs()
+        .try_into()
+        .map_err(|_| SessionError::LimitExceeded)
 }
 
 impl Entry {
@@ -22,6 +33,7 @@ impl Entry {
             }
             Some(original) => Ok(original.clone()),
             None => {
+                self.observed_at = Some(now_seconds()?);
                 self.receipt = Some(receipt.clone());
                 Ok(receipt)
             }
@@ -115,6 +127,38 @@ impl PostgresSessionStore {
                     None => Err(SessionError::StaleRevision),
                 }
             })?
+    }
+
+    /// Reobserve once. Only retry storage failures in the local handoff.
+    pub(crate) fn verify_and_capture(
+        &self,
+        task: &Assignment,
+        source: &impl ChangeVerifier,
+        capture: impl Fn(&Receipt, i64) -> Result<(), SessionError>,
+    ) -> Result<Receipt, SessionError> {
+        let receipt = self.assess_development(task, source)?;
+        if receipt.outcome() != Outcome::Verified {
+            return Ok(receipt);
+        }
+        let kind = format!("development-v1-{}", receipt.key());
+        let attempt = || {
+            self.store.inspect(&kind, |row| {
+                let entry: Entry = serde_json::from_str(row.ok_or(SessionError::Unavailable)?.0)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+                if entry.quarantined || entry.receipt.as_ref() != Some(&receipt) {
+                    return Err(SessionError::StaleRevision);
+                }
+                capture(
+                    &receipt,
+                    entry.observed_at.ok_or(SessionError::StaleRevision)?,
+                )
+            })
+        };
+        match attempt() {
+            Err(SessionError::StorageUnavailable) => attempt()?,
+            result => result?,
+        }
+        Ok(receipt)
     }
 
     /// Historical outcome only. Successful reuse always goes through a fresh
