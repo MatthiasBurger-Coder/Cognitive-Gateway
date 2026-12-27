@@ -651,7 +651,7 @@ def run(case):
                 path = Path(launch[13])
                 admission = json.loads(path.read_bytes())
                 entry = admission['mappings'][0]
-                entry['sessions']['experience_retention_seconds'] = 3600
+                entry['sessions']['experience_retention_seconds'] = 3600 if git_effect else 45
                 if git_effect:
                     profile = registered_target_capture(entry, intent)
                     entry['sessions']['semantic_clarification'] = profile
@@ -1082,29 +1082,61 @@ def run(case):
                         assert handoff['pending_curation'], handoff
                         replay = operator(finished['session'], 'record-experience')
                         assert replay == {**handoff, 'inserted': False}, replay
+                        operator(finished['session'], 'curate-experience', 'CG_POLICY_DENIED')
+                        config_path = Path(launch[13])
+                        registration = json.loads(config_path.read_bytes())
+                        config = registration['mappings'][0]['sessions']
+                        private = root / 'review.pem'
+                        subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', private], check=True)
+                        public = subprocess.check_output(['openssl', 'pkey', '-in', private, '-pubout', '-outform', 'DER'])
+                        review = dict(policy='fixture-v1', reviewer='independent-reviewer',
+                                      public_key=list(public[-32:]), reviews=[])
+                        config['experience_review'] = review
+                        config_path.write_bytes(before.encoded(registration))
+                        def inspect():
+                            return operator(finished['session'], 'inspect-experience')
+
+                        pending = inspect()
+                        assert pending['denied']['count'] == 1 and pending['denied']['last_code'] == 'CG_POLICY_DENIED' and not pending['eligible'], pending
+                        assert pending['target'] in operator(finished['session'], 'list-experience')['pending']
+
+                        def sign(action):
+                            statement = dict(target=inspect()['target'], task='fixture-task',
+                                             alternative='first', action=action, successor=None)
+                            message = root / 'statement.json'
+                            message.write_text(json.dumps(statement, sort_keys=True, separators=(',', ':')))
+                            signature = subprocess.check_output(['openssl', 'pkeyutl', '-sign', '-rawin',
+                                                                 '-inkey', private, '-in', message])
+                            review['reviews'].append(dict(statement=statement, signature=list(signature)))
+                            config_path.write_bytes(before.encoded(registration))
+
+                        sign('Validate')
                         if git_effect:
                             migration = before.legacy.ROOT / 'crates/gateway-daemon/migrations/001_verified_executions.sql'
                             before.legacy.sql(migration.read_text())
                             fail_experience_write(scope, 'cg_verified_executions', lambda: operator(
                                 finished['session'], 'curate-experience', 'CG_STORAGE_UNAVAILABLE'))
+                            interrupted = inspect()
+                            assert not interrupted['eligible'] and len(interrupted['decisions']) == 2, interrupted
                         curated = operator(finished['session'], 'curate-experience')
-                        assert curated == {**replay, 'revision': replay['revision'] + 1,
-                                           'pending_curation': False}, curated
+                        assert curated['revision'] == replay['revision'] + 1 and curated['state'] == 'Validated', curated
+                        assert inspect()['eligible'] and len(inspect()['decisions']) == 2
+                        assert scope.replace('-', '').isalnum()
+                        assert before.legacy.sql(
+                            f"SELECT count(*) FROM cg_verified_executions WHERE scope='{scope}'") == '1'
+                        assert before.legacy.sql(
+                            f"SELECT count(*) FROM cg_memory_decisions WHERE scope='{scope}'") == '2'
                         assert operator(finished['session'], 'curate-experience') == curated
                         if git_effect:
                             config_path = Path(launch[13])
                             original = config_path.read_bytes()
-                            registration = json.loads(original)
-                            config = registration['mappings'][0]['sessions']
                             try:
                                 config['experience_retention_seconds'] -= 1
                                 config_path.write_bytes(before.encoded(registration))
                                 operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
-                                config['experience_retention_seconds'] = 1
-                                config_path.write_bytes(before.encoded(registration))
-                                time.sleep(2)
-                                operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
+                                assert not inspect()['eligible']
                             finally:
+                                config['experience_retention_seconds'] = 3600
                                 config_path.write_bytes(original)
                     elif unmet_goal:
                         assert finished['state'] == 'failed' and finished.get('final_evidence') is None, observed_effect()
@@ -1194,6 +1226,25 @@ def run(case):
                             'writes': len(updates), 'receipt': evidence, 'experience': curated,
                             'clarification': question, 'consent': receipt,
                         }))
+                    if verified_after:
+                        if git_effect:
+                            native_effect.git_world(root, 'update-ref', native_effect.GIT_REF,
+                                                    initial_revision.decode(), change)
+                            assert native_effect.git_world(root, 'rev-parse', '--verify',
+                                                           native_effect.GIT_REF) == initial_revision
+                        else:
+                            # Cross the original expiry with unchanged policy and evidence.
+                            time.sleep(max(0, pending['target']['expires'] - time.time() + 0.1))
+                            assert not inspect()['eligible']
+                            operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
+                        sign('Invalidate')
+                        revoked = operator(finished['session'], 'curate-experience')
+                        assert revoked['state'] == 'Invalidated' and not inspect()['eligible']
+                        review['reviews'].pop()
+                        registration['mappings'][0]['sessions']['experience_review'] = review
+                        config_path.write_bytes(before.encoded(registration))
+                        operator(finished['session'], 'curate-experience', 'CG_STALE_REVISION')
+                        assert not inspect()['eligible'] and len(inspect()['decisions']) == 3
                     print('INSTALLED_SESSION_MODEL_PROPOSAL_QUALIFIED')
                     return
                 assert operator(result['session'], 'recover')['session'] == result

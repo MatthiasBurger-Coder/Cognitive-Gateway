@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Retention {
-    batches: u64,
+    pub(super) batches: u64,
     archived_sessions: u64,
     pub(super) audit_high_water: u64,
 }

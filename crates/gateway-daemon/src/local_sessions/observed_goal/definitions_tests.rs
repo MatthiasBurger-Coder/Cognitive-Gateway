@@ -233,6 +233,7 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
     let config = crate::local_sessions::SessionAdmission {
         semantic_clarification: None,
         experience_retention_seconds: None,
+        experience_review: None,
         store_file: root.join("database-not-read"),
         intent,
         basis: None,

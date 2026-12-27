@@ -18,12 +18,18 @@ impl ChangeVerifier for Source {
 }
 
 fn completed_task(repo: &PostgresSessionStore) -> Assignment {
+    named_task(repo, "task")
+}
+
+fn named_task(repo: &PostgresSessionStore, name: &str) -> Assignment {
     let mut task = assignment();
+    task.session = SessionId::new(name).unwrap();
+    task.run = RunId::new(format!("run-{name}")).unwrap();
     task.scope = repo.store.scope().clone();
-    let mut end = append(&start_session(repo, "task").unwrap());
+    let mut end = append(&start_session(repo, name).unwrap());
     end.next.snapshot.state = SessionState::Completed;
     let bytes = b"{}".to_vec();
-    let reference = content_reference("evidence", &bytes).unwrap();
+    let reference = content_reference(&format!("evidence-{name}"), &bytes).unwrap();
     end.next.snapshot.final_evidence = Some(reference.clone());
     end.records.push(RecordWrite {
         reference,
@@ -443,4 +449,252 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
     assert_eq!(memory.store().list(&second_task.scope).unwrap().len(), 1);
     assert_eq!(counts(), (1, 1));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn postgres_development_review_conflict_restart_and_supersession() {
+    use crate::{
+        codex_workspace::admit_local, local_sessions::development_capture::Capture, trusted_file,
+    };
+    use serde_json::{Value, json};
+    let Some(repo) = repository() else { return };
+    let database = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let root = std::env::temp_dir().join(repo.store.scope().as_str());
+    trusted_file::create_directory(&root).unwrap();
+    let workspace = root.join("workspace");
+    let checkout = root.join("checkout");
+    let (git, _) = crate::development::tests::git_fixture(&workspace);
+    assert!(
+        Command::new("git")
+            .args(["clone", "--quiet"])
+            .arg(&workspace)
+            .arg(&checkout)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let curl = root.join("fixture-curl");
+    std::fs::write(
+        root.join("responses"),
+        crate::development::tests::github_fixture(&git).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &curl,
+        r#"#!/usr/bin/python3
+import json,sys,os
+sys.stdin.read()
+key=sys.argv[-1].removeprefix('https://api.github.com/').removeprefix('repos/team/project/')
+with open(os.path.join(os.path.dirname(__file__),'responses')) as f:
+    print(json.dumps(json.load(f)[key]))
+print('200',end='')
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profiles = json!({});
+    let tasks=["first","second","third","fourth"].map(|name|{
+        let mut t=named_task(&repo,name);
+        t.base=git.base.clone();
+        t.head=git.head.clone();
+        t.tree=git.tree.clone();
+        t.workflow_blob=git.workflow_blob.clone();
+        let profile=root.join(format!("{name}.json"));
+        let value=json!({"assignment":t,"database":database,"git":"/usr/bin/git","curl":curl,"account":t.reader_account,
+            "token":"test-only","verifier_app":t.verifier_app,"workspace":workspace,"checkout":checkout});
+        trusted_file::create_private(&profile,value.to_string().as_bytes()).unwrap();
+        profiles[name]=json!(profile);
+        t
+    });
+    let task = &tasks[0];
+    let db = root.join("store");
+    trusted_file::create_private(&db, database.as_bytes()).unwrap();
+    let signer = root.join("review.pem");
+    assert!(
+        Command::new("openssl")
+            .args(["genpkey", "-algorithm", "ED25519", "-out"])
+            .arg(&signer)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let public = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(&signer)
+        .args(["-pubout", "-outform", "DER"])
+        .output()
+        .unwrap();
+    assert!(public.status.success());
+    let public_key = &public.stdout[public.stdout.len() - 32..];
+    let cp = checkpoint(&repo, "first");
+    let binding = json!({"workspace_id":"w","project_id":"p","binding_id":"b"});
+    let mut config = json!({"schema_version":1,"mappings":[{"repository":workspace,"scope":binding,
+        "canonical_scope":task.scope,"principal":"operator","session_id":"owner","revision":"r1","resources":[],
+        "sessions":{"enabled":true,"issuers":["operator"],"store_file":db,"intent":cp.goal.intent(),
+        "execution":cp.execution,"max_actions":3,"max_retries":1,"ttl_ms":60000,"consent_required":true,
+        "experience_retention_seconds":600,"experience_review":{"policy":task.policy,"reviewer":"curator",
+        "public_key":public_key,"reviews":[],"development_profiles":profiles}}}]});
+    let path = root.join("admission");
+    trusted_file::create_private(&path, config.to_string().as_bytes()).unwrap();
+    let capture = Capture {
+        admission: &path,
+        workspace: &workspace,
+        database: &database,
+    };
+    for task in &tasks {
+        repo.verify_and_capture(task, &Source(3), |r, t| capture.record(r, t, now_seconds))
+            .unwrap();
+    }
+    let invoke = |path: &std::path::Path, index: usize, decision: &str| {
+        let root = workspace.to_str().unwrap();
+        let (_, app) = admit_local(
+            path.to_str().unwrap(),
+            root,
+            root,
+            "owner",
+            "operator",
+            &binding,
+        )
+        .unwrap();
+        app.operator(&tasks[index].session, &task.owner.principal, decision, None)
+    };
+    let installed = |i: usize| {
+        let request = root.join("request.json");
+        std::fs::write(&request,json!({"session_id":tasks[i].session,"issuer":"operator","decision":"inspect-experience"}).to_string()).unwrap();
+        let output = Command::new(crate::local_sessions::qualification_bin_dir().join("cg-local"))
+            .args([
+                "--client-name",
+                "codex",
+                "--client-version",
+                "1.0",
+                "--principal",
+                "operator",
+                "--workspace",
+                "w",
+                "--project",
+                "p",
+                "--binding",
+                "b",
+                "--session",
+                "owner",
+                "--operation",
+                "session.authority",
+                "--admission",
+            ])
+            .arg(&path)
+            .arg("--cwd")
+            .arg(&workspace)
+            .arg("--repository")
+            .arg(&workspace)
+            .arg("--request")
+            .arg(request)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+    };
+    let run = |i, decision: &str| invoke(&path, i, decision);
+    let inspect = |i| run(i, "inspect-experience").unwrap();
+    let apply = |i| run(i, "curate-experience");
+    let sign = |config: &mut Value, i: usize, action: &str, next: Value| {
+        let statement = json!({"target":inspect(i)["target"],"task":"github-11-480","alternative":tasks[i].session,"action":action,"successor":next});
+        let input = root.join("statement.json");
+        std::fs::write(&input, statement.to_string()).unwrap();
+        let signature = Command::new("openssl")
+            .args(["pkeyutl", "-sign", "-rawin", "-inkey"])
+            .arg(&signer)
+            .arg("-in")
+            .arg(input)
+            .output()
+            .unwrap();
+        assert!(signature.status.success());
+        config["mappings"][0]["sessions"]["experience_review"]["reviews"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"statement":statement,"signature":signature.stdout}));
+        std::fs::write(&path, config.to_string()).unwrap();
+    };
+    assert_eq!(
+        run(0, "list-experience").unwrap()["pending"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(repo.archive_terminal().unwrap() > 0);
+    assert_eq!(
+        run(0, "list-experience").unwrap()["pending"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(apply(0), Err(SessionError::AuthorityDenied));
+    sign(&mut config, 2, "Reject", Value::Null);
+    assert_eq!(apply(2).unwrap()["state"], "Rejected");
+    assert_eq!(inspect(2)["eligible"], false);
+    for i in [0, 1] {
+        sign(&mut config, i, "Validate", Value::Null);
+        apply(i).unwrap();
+        apply(i).unwrap();
+    }
+    for i in [0, 1] {
+        let report = installed(i);
+        assert_eq!(report["eligible"], false);
+        assert_eq!(report["conflicts"][0]["peer_verified"], true, "{report}");
+    }
+    sign(&mut config, 0, "Supersede", inspect(1)["target"].clone());
+    apply(0).unwrap();
+    assert_eq!(inspect(0)["eligible"], false);
+    assert_eq!(installed(1)["eligible"], true);
+    let count = |table: &str| {
+        repo.database()
+            .get()
+            .unwrap()
+            .query_one(
+                &format!("SELECT count(*) FROM {table} WHERE scope=$1"),
+                &[&task.scope.as_str()],
+            )
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    assert_eq!(count("cg_verified_executions"), 2);
+    assert_eq!(count("cg_memory_decisions"), 8);
+    let approval = root.join("previous");
+    trusted_file::create_private(&approval, config.to_string().as_bytes()).unwrap();
+    // Policy changes and tampered statements cannot reuse a stored validation.
+    let mut changed = config.clone();
+    changed["mappings"][0]["sessions"]["experience_review"]["policy"] = json!("new-policy");
+    std::fs::write(&path, changed.to_string()).unwrap();
+    assert_eq!(inspect(1)["eligible"], false);
+    let mut changed = config.clone();
+    changed["mappings"][0]["sessions"]["experience_review"]["reviews"][2]["statement"]["alternative"] =
+        json!("changed");
+    std::fs::write(&path, changed.to_string()).unwrap();
+    assert_eq!(apply(1), Err(SessionError::AuthorityDenied));
+    std::fs::write(&path, config.to_string()).unwrap();
+    sign(&mut config, 1, "Invalidate", Value::Null);
+    std::thread::scope(|scope| {
+        let replay = scope.spawn(|| invoke(&approval, 1, "curate-experience"));
+        apply(1).unwrap();
+        // An earlier serialization point may return the existing validation.
+        if let Ok(receipt) = replay.join().unwrap() {
+            assert_eq!(receipt["revision"], 2);
+        }
+    });
+    assert!(invoke(&approval, 1, "curate-experience").is_err());
+    assert_eq!(inspect(1)["state"], "Invalidated");
+    assert_eq!(count("cg_memory_decisions"), 9);
+    assert_eq!(count("cg_verified_executions"), 2);
+    sign(&mut config, 3, "Validate", Value::Null);
+    apply(3).unwrap();
+    assert_eq!(inspect(3)["eligible"], true);
+    assert_eq!(
+        repo.assess_development(&tasks[3], &Source(1)),
+        Err(SessionError::StaleRevision)
+    );
+    assert_eq!(inspect(3)["eligible"], false);
+    std::fs::remove_dir_all(root).unwrap();
 }

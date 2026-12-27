@@ -164,6 +164,13 @@ impl PostgresSessionStore {
     /// Historical outcome only. Successful reuse always goes through a fresh
     /// verify_development call, including an identical retry after a timeout.
     pub fn development_history(&self, task: &Assignment) -> Result<Receipt, SessionError> {
+        self.captured_development(task).map(|pair| pair.0)
+    }
+
+    pub(crate) fn captured_development(
+        &self,
+        task: &Assignment,
+    ) -> Result<(Receipt, Option<i64>), SessionError> {
         let current = self.load(&task.owner, &task.session)?;
         let state = binding(task, &current)?;
         let kind = format!("development-v1-{}", task.key()?);
@@ -175,7 +182,7 @@ impl PostgresSessionStore {
             if entry.quarantined || receipt.assignment() != task {
                 return Err(SessionError::StaleRevision);
             }
-            Ok(receipt)
+            Ok((receipt, entry.observed_at))
         })
     }
 }

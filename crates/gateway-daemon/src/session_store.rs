@@ -643,7 +643,67 @@ pub struct PostgresSessionStore {
     consent_authority: Arc<ConsentAuthority>,
     verified_journal: Arc<Mutex<Option<(String, Journal)>>>,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ReviewDenials {
+    count: u64,
+    last_at: Option<i64>,
+    last_code: Option<String>,
+}
+
 impl PostgresSessionStore {
+    pub(crate) fn review_sessions(
+        &self,
+        owner: &OwnerBinding,
+    ) -> Result<Vec<SessionId>, SessionError> {
+        let mut sessions = Vec::new();
+        let mut collect = |journal: &Journal| {
+            sessions.extend(
+                journal
+                    .sessions
+                    .iter()
+                    .filter(|s| &s.checkpoint.owner == owner)
+                    .map(|s| s.checkpoint.snapshot.session.clone()),
+            )
+        };
+        let batches = self.read(|journal| {
+            collect(journal);
+            Ok(journal.retention.map_or(0, |stats| stats.batches))
+        })?;
+        for batch in 1..=batches {
+            let name = format!("task-archive-v2-{batch}");
+            self.store
+                .inspect(&name, |row| -> Result<(), SessionError> {
+                    let journal =
+                        self.decode_archive(&name, row.ok_or(SessionError::StorageUnavailable)?.0)?;
+                    collect(&journal);
+                    Ok(())
+                })?;
+        }
+        Ok(sessions)
+    }
+
+    pub(crate) fn review_denials(
+        &self,
+        key: &str,
+        denial: Option<SessionError>,
+    ) -> Result<ReviewDenials, SessionError> {
+        if let Some(error) = denial {
+            self.store
+                .transact(key, &ReviewDenials::default(), |audit| {
+                    audit.count = audit.count.saturating_add(1);
+                    audit.last_at = Some(now_seconds()?);
+                    audit.last_code = Some(error.code().to_owned());
+                    Ok(audit.clone())
+                })
+        } else {
+            self.store.inspect(key, |row| {
+                row.map_or(Ok(ReviewDenials::default()), |r| {
+                    serde_json::from_str(r.0).map_err(|_| SessionError::StorageUnavailable)
+                })
+            })
+        }
+    }
+
     pub(crate) fn database(&self) -> crate::database::Database {
         self.store.pool.clone()
     }
