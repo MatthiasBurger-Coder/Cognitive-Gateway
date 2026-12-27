@@ -33,6 +33,12 @@ Current decisions:
 
 ADRs are append-only records of architectural intent. If a decision changes, a new ADR supersedes the old one rather than silently rewriting history.
 
+## Proposed acceptance testing architecture
+
+- [ADR-031 — Trace requirements to executable acceptance tests](../adr/ADR-031-acceptance-tests.md)
+  proposes a test-only Rust Cucumber runner and evidence mapping for
+  [quality requirement 10.4](10-quality-requirements.md#104-testability).
+
 ## ADR-015 implementation refinement (2026-10-17)
 
 [ADR-015](../adr/ADR-015-semantic-task-ir-boundary.md) remains the semantic boundary
