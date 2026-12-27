@@ -20,7 +20,7 @@ struct Profile {
 }
 
 impl Profile {
-    fn verify(self) -> Result<Receipt> {
+    fn verify(self, selected: Option<&PostgresSessionStore>) -> Result<Receipt> {
         self.assignment.validate()?;
         if self.account != self.assignment.reader_account
             || self.verifier_app != self.assignment.verifier_app
@@ -53,6 +53,9 @@ impl Profile {
             github: CurlReader::new(self.curl, Some(self.token))
                 .map_err(|_| SessionError::InvalidInput)?,
         };
+        if let Some(repository) = selected {
+            return repository.verify_development(&self.assignment, &source);
+        }
         let store = CognitiveStore::connect(&self.database, self.assignment.scope.clone())?;
         let repository = PostgresSessionStore::new(store)?;
         match self.capture_admission {
@@ -73,6 +76,29 @@ impl Profile {
 
 /// No stdin, repository settings, environment overrides or client-supplied results.
 pub fn verify_profile(path: &Path) -> Result<Receipt> {
+    read_profile(path)?.verify(None)
+}
+
+pub(crate) fn review_profile(
+    path: &Path,
+    repo: &PostgresSessionStore,
+    session: &gateway_application::sessions::SessionId,
+    owner: &gateway_application::sessions::OwnerBinding,
+) -> Result<Receipt> {
+    let profile = read_profile(path)?;
+    let task = &profile.assignment;
+    if &task.session != session || &task.owner != owner || profile.capture_admission.is_some() {
+        return Err(SessionError::AuthorityDenied);
+    }
+    let prior = repo.development_history(task)?;
+    let receipt = profile.verify(Some(repo))?;
+    if prior != receipt || repo.development_history(receipt.assignment())? != receipt {
+        return Err(SessionError::StaleRevision);
+    }
+    Ok(receipt)
+}
+
+fn read_profile(path: &Path) -> Result<Profile> {
     const LIMIT: u64 = 1_048_576;
     if !path.is_absolute() {
         return Err(SessionError::InvalidInput);
@@ -86,7 +112,8 @@ pub fn verify_profile(path: &Path) -> Result<Receipt> {
     if bytes.len() as u64 > LIMIT {
         return Err(SessionError::LimitExceeded);
     }
+
     let profile: Profile =
         serde_json::from_slice(&bytes).map_err(|_| SessionError::InvalidInput)?;
-    profile.verify()
+    Ok(profile)
 }

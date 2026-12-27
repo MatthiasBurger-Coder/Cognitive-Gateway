@@ -51,6 +51,11 @@ pub enum MemoryError {
 /// An implementation must atomically check the expected revision, write the
 /// new projection and append the decision. Forgotten payload bytes must be purged.
 pub trait MemoryStore {
+    /// Offline readers cannot independently attest captured session evidence.
+    fn allows_reuse(&self, _entry: &MemoryEntry) -> bool {
+        true
+    }
+
     fn get(
         &self,
         scope: &ContextScopeId,
@@ -253,7 +258,10 @@ impl<S: MemoryStore> MemoryApplication<S> {
         at: UnixTimestamp,
     ) -> Result<(MemoryEntry, Vec<MemoryReason>), MemoryError> {
         let entry = self.store.get(scope, id)?.ok_or(MemoryError::Missing)?;
-        let reasons = entry.reasons(at);
+        let mut reasons = entry.reasons(at);
+        if reasons == [MemoryReason::Eligible] && !self.store.allows_reuse(&entry) {
+            reasons = vec![MemoryReason::MissingValidation];
+        }
         Ok((entry, reasons))
     }
 
@@ -266,7 +274,7 @@ impl<S: MemoryStore> MemoryApplication<S> {
             .store
             .list(scope)?
             .into_iter()
-            .filter(|entry| entry.is_current(at))
+            .filter(|entry| entry.is_current(at) && self.store.allows_reuse(entry))
             .collect();
         entries.sort_by(|a, b| a.record.id.cmp(&b.record.id));
         Ok(entries)
@@ -302,7 +310,7 @@ impl<S: MemoryStore> MemoryApplication<S> {
     ) -> Result<MemoryEligibilityReference, MemoryError> {
         let (entry, reasons) = self.inspect(scope, id, at)?;
         let learning = entry.learning_reasons(at);
-        if learning != [MemoryReason::Eligible] {
+        if reasons != [MemoryReason::Eligible] || learning != [MemoryReason::Eligible] {
             return Err(MemoryError::Ineligible(
                 if reasons == [MemoryReason::Eligible] {
                     learning
@@ -330,7 +338,8 @@ impl<S: MemoryStore> MemoryApplication<S> {
         let Some(entry) = self.store.get(&reference.scope, &reference.id)? else {
             return Ok(false);
         };
-        Ok(reference.schema_version == MEMORY_SCHEMA_VERSION
+        Ok(self.store.allows_reuse(&entry)
+            && reference.schema_version == MEMORY_SCHEMA_VERSION
             && entry.revision == reference.revision
             && entry.eligibility_version == reference.eligibility_version
             && entry.record.source_snapshot == reference.source_snapshot

@@ -1,13 +1,10 @@
 //! Verified session handoff to EPIC-03 governed memory.
 use super::{LocalSessionHost, PostgresSessionStore};
 use crate::local_sessions::invalid_input;
-use crate::{
-    postgres_experience::{PostgresExperienceError, PostgresExperienceStore, RetentionPolicy},
-    postgres_memory::PostgresMemoryStore,
-};
+use crate::{postgres_experience::PostgresExperienceError, postgres_memory::PostgresMemoryStore};
 use gateway_application::{
     experience_patterns::VerifiedExecution,
-    memory::{MemoryAction, MemoryApplication, MemoryChange, MemoryError, MemoryStore},
+    memory::{MemoryApplication, MemoryError, MemoryStore},
     sessions::{
         ArtifactStoragePort, DispatchKnowledge, OwnerBinding, PrincipalId, RecordKind,
         SessionError, SessionId, SessionJournalPort, SessionRepositoryPort, SessionState,
@@ -29,7 +26,7 @@ pub(super) fn record(
     session: &SessionId,
     issuer: &PrincipalId,
     curate: bool,
-) -> Result<Value, SessionError> {
+) -> Result<(Value, Value), SessionError> {
     let checkpoint = repository.load(owner, session)?.checkpoint;
     if checkpoint.snapshot.state != SessionState::Completed
         || checkpoint.snapshot.dispatch_knowledge != DispatchKnowledge::Verified
@@ -88,7 +85,7 @@ pub(super) fn record(
     let store = PostgresMemoryStore::from_pool(repository.database())
         .map_err(|_| SessionError::StorageUnavailable)?;
     let mut memory = MemoryApplication::new(store);
-    let (mut entry, inserted) = VerifiedOutcome {
+    let (entry, inserted) = VerifiedOutcome {
         scope,
         run: &checkpoint.snapshot.run,
         evidence,
@@ -98,63 +95,51 @@ pub(super) fn record(
         retention,
     }
     .record(&mut memory, now, curate)?;
-    let id = entry.record.id.clone();
-    let at = UnixTimestamp::new(now);
+    Ok((experience_receipt(&entry, inserted, evidence), receipt))
+}
+
+pub(super) fn execution(
+    entry: &MemoryEntry,
+    receipt: &Value,
+    evidence: &gateway_application::sessions::RecordRef,
+) -> Result<VerifiedExecution, SessionError> {
     let reference = |value: &str| ReferenceId::new(value).map_err(invalid_input);
-    if curate {
-        let references = |field: &str| {
-            receipt[field]
-                .as_array()
-                .ok_or(SessionError::InvalidInput)?
-                .iter()
-                .map(|value| reference(value.as_str().ok_or(SessionError::InvalidInput)?))
-                .collect::<Result<Vec<_>, _>>()
-        };
-        let execution = VerifiedExecution {
-            memory_id: id.clone(),
-            runtime: reference("connector-session")?,
-            trace: entry.record.source_snapshot.clone(),
-            evaluation: reference(evidence.id().as_str())?,
-            validation: reference(validation)?,
-            label_basis: reference(label)?,
-            evidence: references("evidence")?
-                .into_iter()
-                .map(|value| EvidenceId::new(value.as_str()).map_err(invalid_input))
-                .collect::<Result<Vec<_>, _>>()?,
-            signals: references("facts")?
-                .into_iter()
-                .map(|value| {
-                    FactId::new(value.as_str())
-                        .map(FingerprintSignal::Fact)
-                        .map_err(invalid_input)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            semantic_hint: None,
-        };
-        if entry.state == CurationState::Pending {
-            entry = memory
-                .curate(
-                    scope,
-                    &id,
-                    entry.revision,
-                    MemoryChange {
-                        action: MemoryAction::Validate,
-                        reason: reference("verified-session-curation")?,
-                        at,
-                        replacement: None,
-                        successor: None,
-                    },
-                )
-                .map_err(memory_error)?;
-        }
-        let store =
-            PostgresExperienceStore::from_pool(repository.database(), RetentionPolicy::default())
-                .map_err(|_| SessionError::StorageUnavailable)?;
-        store
-            .record_verified(&memory, scope, at, execution)
-            .map_err(experience_error)?;
-    }
-    Ok(experience_receipt(&entry, inserted, evidence))
+    let validation = receipt["validation"]
+        .as_str()
+        .ok_or(SessionError::InvalidInput)?;
+    let label = receipt["evidence"][0]
+        .as_str()
+        .ok_or(SessionError::InvalidInput)?;
+    let references = |field: &str| {
+        receipt[field]
+            .as_array()
+            .ok_or(SessionError::InvalidInput)?
+            .iter()
+            .map(|value| reference(value.as_str().ok_or(SessionError::InvalidInput)?))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let execution = VerifiedExecution {
+        memory_id: entry.record.id.clone(),
+        runtime: reference("connector-session")?,
+        trace: entry.record.source_snapshot.clone(),
+        evaluation: reference(evidence.id().as_str())?,
+        validation: reference(validation)?,
+        label_basis: reference(label)?,
+        evidence: references("evidence")?
+            .into_iter()
+            .map(|value| EvidenceId::new(value.as_str()).map_err(invalid_input))
+            .collect::<Result<Vec<_>, _>>()?,
+        signals: references("facts")?
+            .into_iter()
+            .map(|value| {
+                FactId::new(value.as_str())
+                    .map(FingerprintSignal::Fact)
+                    .map_err(invalid_input)
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        semantic_hint: None,
+    };
+    Ok(execution)
 }
 
 pub(super) struct VerifiedOutcome<'a> {
@@ -252,7 +237,7 @@ impl VerifiedOutcome<'_> {
     }
 }
 
-fn memory_error(error: MemoryError) -> SessionError {
+pub(super) fn memory_error(error: MemoryError) -> SessionError {
     match error {
         MemoryError::Storage => SessionError::StorageUnavailable,
         MemoryError::RevisionConflict | MemoryError::Ineligible(_) => SessionError::StaleRevision,
@@ -260,11 +245,11 @@ fn memory_error(error: MemoryError) -> SessionError {
     }
 }
 
-fn seconds(milliseconds: u64) -> Result<i64, SessionError> {
+pub(super) fn seconds(milliseconds: u64) -> Result<i64, SessionError> {
     (milliseconds / 1000).try_into().map_err(invalid_input)
 }
 
-fn experience_receipt(
+pub(super) fn experience_receipt(
     entry: &MemoryEntry,
     inserted: bool,
     evidence: &gateway_application::sessions::RecordRef,
@@ -274,7 +259,7 @@ fn experience_receipt(
            "pending_curation":entry.state == CurationState::Pending,"evidence":evidence})
 }
 
-fn experience_error(error: PostgresExperienceError) -> SessionError {
+pub(super) fn experience_error(error: PostgresExperienceError) -> SessionError {
     match error {
         PostgresExperienceError::Ineligible | PostgresExperienceError::Unverified => {
             SessionError::AuthorityDenied

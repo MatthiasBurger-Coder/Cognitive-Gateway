@@ -4,6 +4,7 @@ use gateway_application::sessions::{SessionError, development::*};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::PathBuf, process::Command};
 mod operator;
+pub(crate) use operator::review_profile;
 pub use operator::verify_profile;
 
 type Result<T> = std::result::Result<T, SessionError>;

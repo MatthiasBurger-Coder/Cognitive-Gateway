@@ -85,6 +85,9 @@ The entry and admission decision commit together. The scoped ID is
 `experience-<run>`. Provenance references the journal key and the digest
 covers the entire receipt. Identical retries reuse the original entry.
 There is no automatic validation, advice publication or external dispatch.
+For [independent review](../governed-memory.md#review-captured-experience),
+provide a verification-only profile for each reviewable session. Keep
+`capture_admission` absent in those profiles.
 
 ## Recovery
 

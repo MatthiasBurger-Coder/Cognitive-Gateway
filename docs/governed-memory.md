@@ -16,6 +16,61 @@ The CG-10 bridge emits `FragmentKind::Memory` with derived-assessment trust, sou
 
 An export pins a `MemoryEligibilityReference` containing schema version, scope, record ID, revision, eligibility version and source snapshot/digest. Consumers must call `revalidate_reference` at use time. Invalidation, supersession, refresh or forgetting increments the eligibility version; a pinned reference then fails. Expiry or staleness can also make the reference ineligible without a write. Existing manifests stay historical; no consumer may treat a previous positive result as a permanent grant. Export assembly and train/test splitting remain with CG-20 and EPIC-03.
 
+## Review captured experience
+
+[Session authority](shared-session-implementation.md) uses the bound owner
+and admitted issuer for every request. Set `sessions.experience_review` in
+the private launcher admission. Only a trusted operator may change this
+admission. Isolate it and the reviewer signing key from the claimant and
+model. Pin the distinct reviewer principal as `reviewer`, the raw 32-byte
+Ed25519 verification key as a JSON byte array in `public_key`, the current
+policy identifier as `policy` and an initially empty `reviews` array.
+Keep the existing positive retention setting.
+
+For [development](engineering/development-verification.md), use the exact
+assignment policy digest and map each session ID to its absolute private
+verification-only profile path in `development_profiles`. Review reobserves
+Git and CI against the selected session store. Connector review checks the
+retained verified conclusion and After reference. After rollback, withdraw
+the decision explicitly.
+
+1. With `session.authority`, supply `session_id`, `issuer` and a `decision`.
+   Use `list-experience` to enumerate pending targets for the owner. For an
+   archived session use its ID directly. Use `inspect-experience` for the
+   evidence reference, digest, revision, validation, decisions, denial count,
+   conflicts and current eligibility. Resolve references only with authorized
+   access to the underlying session.
+2. On the independent reviewer host construct a statement with exactly five
+   fields. Copy `target` from inspection unchanged. Set `task` to a stable
+   task ID (`github-<repository ID>-<issue number>` for development).
+   Assign the same `alternative` to equivalent guidance and distinct IDs to
+   mutually exclusive guidance for that task. Set `action` to `Validate`,
+   `Reject`, `Invalidate` (withdraw), or `Supersede`. Set `successor` to
+   null except for supersession, which takes the winner’s complete current
+   inspection target. Sign the loser’s target and original task and alternative.
+3. Sign compact UTF-8 JSON with recursively sorted keys and no trailing newline.
+   Python produces these bytes with
+   `json.dumps(statement, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()`.
+   Use Ed25519 over those bytes. Append an object with `statement` and
+   `signature` (64 raw bytes as a JSON array) to `reviews`. Preserve prior
+   approvals for readback. The latest statement for the session selects
+   the requested action.
+4. Submit `curate-experience`, then independently call `inspect-experience`.
+   A validation may commit before execution registration. Retry the identical
+   signed action after restoring storage. The existing decision is reused.
+   A changed revision requires a new review. A copied issuer or tampered
+   statement cannot authorize a transition.
+
+Only use a fresh positive `eligible` result. Missing proof, drift, expiry,
+rejection and withdrawal withhold guidance. Conflicting alternatives are
+withheld together. Inspect both evidence references, then explicitly
+supersede the losing entry with a currently verified, registered winner.
+Offline PostgreSQL memory and pattern readers withhold the reserved
+`experience-` namespace because they cannot recheck session admission.
+An unaccounted current validation can hide an unresolved conflict, so
+missing approval history withholds the scope until reconciliation.
+Historical rows remain available for audit.
+
 ## Requirement to verification matrix
 
 | Requirement sentence | Implementation evidence | Verification evidence |

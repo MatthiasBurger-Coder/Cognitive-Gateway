@@ -198,9 +198,9 @@ in governed memory with `session.authority` and `decision` set to
 must be an admitted issuer. The handoff reads the retained conclusion and the
 exact verified After reference from that session. It records a pending memory
 entry in the same PostgreSQL database and returns the same reference on retry.
-The operator can then submit `curate-experience` for the same session. This
-validates and indexes the matching record through the EPIC-03 memory and
-experience services. Procedure approval remains a separate CG-24 decision.
+Use [independent review](governed-memory.md#review-captured-experience) before
+submitting `curate-experience` for that session. An issuer alone cannot
+validate or index a capture. Procedure approval remains a separate CG-24 decision.
 Existing structured checkpoints without consent records load without a schema migration.
 See the consent upgrade requirements below for journals containing decisions. Upgrade the
 processes sharing a journal before enabling a host that writes semantic

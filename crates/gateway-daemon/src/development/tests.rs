@@ -204,29 +204,29 @@ fn rejects_changed_observation_or_duplicate_identity() {
     }
 }
 
-#[test]
-fn verifies_real_git_diff_and_rejects_dirty_hidden_or_moved_head() {
-    let root = std::env::temp_dir().join(format!("cg480-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(&root)
-            .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
+fn run_git(root: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+pub(crate) fn git_fixture(root: &std::path::Path) -> (Assignment, Checkout) {
+    fs::create_dir(root).unwrap();
+    let git = |args: &[&str]| run_git(root, args);
     let checkout = Checkout {
-        root: root.clone(),
+        root: root.to_owned(),
         git: PathBuf::from(git(&["--exec-path"]))
             .join(format!("git{}", std::env::consts::EXE_SUFFIX)),
     };
@@ -243,6 +243,22 @@ fn verifies_real_git_diff_and_rejects_dirty_hidden_or_moved_head() {
     git(&["commit", "-m", "head"]);
     t.head = git(&["rev-parse", "HEAD"]);
     t.tree = git(&["rev-parse", "HEAD^{tree}"]);
+    (t, checkout)
+}
+
+#[cfg(unix)]
+pub(crate) fn github_fixture(t: &Assignment) -> Value {
+    let mut payload = api(t).0;
+    let runs = payload.as_object_mut().unwrap().remove(RUN).unwrap();
+    payload[RUN.replace(&"2".repeat(40), &t.head)] = runs;
+    payload
+}
+
+#[test]
+fn verifies_real_git_diff_and_rejects_dirty_hidden_or_moved_head() {
+    let root = std::env::temp_dir().join(format!("cg480-{}", std::process::id()));
+    let (t, checkout) = git_fixture(&root);
+    let git = |args: &[&str]| run_git(&root, args);
     checkout.verify(&t).unwrap();
     let mut tampered = t.clone();
     tampered.workflow_blob = "5".repeat(40);

@@ -217,6 +217,24 @@ impl PostgresExperienceStore {
             "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
             &[&scope.as_str()],
         )?;
+        if execution.memory_id.as_str().starts_with("experience-") {
+            // Validate again under the same lock as revoke/supersede.
+            let row = transaction.query_opt(
+                "SELECT revision,eligibility_version,source_snapshot,record_json FROM cg_memory_entries WHERE scope=$1 AND id=$2 AND state='VALIDATED'",
+                &[&scope.as_str(), &execution.memory_id.as_str()])?.ok_or(PostgresExperienceError::Ineligible)?;
+            let record = gateway_domain::memory::ExperienceRecord::from_json(row.get(3))
+                .map_err(|_| PostgresExperienceError::Ineligible)?;
+            if row.get::<_, i64>(0) as u64 != eligibility.revision
+                || row.get::<_, i64>(1) as u64 != eligibility.eligibility_version
+                || row.get::<_, &str>(2) != eligibility.source_snapshot.as_str()
+                || record.source_digest != eligibility.source_digest
+                || crate::session_store::now_seconds()
+                    .map_err(|_| PostgresExperienceError::Storage)?
+                    >= record.expires_at.seconds()
+            {
+                return Err(PostgresExperienceError::Ineligible);
+            }
+        }
         let pruned_rows = transaction.execute(
             "DELETE FROM cg_verified_executions WHERE scope = $1 AND recorded_at < $2",
             &[&scope.as_str(), &cutoff],
@@ -288,7 +306,7 @@ impl ExperienceIngestionPort for PostgresExperienceStore {
         .map_err(|_| PatternError::InvalidLimits)?;
         let mut client = self.pool.get().map_err(|_| PatternError::Storage)?;
         let rows = client.query(
-            "SELECT memory_id, trace, execution_json, eligibility_json FROM cg_verified_executions WHERE scope = $1 ORDER BY memory_id LIMIT $2",
+            "SELECT memory_id, trace, execution_json, eligibility_json FROM cg_verified_executions WHERE scope = $1 AND memory_id NOT LIKE 'experience-%' ORDER BY memory_id LIMIT $2",
             &[&scope.as_str(), &maximum],
         ).map_err(|_| PatternError::Storage)?;
         if rows.len() > limits.max_inputs {

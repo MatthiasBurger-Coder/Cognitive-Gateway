@@ -14,6 +14,8 @@ use postgres::Row;
 pub struct PostgresMemoryStore {
     pool: Database,
     require_fresh_admission: bool,
+    pub(crate) reviewing: bool,
+    pub(crate) successor_revision: Option<u64>,
 }
 
 impl PostgresMemoryStore {
@@ -30,6 +32,8 @@ impl PostgresMemoryStore {
         Ok(Self {
             pool,
             require_fresh_admission: false,
+            reviewing: false,
+            successor_revision: None,
         })
     }
 
@@ -149,6 +153,10 @@ fn encode(entry: &MemoryEntry) -> Result<String, MemoryError> {
 const SELECT: &str = "SELECT scope, id, revision, eligibility_version, state, source_snapshot, record_json, superseded_by, payload_forgotten FROM cg_memory_entries";
 
 impl MemoryStore for PostgresMemoryStore {
+    fn allows_reuse(&self, entry: &MemoryEntry) -> bool {
+        self.reviewing || !entry.record.id.as_str().starts_with("experience-")
+    }
+
     fn get(
         &self,
         scope: &ContextScopeId,
@@ -180,6 +188,12 @@ impl MemoryStore for PostgresMemoryStore {
         entry: MemoryEntry,
         decision: CurationDecision,
     ) -> Result<(), MemoryError> {
+        if entry.record.id.as_str().starts_with("experience-")
+            && entry.state == CurationState::Validated
+            && !self.reviewing
+        {
+            return Err(MemoryError::InvalidTransition);
+        }
         if entry.schema_version != MEMORY_SCHEMA_VERSION
             || entry.record.scope != decision.scope
             || entry.record.id != decision.id
@@ -217,7 +231,24 @@ impl MemoryStore for PostgresMemoryStore {
         if previous != expected.map(number).transpose()? {
             return Err(MemoryError::RevisionConflict);
         }
-        if self.require_fresh_admission {
+        if self.reviewing
+            && let Some(next) = &entry.superseded_by
+        {
+            // The peer could have been revoked since its independent readback.
+            let row = tx.query_opt(
+                "SELECT record_json FROM cg_memory_entries WHERE scope=$1 AND id=$2 AND state='VALIDATED' AND revision=$3",
+                &[&entry.record.scope.as_str(), &next.as_str(), &self.successor_revision.map(number).transpose()?],
+            ).map_err(|_| MemoryError::Storage)?.ok_or(MemoryError::RevisionConflict)?;
+            let peer = ExperienceRecord::from_json(row.get(0)).map_err(|_| MemoryError::Storage)?;
+            if peer.expires_at.seconds()
+                <= crate::session_store::now_seconds().map_err(|_| MemoryError::Storage)?
+            {
+                return Err(MemoryError::RevisionConflict);
+            }
+        }
+        if self.require_fresh_admission
+            || (self.reviewing && entry.state == CurationState::Validated)
+        {
             // Waiting for another writer may consume the remaining lifetime.
             tx.batch_execute("SET LOCAL synchronous_commit = on")
                 .map_err(|_| MemoryError::Storage)?;

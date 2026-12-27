@@ -5,6 +5,7 @@ mod before_inspection_tests;
 #[cfg(test)]
 #[path = "local_sessions/boundary_tests.rs"]
 mod boundary_tests;
+mod curation;
 mod definition_json;
 pub(crate) mod development_capture;
 mod experience;
@@ -101,6 +102,7 @@ pub(crate) struct SessionAdmission {
     #[serde(default)]
     semantic_clarification: Option<semantics::SemanticAdmission>,
     #[serde(default)]
+    experience_review: Option<curation::Policy>,
     experience_retention_seconds: Option<u32>,
     #[serde(default)]
     observed_goal_runtime: Option<observed_goal::definitions::ReadonlyRuntimeAdmission>,
@@ -449,18 +451,31 @@ impl LocalApplication {
             let c = SessionCoordinator::new(repository, host);
             return Ok(json!({"session":c.recover(&owner,session)?}));
         }
-        if matches!(decision, "record-experience" | "curate-experience") {
+        if matches!(
+            decision,
+            "inspect-experience" | "list-experience" | "curate-experience"
+        ) {
             if expected.is_some() {
                 return Err(SessionError::InvalidInteraction);
             }
-            return experience::record(
-                &host,
-                &repository,
-                &owner,
-                session,
-                issuer,
-                decision == "curate-experience",
-            );
+            let result = curation::operate(&host, &repository, &owner, session, decision)?;
+            host.issuer(&owner, issuer)?;
+            if !security::credential_free(&result) {
+                return Err(SessionError::AuthorityDenied);
+            }
+            if serde_json::to_vec(&result).map_err(invalid_input)?.len()
+                >= crate::local_mcp::MAX_FRAME_BYTES
+            {
+                return Err(SessionError::LimitExceeded);
+            }
+            return Ok(result);
+        }
+        if decision == "record-experience" {
+            if expected.is_some() {
+                return Err(SessionError::InvalidInteraction);
+            }
+            return experience::record(&host, &repository, &owner, session, issuer, false)
+                .map(|result| result.0);
         }
         let reference =
             repository.issue(&owner, session, issuer, decision, host.now_ms()?, expected)?;
