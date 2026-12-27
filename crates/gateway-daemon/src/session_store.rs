@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 #[path = "session_store_observation_audit.rs"]
 mod observation_audit;
 use observation_audit::ObservationPolicyAudit;
+#[path = "session_store_development.rs"]
+mod development_evidence;
 #[path = "session_store_retention.rs"]
 mod retention;
 use retention::Lookup;

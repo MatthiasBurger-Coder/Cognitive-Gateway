@@ -1,0 +1,137 @@
+//! Independent receipt rows leave terminal sessions and archive bytes intact.
+use super::*;
+use crate::{cognitive_store::verified_payload, development::IndependentVerifier};
+use gateway_application::sessions::development::*;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    receipt: Option<Receipt>,
+    quarantined: bool,
+}
+
+impl Entry {
+    fn reconcile(&mut self, receipt: Receipt) -> Result<Receipt, SessionError> {
+        if self.quarantined {
+            return Err(SessionError::StaleRevision);
+        }
+        match &self.receipt {
+            Some(original) if original != &receipt => {
+                self.quarantined = true;
+                Err(SessionError::StaleRevision)
+            }
+            Some(original) => Ok(original.clone()),
+            None => {
+                self.receipt = Some(receipt.clone());
+                Ok(receipt)
+            }
+        }
+    }
+}
+
+fn binding(task: &Assignment, current: &FencedSession) -> Result<SessionState, SessionError> {
+    let cp = &current.checkpoint;
+    let snapshot = &cp.snapshot;
+    if task.owner != cp.owner
+        || &task.scope != cp.goal.scope()
+        || task.session != snapshot.session
+        || task.run != snapshot.run
+        || task.revision != snapshot.revision
+    {
+        return Err(SessionError::ScopeDenied);
+    }
+    Ok(snapshot.state)
+}
+
+impl PostgresSessionStore {
+    /// Host supplies an independent policy snapshot, never a client result.
+    pub fn verify_development(
+        &self,
+        task: &Assignment,
+        source: &IndependentVerifier,
+    ) -> Result<Receipt, SessionError> {
+        self.assess_development(task, source)
+    }
+
+    pub(super) fn assess_development(
+        &self,
+        task: &Assignment,
+        source: &impl ChangeVerifier,
+    ) -> Result<Receipt, SessionError> {
+        let current = self.load(&task.owner, &task.session)?;
+        let state = binding(task, &current)?;
+        let observation = match assess(task, state, source) {
+            Ok(receipt) => Some(receipt),
+            Err(SessionError::StaleRevision) => None,
+            Err(error) => return Err(error),
+        };
+        let key = task.key()?;
+        let kind = format!("development-v1-{key}");
+        self.store
+            .transact_locked(&kind, &Entry::default(), |entry, tx, _| {
+                // Lock in live -> archive order, as in terminal retention. Never
+                // hold database locks across network or checkout operations.
+                let scope = self.store.scope().as_str();
+                let mut read = |kind: &str| -> Result<String, SessionError> {
+                    let query = "SELECT payload,digest FROM cg_cognitive_journals
+                    WHERE scope=$1 AND kind=$2 FOR SHARE";
+                    let row = tx
+                        .query_one(query, &[&scope, &kind])
+                        .map_err(|_| SessionError::StorageUnavailable)?;
+                    Ok(verified_payload(&row)?.0.to_owned())
+                };
+                let live: Journal = serde_json::from_str(&read("task-sessions-v2")?)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+                live.validate(self.store.scope(), &self.consent_authority)?;
+                let journal = if live
+                    .sessions
+                    .iter()
+                    .any(|s| s.checkpoint.snapshot.session == task.session)
+                {
+                    live
+                } else {
+                    let name =
+                        retention::archive_name(&read(&Lookup::Session(&task.session).key()?)?)?;
+                    self.decode_archive(&name, &read(&name)?)?
+                };
+                let locked =
+                    journal.sessions[journal.index(&task.owner, &task.session)?].typed()?;
+                if binding(task, &locked)? != state || locked.fence != current.fence {
+                    return Err(SessionError::StaleRevision);
+                }
+                if let Some(prior) = &entry.receipt {
+                    prior.validate(state)?;
+                    if prior.key() != key {
+                        return Err(SessionError::StorageUnavailable);
+                    }
+                }
+                // Commit quarantine even though the caller receives a denial.
+                match observation {
+                    Some(receipt) => Ok(entry.reconcile(receipt)),
+                    None if entry.receipt.is_some() => {
+                        entry.quarantined = true;
+                        Ok(Err(SessionError::StaleRevision))
+                    }
+                    None => Err(SessionError::StaleRevision),
+                }
+            })?
+    }
+
+    /// Historical outcome only. Successful reuse always goes through a fresh
+    /// verify_development call, including an identical retry after a timeout.
+    pub fn development_history(&self, task: &Assignment) -> Result<Receipt, SessionError> {
+        let current = self.load(&task.owner, &task.session)?;
+        let state = binding(task, &current)?;
+        let kind = format!("development-v1-{}", task.key()?);
+        self.store.inspect(&kind, |row| {
+            let entry: Entry = serde_json::from_str(row.ok_or(SessionError::Unavailable)?.0)
+                .map_err(|_| SessionError::StorageUnavailable)?;
+            let receipt = entry.receipt.ok_or(SessionError::Unavailable)?;
+            receipt.validate(state)?;
+            if entry.quarantined || receipt.assignment() != task {
+                return Err(SessionError::StaleRevision);
+            }
+            Ok(receipt)
+        })
+    }
+}
