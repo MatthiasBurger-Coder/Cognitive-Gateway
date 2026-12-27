@@ -114,6 +114,8 @@ fn postgres_development_stops_survive_archive_without_success() {
             .unwrap();
         assert_eq!(receipt.outcome(), outcome);
         assert!(receipt.checks().is_none());
+        #[cfg(unix)]
+        verify_stopped_profile(&receipt);
         assert_eq!(repo.archive_terminal().unwrap(), 1);
         let child=std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "session_store::tests::development::postgres_development_stops_survive_archive_without_success"])
@@ -135,6 +137,41 @@ fn postgres_development_stops_survive_archive_without_success() {
                 .is_none()
         );
     }
+}
+
+#[cfg(unix)]
+fn verify_stopped_profile(expected: &Receipt) {
+    use crate::{development::verify_profile, trusted_file};
+    use serde_json::json;
+
+    let task = expected.assignment();
+    let root = std::env::temp_dir().join(task.scope.as_str());
+    trusted_file::create_directory(&root).unwrap();
+    let workspace = root.join("workspace");
+    let checkout = root.join("checkout");
+    trusted_file::create_directory(&workspace).unwrap();
+    trusted_file::create_directory(&checkout).unwrap();
+    // Neither the external verifier nor capture admission may be needed for a stop.
+    let mut profile = json!({
+        "database": std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap(),
+        "account": task.reader_account, "verifier_app": task.verifier_app,
+        "assignment": task, "workspace": workspace, "checkout": checkout,
+        "token": "test-only", "git": root.join("absent-git"), "curl": root.join("absent-curl")
+    });
+    let check = |name: &str, value: &serde_json::Value| {
+        let path = root.join(name);
+        trusted_file::create_private(&path, value.to_string().as_bytes()).unwrap();
+        verify_profile(&path)
+    };
+    assert_eq!(&check("legacy", &profile).unwrap(), expected);
+    profile["capture_admission"] = json!(root.join("absent-admission"));
+    assert_eq!(&check("enabled", &profile).unwrap(), expected);
+    profile["checkout"] = json!(workspace);
+    assert_eq!(
+        check("same-root", &profile),
+        Err(SessionError::AuthorityDenied)
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
