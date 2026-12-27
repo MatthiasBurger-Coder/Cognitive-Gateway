@@ -1,0 +1,340 @@
+"""Isolated Linux Pi/Codex adapter. Never register as the sole mandatory guard."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import select
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+START = time.monotonic()
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from edit_notice import notify
+from local_admission import read_admission, write_candidate
+from project_snapshot import Unavailable, canonical, clean_head, digest, git, projected_facts, reconcile, scope_key
+
+TRIGGER = runpy.run_path(str(HERE / "codex_gateway_hook.py"))["TRIGGER"]
+situation = runpy.run_path(str(HERE / "publish-local-project-facts.py"))["situation"]
+
+
+class Stop(Exception):
+    pass
+
+
+def require(condition, reason="invalid"):
+    if not condition:
+        raise Stop(reason)
+
+
+@contextmanager
+def worker(command, root):
+    with subprocess.Popen(command, cwd=root, env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def send(child, obj):
+    child.stdin.write(canonical(obj) + b"\n")
+    child.stdin.flush()
+
+
+def line(child):
+    data = child.stdout.readline(1048577)
+    require(data.endswith(b"\n") and len(data) <= 1048576, "dispatch_failed")
+    return data
+
+
+def inspect(profile, mapping, root, resource):
+    scope = mapping["scope"]
+    client = profile["client"]
+    version = profile["version"]
+    cmd = [profile["mcp"], "--client-name", client, "--client-version", version,
+           "--principal", mapping["principal"], "--session", mapping["session_id"],
+           "--workspace", scope["workspace_id"], "--project", scope["project_id"],
+           "--binding", scope["binding_id"], "--admission", profile["admission"],
+           "--cwd", str(root), "--repository", str(root)]
+    with worker(cmd, root) as host:
+        def exchange(number, method, params):
+            send(host, dict(jsonrpc="2.0", id=number, method=method, params=params))
+            response = json.loads(line(host))
+            require(response.get("id") == number and response["jsonrpc"] == "2.0")
+            require("error" not in response, "denied")
+            return response["result"]
+
+        init = exchange(1, "initialize", dict(protocolVersion="2025-11-25", capabilities={},
+                                             clientInfo=dict(name=client, version=version)))
+        require(init["protocolVersion"] == "2025-11-25")
+        send(host, dict(jsonrpc="2.0", method="notifications/initialized"))
+        ref = resource["reference"]
+        request = dict(schema_version="1.0", scope=scope, operation="situation.inspect",
+                       input=dict(situation=dict(kind="reference", reference=ref)),
+                       execution=dict(operating_mode="DEVELOPMENT", execution_profile="FULL_PATH"),
+                       correlation=dict(request_id=ref["id"]))
+        send(host, dict(jsonrpc="2.0", id=2, method="tools/call",
+                        params=dict(name="cg_situation_inspect_v1", arguments=request)))
+        # Only a missing response after the admitted call was sent is optional.
+        if not select.select([host.stdout], [], [], 2)[0]:
+            return {"status": "optional_unavailable"}
+        reply = json.loads(line(host))
+        require(reply["jsonrpc"] == "2.0" and reply["id"] == 2)
+        require("error" not in reply and reply["result"]["isError"] is False, "denied")
+        result = reply["result"]["structuredContent"]
+        require(result["status"] == "ok" and result["scope"] == scope, "denied")
+        require(result["provenance"] == resource["provenance"]
+                and canonical(result["result"]["canonical_result"]["document"]) == canonical(resource["document"])
+                and any(t["id"] == mapping["session_id"] and t["revision"] == mapping["revision"]
+                        for t in result["explainability"]), "stale")
+        host.stdin.close()
+        require(host.wait(timeout=0.5) == 0, "dispatch_failed")
+    return {"status": "hit", "evidence": [ref["id"], ref["digest"]]}
+
+
+def windows_git(root, *args, stdin=None):
+    # Keep index, attributes, filter configuration and status on the same host.
+    # Never resolve an executable via a checkout directory or a profile string.
+    return subprocess.check_output(
+        ["/mnt/c/Program Files/Git/cmd/git.exe", "--no-replace-objects",
+         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL",
+         "-c", "core.untrackedCache=false", *args],
+        cwd=root, input=stdin, stderr=subprocess.DEVNULL,
+        env={"WSLENV": "GIT_NO_LAZY_FETCH", "GIT_NO_LAZY_FETCH": "1"},
+    )
+
+
+def current(root, profile):
+    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+    try:
+        if "windows_git" not in profile:
+            return branch, clean_head(root)
+        require(profile["windows_git"] is True and re.match(r"^/mnt/[a-z]/", str(root))
+                and subprocess.check_output(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", root]).strip()
+                == b"9p", "invalid_windows_git")
+        # Reject a different repository, index location or revision across WSL interop.
+        top = windows_git(root, "rev-parse", "--show-toplevel").decode().strip()
+        require(subprocess.check_output(["/usr/bin/wslpath", "-u", top]).decode().strip() == str(root)
+                and (root / ".git").is_dir() and not (root / ".git").is_symlink(), "foreign_workspace")
+        head = clean_head(root, git=windows_git)
+        require(git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip() == head, "stale")
+        return branch, head
+    except Unavailable as error:
+        raise Stop("stale") from error
+
+
+def project(profile, root, admission, identity):
+    mapping, = [m for m in admission["mappings"] if m["repository"] == str(root)
+                and m["session_id"] == profile["session"]]
+    branch, revision = identity
+    scope = scope_key(root, mapping)
+    snapshot = reconcile(root, scope, revision, None)
+    name = "cg-project-tests"
+    subject, value, path, details = projected_facts(snapshot)[name]
+    evidence = canonical({"source_digest": snapshot["source_digest"], "facts": details}).decode()
+    expected = situation(mapping["scope"], revision, name, subject, value, path, evidence, origin="git:" + scope)
+    actual, = [r for r in mapping["resources"] if r["reference"]["id"] == name]
+    require(canonical(actual) == canonical(expected), "stale")
+    return mapping, expected, details, snapshot["source_digest"]
+
+
+def evidence(profile, mapping, root, resource, details):
+    try:
+        result = inspect(profile, mapping, root, resource)
+    except Stop as error:
+        if str(error) not in ("denied", "invalid", "stale", "dispatch_failed"):
+            raise
+        return {"status": str(error)}
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "dispatch_failed"}
+    except (ValueError, KeyError, TypeError):
+        return {"status": "invalid"}
+    if result["status"] != "hit":
+        return result
+    members = {member for member in details["affected_members"]
+               if any(path.startswith(member + "/") for path in profile["targets"])}
+    affected = {m for member in members for m in details["affected_members"][member]}
+    tests = [t for t in details["tests"] if t.split("/tests/")[0] in affected or "Cargo.toml" in profile["targets"]]
+    if details["manifest_test"] and any(Path(t).name == "Cargo.toml" for t in profile["targets"]):
+        tests.append(details["manifest_test"])
+    if not tests:
+        return {"status": "no_match"}
+    # Project test roots and counts, regardless of inventory size. No truncated paths.
+    roots = sorted({str(Path(t).parent) for t in tests})
+    result["evidence"].extend([f"{len(set(tests))} affected test files", *roots])
+    if details["manifest_test"] in tests:
+        result["evidence"].append(details["manifest_test"])
+    return result
+
+
+def decide(binary, root, request, lookup):
+    with worker([binary], root) as child:
+        send(child, request)
+        answer = line(child)
+        if answer == b"lookup\n":
+            send(child, lookup())
+            answer = line(child)
+        require(child.wait(timeout=0.5) == 0, "dispatch_failed")
+        return json.loads(answer)
+
+
+def file_targets(event):
+    tool = event["tool_name"]
+    data = event["tool_input"]
+    if tool in ("edit", "write"):
+        return [data["path"]]
+    if tool == "apply_patch":
+        require(isinstance(data, str) or set(data) == {"command"}, "unverified_target")
+        patch = data if isinstance(data, str) else data["command"]
+        paths = []
+        for header in patch.splitlines():
+            if not header.lstrip().startswith("***"):
+                continue
+            if header in ("*** Begin Patch", "*** End Patch", "*** End of File"):
+                continue
+            match = re.fullmatch(r"\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)", header)
+            require(match is not None, "unverified_target")
+            paths.append(match[1])
+        require(paths, "unverified_target")
+        return paths
+    raise Stop("unverified_target")
+
+
+def consult(profile_path, client, event):
+    raw = read_admission(profile_path)
+    profile = json.loads(raw)
+    root = Path(profile["repository"])
+    require(profile["kind"] in ("gateway", "advisory") and type(profile["enabled"]) is bool)
+    mode = "mandatory" if profile["kind"] == "gateway" else "advisory"
+    for field in ("session_id", "turn_id"):
+        require(isinstance(event[field], str) and event[field])
+    start = event["hook_event_name"] == "UserPromptSubmit"
+    require(start or event["hook_event_name"] == "PreToolUse")
+    turn = digest([client, event["session_id"], event["turn_id"]])
+    state = profile_path.parent
+    require(not state.is_relative_to(root) and state.stat().st_mode & 0o077 == 0)
+    # One private directory per profile. Never persist prompts, model output or permissions.
+    with lock(state):
+        row = state / ("turn-" + digest([client, event["session_id"]]))
+        previous = json.loads(read_admission(row)) if row.exists() else {}
+        row.unlink(missing_ok=True)
+        require(root.resolve(strict=True) == root and Path(event["cwd"]).resolve(strict=True) == root
+                and Path.cwd().resolve() == root and profile["client"] == client, "foreign_workspace")
+        if start:
+            require(not TRIGGER.match(event["prompt"]), "inspection")
+        else:
+            require(previous.get("turn") == turn, "missing_turn")
+        if not profile["enabled"]:
+            require(mode != "mandatory", "opted_out")
+            require(start or previous.get("disabled"), "superseded")
+            write_candidate(row, json.dumps(dict(turn=turn, disabled=True)))
+            return {"status": "disabled"}
+        require(start or not previous.get("disabled"), "superseded")
+        size = len(event["prompt"].encode()) if start else previous["size"]
+        require(size <= 8192, "input_limit")
+        prompt_id = digest(event["prompt"]) if start else previous["prompt_id"]
+        if previous.get("turn") != turn:
+            previous = {}
+        if previous:
+            require(previous.get("prompt_id") == prompt_id, "conflicting_retry")
+        require(all(Path(profile[k]).is_absolute() for k in ("mcp", "engine", "admission")))
+        targets = profile["targets"]
+        require(isinstance(targets, list) and all(isinstance(t, str) for t in targets))
+        for path in targets:
+            require(path and str(Path(path)) == path and not Path(path).is_absolute()
+                    and ".." not in Path(path).parts and (root / path).resolve() == root / path, "invalid_target")
+        if not start:
+            require(set(file_targets(event)) <= set(targets), "unverified_target")
+        admission_path = Path(profile["admission"])
+        admission = read_admission(admission_path)
+        require(Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n"))) == root,
+                "foreign_workspace")
+        identity = current(root, profile)
+        mapping, resource, details, source = project(profile, root, json.loads(admission), identity)
+        task = {k: profile[k] for k in ("issue", "requirements", "constraints", "tests")}
+        task.update(client=client, turn=turn, workspace=scope_key(root, mapping),
+                    branch=identity[0], revision=identity[1], policy=digest([raw, admission]),
+                    source_digest=source, evidence_id=resource["reference"]["digest"],
+                    targets=sorted(set(targets)), mode=mode)
+        request = dict(task=task, input_bytes=size, enabled=True,
+                       previous=previous.get("key"))
+        decision = decide(profile["engine"], root, request,
+                          lambda: evidence(profile, mapping, root, resource, details))
+        if decision["status"] == "stop":
+            raise Stop(decision["reason"])
+        require(decision["status"] in ("current", "reused", "unassisted"))
+        require(current(root, profile) == identity and read_admission(profile_path) == raw
+                and read_admission(admission_path) == admission, "stale")
+        context = decision.get("context")
+        if decision["status"] == "reused":
+            context = previous["context"]
+            require(context and digest(context) == previous["checksum"], "invalid")
+            if start:
+                decision.update(status="current", context=context)
+        if decision["status"] == "unassisted":
+            # Pi print and Codex exec can swallow their respective UI notices.
+            # Refuse continuation before persisting a reusable turn on delivery loss.
+            try:
+                notify(state)
+            except OSError as error:
+                raise Stop("notice_unavailable") from error
+        require(time.monotonic() - START <= 5, "timeout")
+        write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,
+                                             key=decision.get("key"), context=context, checksum=digest(context))))
+        return decision
+
+
+@contextmanager
+def lock(state):
+    fd = os.open(state, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def main():
+    def timeout(*_):
+        raise Stop("timeout")
+    signal.signal(signal.SIGALRM, timeout)
+    remaining = 5 - (time.monotonic() - START)
+    require(remaining > 0, "timeout")
+    signal.setitimer(signal.ITIMER_REAL, remaining)
+    client, profile, *options = sys.argv[1:]
+    require(options in ([], ["--decision"]))
+    require(client in ("pi", "codex"))
+    data = sys.stdin.buffer.read(1048577)
+    require(len(data) <= 1048576, "input_limit")
+    event = json.loads(data)
+    result = consult(Path(profile).absolute(), client, event)
+    if client == "pi" or options:
+        print(json.dumps(result))
+    else:
+        status = result["status"]
+        if status == "unassisted":
+            print(json.dumps(dict(systemMessage="CG unavailable. Continuing unassisted.")))
+        elif status == "current":
+            if event["hook_event_name"] == "PreToolUse":
+                # Deliver new context to the solver before it retries the proposed edit.
+                print(result["context"], file=sys.stderr)
+                return 2
+            print(json.dumps(dict(hookSpecificOutput=dict(hookEventName="UserPromptSubmit",
+                                                         additionalContext=result["context"]))))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        print("CG consultation stopped:", str(error) if isinstance(error, Stop) else "dispatch_failed",
+              file=sys.stderr)
+        sys.exit(2)

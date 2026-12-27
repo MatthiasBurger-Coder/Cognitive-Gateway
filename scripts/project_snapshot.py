@@ -34,7 +34,7 @@ class Unavailable(ValueError):
     pass
 
 
-def clean_head(repo):
+def clean_head(repo, *, git=git):
     head = git(repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     index = git(repo, "ls-files", "-v", "--stage", "-z").split(b"\0")
     paths = []
