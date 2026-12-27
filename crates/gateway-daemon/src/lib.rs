@@ -33,6 +33,7 @@ pub mod local_mcp;
 
 pub mod codex_setup;
 pub mod codex_workspace;
+pub mod development;
 pub mod local_sessions;
 pub mod session_store;
 

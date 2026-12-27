@@ -21,7 +21,7 @@ pub(super) enum Lookup<'a> {
 }
 
 impl Lookup<'_> {
-    fn key(&self) -> Result<String, SessionError> {
+    pub(super) fn key(&self) -> Result<String, SessionError> {
         let bytes = match self {
             Self::Session(id) => serde_json::to_vec(&("session", id)),
             Self::Command(key) => serde_json::to_vec(&("command", key)),
@@ -200,7 +200,7 @@ fn check_retained_capacity(tx: &mut Transaction<'_>, live: &Journal) -> Result<(
     Ok(())
 }
 
-fn archive_name(index: &str) -> Result<String, SessionError> {
+pub(super) fn archive_name(index: &str) -> Result<String, SessionError> {
     let batch = serde_json::from_str::<u64>(index).map_err(|_| SessionError::StorageUnavailable)?;
     Ok(format!("task-archive-v2-{batch}"))
 }
@@ -211,7 +211,11 @@ fn batch_number(j: &Journal) -> Result<u64, SessionError> {
 }
 
 impl PostgresSessionStore {
-    fn decode_archive(&self, name: &str, payload: &str) -> Result<Journal, SessionError> {
+    pub(super) fn decode_archive(
+        &self,
+        name: &str,
+        payload: &str,
+    ) -> Result<Journal, SessionError> {
         let j: Journal =
             serde_json::from_str(payload).map_err(|_| SessionError::StorageUnavailable)?;
         if format!("task-archive-v2-{}", batch_number(&j)?) != name

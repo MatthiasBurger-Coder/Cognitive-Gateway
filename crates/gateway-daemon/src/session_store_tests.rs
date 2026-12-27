@@ -1,5 +1,7 @@
 //! PostgreSQL adapter failure/rollback tests, run by the disposable-host gate.
 use super::*;
+#[path = "session_store_development_tests.rs"]
+mod development;
 use gateway_domain::{ContextScopeId, ExecutionProfile, OperatingMode, PlanStepId};
 use std::time::{SystemTime, UNIX_EPOCH};
 fn owner() -> OwnerBinding {

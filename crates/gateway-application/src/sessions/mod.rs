@@ -7,6 +7,7 @@ mod authority;
 pub mod boundary;
 mod contracts;
 mod coordinator;
+pub mod development;
 mod journal;
 pub mod result;
 mod semantic_artifact;
