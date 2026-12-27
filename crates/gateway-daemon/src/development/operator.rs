@@ -9,6 +9,7 @@ use std::{io::Read, path::Path};
 struct Profile {
     database: String,
     account: u64,
+    verifier_app: u64,
     token: String,
     git: PathBuf,
     curl: PathBuf,
@@ -20,7 +21,9 @@ struct Profile {
 impl Profile {
     fn verify(self) -> Result<Receipt> {
         self.assignment.validate()?;
-        if self.account != self.assignment.verifier_account
+        if self.account != self.assignment.reader_account
+            || self.verifier_app != self.assignment.verifier_app
+            || self.verifier_app != ACTIONS_APP
             || !self.checkout.is_absolute()
             || !self.workspace.is_absolute()
             || !self.git.is_absolute()
@@ -37,6 +40,7 @@ impl Profile {
         }
         let source = IndependentVerifier {
             account: self.account,
+            verifier_app: self.verifier_app,
             checkout: Checkout {
                 root: self.checkout,
                 git: self.git.clone(),

@@ -8,6 +8,8 @@ pub use operator::verify_profile;
 
 type Result<T> = std::result::Result<T, SessionError>;
 const STALE: SessionError = SessionError::StaleRevision;
+// GitHub.com Actions, pinned independently of PR and workflow payloads.
+const ACTIONS_APP: u64 = 15368;
 
 /// Use a dedicated verifier checkout, outside the editing client's control.
 pub struct Checkout {
@@ -95,6 +97,7 @@ impl Checkout {
 pub struct IndependentVerifier {
     /// Configured independently of the task and authenticated via GET /user.
     pub account: u64,
+    pub verifier_app: u64,
     pub workspace: Checkout,
     pub checkout: Checkout,
     pub github: CurlReader,
@@ -103,7 +106,7 @@ pub struct IndependentVerifier {
 impl ChangeVerifier for IndependentVerifier {
     fn observe(&self, t: &Assignment) -> Result<Checks> {
         t.validate()?;
-        if self.account != t.verifier_account {
+        if self.account != t.reader_account || self.verifier_app != t.verifier_app {
             return Err(SessionError::AuthorityDenied);
         }
         let checks = github_checks(&self.github, t)?;
@@ -123,7 +126,7 @@ fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
             .map_err(|_| SessionError::Unavailable)?;
         serde_json::from_slice(&raw).map_err(|_| SessionError::InvalidInput)
     };
-    if get("user".into())?["id"] != t.verifier_account {
+    if t.verifier_app != ACTIONS_APP || get("user".into())?["id"] != t.reader_account {
         return Err(SessionError::AuthorityDenied);
     }
     let repo = get(format!("repositories/{}", t.repository))?;
@@ -146,9 +149,7 @@ fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
         || issue.get("pull_request").is_some()
         || pr["number"] != t.pull
         || pr["state"] != "open"
-        || pr["user"]["id"]
-            .as_u64()
-            .is_none_or(|id| id == t.verifier_account || id == 0)
+        || pr["user"]["id"].as_u64().is_none_or(|id| id == 0)
         || pr["base"]["repo"]["id"] != t.repository
         || pr["head"]["repo"]["id"] != t.repository
         || pr["base"]["sha"] != t.base
@@ -175,12 +176,15 @@ fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
         t.workflow, t.head
     ))?;
     let run = &runs["workflow_runs"][0];
-    let linked = run["pull_requests"].as_array().is_some_and(|prs| {
-        prs.iter().any(|p| {
-            p["number"] == t.pull && p["base"]["sha"] == t.base && p["head"]["sha"] == t.head
+    let linked = |record: &Value| {
+        record["pull_requests"].as_array().is_some_and(|prs| {
+            prs.iter().any(|p| {
+                p["number"] == t.pull && p["base"]["sha"] == t.base && p["head"]["sha"] == t.head
+            })
         })
-    });
-    if !linked
+    };
+    if !linked(run)
+        || run["check_suite_id"] != t.check_suite
         || run["path"] != t.workflow_path
         || run["id"] != t.ci_run
         || run["workflow_id"] != t.workflow
@@ -189,6 +193,18 @@ fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
         || run["repository"]["id"] != t.repository
         || run["event"] != "pull_request"
         || run["status"] != "completed"
+    {
+        return Err(STALE);
+    }
+    let suite = api(format!("check-suites/{}", t.check_suite))?;
+    if !linked(&suite)
+        || suite["id"] != t.check_suite
+        || suite["repository"]["id"] != t.repository
+        || suite["head_sha"] != t.head
+        || suite["app"]["id"] != t.verifier_app
+        || suite["app"]["slug"] != "github-actions"
+        || suite["status"] != "completed"
+        || suite["conclusion"] != run["conclusion"]
     {
         return Err(STALE);
     }
@@ -213,7 +229,22 @@ fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
         {
             return Err(STALE);
         }
-        ids[i] = job["id"].as_u64().ok_or(STALE)?;
+        let id = job["id"].as_u64().filter(|id| *id != 0).ok_or(STALE)?;
+        // Never follow a URL supplied by a job. Resolve the matching check
+        // within this repository using the attempt-specific job ID.
+        let check = api(format!("check-runs/{id}"))?;
+        if check["id"] != id
+            || check["app"]["id"] != t.verifier_app
+            || check["app"]["slug"] != "github-actions"
+            || check["check_suite"]["id"] != t.check_suite
+            || check["head_sha"] != t.head
+            || check["name"] != *name
+            || check["status"] != "completed"
+            || check["conclusion"] != job["conclusion"]
+        {
+            return Err(STALE);
+        }
+        ids[i] = id;
         results[i] = conclusion(job)?;
     }
     Ok(Checks {

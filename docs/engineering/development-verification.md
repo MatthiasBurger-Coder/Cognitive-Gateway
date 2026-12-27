@@ -2,9 +2,9 @@
 
 [#480](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/480)
 adds an operator command for a terminal [structured session](../../crates/gateway-daemon/src/session_store.rs).
-The operator owns the assignment, independent GitHub account, Git installations,
+The operator owns the assignment, GitHub read credential, Git installations,
 checkout metadata and PostgreSQL connection. An editing client must have no
-access to the verifier account, profile, database or executable configuration.
+access to the private profile, database or executable configuration.
 Run only for an admitted workspace with trusted Git metadata and filters.
 Confirm the effective store and migration revision against #476 before use.
 This command grants no permissions and performs no capture. The existing
@@ -22,14 +22,19 @@ Use a private profile outside both checkouts. Never commit or log it.
 The [profile](../../crates/gateway-daemon/src/development/operator.rs) has these fields.
 
 - `database` points to the admitted session store using the existing runtime role.
-- `account` is the separately configured numeric GitHub verifier ID.
-  `token` is its private read credential. The PR author cannot act as verifier.
+- `account` is the numeric GitHub reader ID. The PR author can supply the
+  read access through a private `token`. The command authenticates the
+  reader with GitHub and only uses GET requests.
+- `verifier_app` pins the GitHub Actions app ID (15368 on GitHub.com).
+  GitHub identifies this app as the producer of the suite and each check.
 - `git` and `curl` are absolute trusted executable paths. `workspace` identifies
   the actual editing root and `checkout` a distinct independent checkout.
   Prepare both at the final revision. Verification reads them without fetching.
 - `assignment` follows the [typed contract](../../crates/gateway-application/src/sessions/development.rs).
   Obtain owner, scope, session, run and revision from #271. Pin the policy SHA-256,
-  verifier account, repository ID, issue and PR numbers independently of PR text.
+  repository ID, issue and PR numbers independently of PR text.
+  Set `reader_account` and `verifier_app` to the corresponding operator
+  settings. Pin `check_suite` to the run's numeric `check_suite_id`.
   Record full lowercase Git SHA-1 IDs for base, head, tree, synthetic merge and
   reviewed workflow blob. Supply the exact base-to-head paths with renames
   represented as deletion and addition. Pin workflow ID and path, CI run ID,
@@ -39,7 +44,11 @@ The [profile](../../crates/gateway-daemon/src/development/operator.rs) has these
 
 Only same-repository open PRs with a current base ancestor, identical head and
 merge trees and an unchanged approved workflow qualify. The latest matching
-pull request run must identify this PR, base and head. Missing associations,
+pull request run and its suite must identify this PR, base and head.
+For each job in the selected attempt the verifier fetches the check run by
+ID and compares its app, suite, head, name, completion and conclusion.
+Legacy profiles with only `verifier_account` cannot establish these facts.
+Keep old receipts for audit and verify a fresh attempt. Missing associations,
 partial responses, changed workflow files, hidden index entries, dirty files
 and stale attempts cannot establish success. GitHub reads inherit the existing
 bounded reader. Oversized responses fail closed. Checks are point-in-time

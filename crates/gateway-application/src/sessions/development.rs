@@ -18,7 +18,9 @@ pub struct Assignment {
     pub run: RunId,
     pub revision: Revision,
     pub policy: String,
-    pub verifier_account: u64,
+    pub reader_account: u64,
+    pub verifier_app: u64,
+    pub check_suite: u64,
     pub repository: u64,
     pub issue: u64,
     pub pull: u64,
@@ -45,7 +47,9 @@ fn hex(s: &str, len: usize) -> bool {
 impl Assignment {
     pub fn validate(&self) -> Result<()> {
         if [
-            self.verifier_account,
+            self.reader_account,
+            self.verifier_app,
+            self.check_suite,
             self.repository,
             self.issue,
             self.pull,
@@ -137,7 +141,7 @@ impl Checks {
     }
 }
 
-/// An adapter must authenticate the account and compare every requested
+/// Authenticate the reader and the check producer independently. Compare every
 /// Git, repository, PR and workflow identity with current independent facts.
 pub trait ChangeVerifier {
     fn observe(&self, assignment: &Assignment) -> Result<Checks>;

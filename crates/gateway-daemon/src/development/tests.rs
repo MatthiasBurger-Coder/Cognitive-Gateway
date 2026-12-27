@@ -19,7 +19,9 @@ pub(crate) fn assignment() -> Assignment {
         run: RunId::new("run-task").unwrap(),
         revision: Revision::new(2).unwrap(),
         policy: "a".repeat(64),
-        verifier_account: 7,
+        reader_account: 7,
+        verifier_app: ACTIONS_APP,
+        check_suite: 99,
         repository: 11,
         issue: 480,
         pull: 12,
@@ -60,18 +62,68 @@ fn api(t: &Assignment) -> Api {
             })
         })
         .collect();
-    let pr = json!({"number":12,"state":"open","user":{"id":8},"body":"SUCCESS","merge_commit_sha":t.merge,
+    let pr = json!({"number":12,"state":"open","user":{"id":7},"body":"SUCCESS","merge_commit_sha":t.merge,
         "base":{"repo":{"id":11},"sha":t.base},"head":{"repo":{"id":11},"sha":t.head}});
-    Api(json!({
+    let app = json!({"id":15368,"slug":"github-actions"});
+    let mut payload = json!({
         "user":{"id":7},"repositories/11":{"id":11,"full_name":"team/project"},
         "issues/480":{"number":480},"pulls/12":pr,
         (format!("git/commits/{}",t.head)):{"tree":{"sha":t.tree}},
         (format!("git/commits/{}",t.merge)):{"sha":t.merge,"tree":{"sha":t.tree},"parents":[{"sha":t.base},{"sha":t.head}]},
-        (RUN):{"workflow_runs":[{"id":15,"workflow_id":14,"run_attempt":2,"head_sha":t.head,
+        "check-suites/99":{"id":99,"app":app,"head_sha":t.head,"repository":{"id":11},
+            "status":"completed","conclusion":"success","pull_requests":[pr]},
+        (RUN):{"workflow_runs":[{"id":15,"check_suite_id":99,"workflow_id":14,"run_attempt":2,"head_sha":t.head,
             "event":"pull_request","path":t.workflow_path,"repository":{"id":11},"pull_requests":[pr],
             "status":"completed","conclusion":"success"}]},
         (JOBS):{"total_count":3,"jobs":jobs}
-    }))
+    });
+    for mut job in jobs {
+        job["app"] = app.clone();
+        job["check_suite"] = json!({"id":99});
+        let path = format!("check-runs/{}", job["id"]);
+        payload[path] = job;
+    }
+    Api(payload)
+}
+
+#[test]
+fn author_may_read_but_only_pinned_actions_checks_verify() {
+    let mut t = assignment();
+    let data = api(&t);
+    assert_eq!(data.0["user"]["id"], data.0["pulls/12"]["user"]["id"]);
+    assert_eq!(
+        github_checks(&data, &t).unwrap().outcome(),
+        Outcome::Verified
+    );
+    for path in [
+        "/check-suites~199/app/id",
+        "/check-suites~199/repository/id",
+        "/check-suites~199/head_sha",
+        "/check-suites~199/pull_requests/0/number",
+        "/check-suites~199/id",
+        "/check-suites~199/conclusion",
+        "/check-runs~11/app/id",
+        "/check-runs~12/check_suite/id",
+        "/check-runs~13/id",
+        "/check-runs~11/head_sha",
+        "/check-runs~12/name",
+        "/check-runs~13/conclusion",
+    ] {
+        let mut copy = data.0.clone();
+        *copy.pointer_mut(path).unwrap() = json!(123);
+        assert_eq!(github_checks(&Api(copy), &t), Err(STALE), "{path}");
+    }
+    let mut copy = data.0.clone();
+    copy[RUN]["workflow_runs"][0]["check_suite_id"] = json!(100);
+    assert_eq!(github_checks(&Api(copy), &t), Err(STALE));
+    let mut legacy = serde_json::to_value(&t).unwrap();
+    for field in ["reader_account", "verifier_app", "check_suite"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    legacy["verifier_account"] = json!(7);
+    assert!(serde_json::from_value::<Assignment>(legacy).is_err());
+    t.verifier_app = 7;
+    assert_eq!(github_checks(&data, &t), Err(SessionError::AuthorityDenied));
 }
 
 #[test]
@@ -119,6 +171,7 @@ fn rejects_stale_attempt_missing_or_duplicate_job_foreign_scope_and_forged_succe
     ] {
         let mut copy = data.0.clone();
         copy[JOBS]["jobs"][1]["conclusion"] = json!(value);
+        copy["check-runs/2"]["conclusion"] = json!(value);
         assert_eq!(github_checks(&Api(copy), &t).unwrap().outcome(), expected);
     }
 }
