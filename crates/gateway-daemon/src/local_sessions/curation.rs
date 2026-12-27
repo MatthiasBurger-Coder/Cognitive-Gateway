@@ -4,7 +4,6 @@ use crate::{
     postgres_experience::{PostgresExperienceStore, RetentionPolicy},
     postgres_memory::PostgresMemoryStore,
 };
-use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use gateway_application::{
     experience_patterns::VerifiedExecution,
     memory::{MemoryAction, MemoryApplication, MemoryChange, MemoryStore},
@@ -57,8 +56,16 @@ impl Policy {
         if self.reviewer == owner.principal || self.public_key.len() != 32 {
             return Err(SessionError::AuthorityDenied);
         }
-        UnparsedPublicKey::new(&ED25519, &self.public_key)
-            .verify(bytes.as_bytes(), &signed.signature)
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let verifier = provider
+            .signature_verification_algorithms
+            .mapping
+            .iter()
+            .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ED25519)
+            .and_then(|(_, algorithms)| algorithms.first())
+            .ok_or(SessionError::AuthorityDenied)?;
+        verifier
+            .verify_signature(&self.public_key, bytes.as_bytes(), &signed.signature)
             .map_err(|_| SessionError::AuthorityDenied)?;
         ReferenceId::new(format!("review-{}", digest(&json!(signed.statement))))
             .map_err(invalid_input)

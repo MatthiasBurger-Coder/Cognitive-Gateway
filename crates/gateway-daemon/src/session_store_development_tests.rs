@@ -457,7 +457,6 @@ fn postgres_development_review_conflict_restart_and_supersession() {
     use crate::{
         codex_workspace::admit_local, local_sessions::development_capture::Capture, trusted_file,
     };
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::{Value, json};
     let Some(repo) = repository() else { return };
     let database = std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap();
@@ -512,7 +511,23 @@ print('200',end='')
     let task = &tasks[0];
     let db = root.join("store");
     trusted_file::create_private(&db, database.as_bytes()).unwrap();
-    let signer = Ed25519KeyPair::generate().unwrap();
+    let signer = root.join("review.pem");
+    assert!(
+        Command::new("openssl")
+            .args(["genpkey", "-algorithm", "ED25519", "-out"])
+            .arg(&signer)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let public = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(&signer)
+        .args(["-pubout", "-outform", "DER"])
+        .output()
+        .unwrap();
+    assert!(public.status.success());
+    let public_key = &public.stdout[public.stdout.len() - 32..];
     let cp = checkpoint(&repo, "first");
     let binding = json!({"workspace_id":"w","project_id":"p","binding_id":"b"});
     let mut config = json!({"schema_version":1,"mappings":[{"repository":workspace,"scope":binding,
@@ -520,7 +535,7 @@ print('200',end='')
         "sessions":{"enabled":true,"issuers":["operator"],"store_file":db,"intent":cp.goal.intent(),
         "execution":cp.execution,"max_actions":3,"max_retries":1,"ttl_ms":60000,"consent_required":true,
         "experience_retention_seconds":600,"experience_review":{"policy":task.policy,"reviewer":"curator",
-        "public_key":signer.public_key().as_ref(),"reviews":[],"development_profiles":profiles}}}]});
+        "public_key":public_key,"reviews":[],"development_profiles":profiles}}}]});
     let path = root.join("admission");
     trusted_file::create_private(&path, config.to_string().as_bytes()).unwrap();
     let capture = Capture {
@@ -585,11 +600,20 @@ print('200',end='')
     let apply = |i| run(i, "curate-experience");
     let sign = |config: &mut Value, i: usize, action: &str, next: Value| {
         let statement = json!({"target":inspect(i)["target"],"task":"github-11-480","alternative":tasks[i].session,"action":action,"successor":next});
-        let signature = signer.sign(statement.to_string().as_bytes());
+        let input = root.join("statement.json");
+        std::fs::write(&input, statement.to_string()).unwrap();
+        let signature = Command::new("openssl")
+            .args(["pkeyutl", "-sign", "-rawin", "-inkey"])
+            .arg(&signer)
+            .arg("-in")
+            .arg(input)
+            .output()
+            .unwrap();
+        assert!(signature.status.success());
         config["mappings"][0]["sessions"]["experience_review"]["reviews"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"statement":statement,"signature":signature.as_ref()}));
+            .push(json!({"statement":statement,"signature":signature.stdout}));
         std::fs::write(&path, config.to_string()).unwrap();
     };
     assert_eq!(
