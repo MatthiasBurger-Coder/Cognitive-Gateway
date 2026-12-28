@@ -53,7 +53,7 @@ pub enum Continuation {
     Unassisted,
 }
 
-fn check_limits(
+pub fn check_limits(
     input_bytes: usize,
     context_bytes: usize,
     elapsed_ms: u64,
