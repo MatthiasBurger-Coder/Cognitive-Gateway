@@ -253,6 +253,11 @@ class Supervisor:
                     predict(self.expected, tool, event["tool_input"]) == predict(self.expected, tool, args),
                     "changed_operation")
             result = self.decide(tool, args)
+            if warning := result.pop("warning", None):
+                try:
+                    print(warning, file=sys.stderr, flush=True)
+                except OSError:
+                    pass
             name, value = predict(self.expected, tool, args)
             self.expected[name] = (value, self.expected[name][1])
             self.pending = None

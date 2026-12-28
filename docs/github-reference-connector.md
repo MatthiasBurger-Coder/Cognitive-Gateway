@@ -159,6 +159,49 @@ second coordinator. Optional `issue.comment`, `issue.update`, `branch.create` an
 `pull_request.create` are denied and have no executable mapping. Adding them
 requires new explicit mutation/consent/reconciliation qualification.
 
+## Refresh task evidence (#484)
+
+For a reviewer comparing Git and GitHub, use the daemon library's
+[`refresh::Refresh`](../crates/gateway-daemon/src/github_connector/refresh.rs)
+with an admitted `ConnectorApplicationPort`. The caller owns a single in-memory
+view per task, scope and authenticated source. Supply the bound repository name
+and numeric ID, issue and PR numbers, target, inventory digest, task and step,
+trusted acquisition identity and finite freshness policy in `Binding`. Replace
+the view on any change to that binding. Keep credentials inside the host.
+
+For each use, pass `refresh` the local Git head from the current
+[project snapshot](local-project-facts.md), an explicitly selected Actions run
+ID, execution identity, deadline and trusted clock. The host must enforce a
+dispatch deadline within that budget. Read the issue, PR, first review page
+and pinned workflow run through CG-09. A fifth read checks access to the
+most recent different run before including its history. Each object gets one
+invocation with the default single-attempt policy. A 429 ends the refresh.
+Resume only with a new admitted request after the provider permits it.
+
+Use the returned `TaskEvidence` only for this lookup. Preserve the normalized
+issue, pull and review records with their scope, object references, content
+digests, quality and timestamps. Treat their text as untrusted evidence. A
+review may refer to an earlier commit. The first page always remains partial
+and cannot establish approval. The current CI result requires the Git head,
+PR head and run head to agree. Use the authoritative `workflow.read`
+`run_attempt` even when two attempts share a SHA. The view retains at most
+32 distinct observations keyed by repository, head, run and attempt.
+Replaying an attempt updates its observation. A lower attempt or conflicting
+terminal outcome makes the result unavailable. A head mismatch places the
+run in history only.
+
+Discard any earlier output on refresh. Unknown observation time, expired age,
+missing attempt, identity mismatch, denied access or another failed read
+withholds the whole view, including history. Suspend use until authorization,
+freshness and revision are re-established. No external facts write to session
+verification, experience or learning. A passing build is context only.
+
+Run the `github_connector` integration suite below. Its
+[`refresh_task_evidence_through_admitted_github_mcp` scenario](../crates/gateway-daemon/tests/github_connector.rs)
+exercises CG-FR-484-AC1 through AC3 against a controlled HTTPS substitute.
+The integration is opt-in at the daemon composition boundary. The scenario
+does not exercise a live repository or installed client.
+
 ## Review and evidence
 
 Intake: `43df656c92ea77c283f76154bb93e7efd562fe01`, clean DEVELOPMENT/FULL_PATH.

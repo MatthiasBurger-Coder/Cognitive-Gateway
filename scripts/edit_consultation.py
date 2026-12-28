@@ -16,6 +16,7 @@ START = time.monotonic()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from edit_notice import notify
+from regression_warning import claim
 from local_admission import read_admission, write_candidate
 from project_snapshot import Unavailable, canonical, clean_head, digest, git, projected_facts, reconcile, scope_key
 
@@ -265,6 +266,8 @@ def file_targets(event):
 def encode(result, raw_decision, start):
     if raw_decision:
         return 0, json.dumps(result)
+    if result.get("warning"):
+        return 0, json.dumps(dict(systemMessage=result["warning"]))
     if result["status"] == "unassisted":
         return 0, json.dumps(dict(systemMessage="CG unavailable. Continuing unassisted."))
     if result["status"] == "current":
@@ -327,7 +330,10 @@ def consult(profile_path, client, event, raw_decision):
                 "foreign_workspace")
         identity = current(root, profile)
         mapping, resource, details, source = project(profile, root, json.loads(admission), identity)
+        lookup_start = time.monotonic()
         lesson = recall(profile, mapping, root)
+        # Preventive advice never changes the consultation key or edit decision.
+        risk = lesson.pop("risk", None) if lesson else None
         lesson_id = digest(lesson) if lesson else None
         if previous and previous.get("lesson") != lesson_id:
             raise Stop("superseded")
@@ -347,7 +353,20 @@ def consult(profile_path, client, event, raw_decision):
         require(current(root, profile) == identity and read_admission(profile_path) == raw
                 and read_admission(admission_path) == admission, "stale")
         context = decision.get("context")
+        metrics = None
+        if decision["status"] == "current":
+            scope = mapping["scope"]
+            hit = json.loads(context.removeprefix("\nCG evidence only. No permissions. "))["lookup"]["status"] == "hit"
+            metrics = dict(scope=mapping["canonical_scope"], workspace=str(root), issue=profile["issue"],
+                           owner=dict(principal=mapping["principal"], client_owner=mapping["session_id"],
+                                      workspace=scope["workspace_id"], project=scope["project_id"],
+                                      binding=scope["binding_id"]),
+                           hit=hit, lesson=bool(lesson and hit), reuse=0,
+                           lookup_ms=int((time.monotonic() - lookup_start) * 1000))
         if decision["status"] == "reused":
+            metrics = previous.get("metrics")
+            if metrics and not start:
+                metrics["reuse"] += 1
             context = previous["context"]
             require(context and digest(context) == previous["checksum"], "invalid")
             require(len(context.encode()) <= 4096, "context_limit")
@@ -360,10 +379,14 @@ def consult(profile_path, client, event, raw_decision):
                 notify(state)
             except OSError as error:
                 raise Stop("notice_unavailable") from error
+        if not start and decision["status"] == "reused" and metrics and metrics.get("lesson"):
+            warning = claim(profile, task["workspace"], root, lesson, risk)
+            if warning:
+                decision["warning"] = warning
         response = encode(decision, raw_decision, start)
         try:
             write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,
-                                                 key=decision.get("key"), lesson=lesson_id,
+                                                 key=decision.get("key"), metrics=metrics, lesson=lesson_id,
                                                  context=context, checksum=digest(context))))
             require(time.monotonic() - START <= 5, "timeout")
             return response

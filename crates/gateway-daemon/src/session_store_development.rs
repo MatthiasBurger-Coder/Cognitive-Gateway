@@ -3,6 +3,18 @@ use super::*;
 use crate::{cognitive_store::verified_payload, development::IndependentVerifier};
 use gateway_application::sessions::development::*;
 
+#[path = "learning_status.rs"]
+mod status;
+pub(crate) use status::learning_status;
+
+// Separate journal kind keeps the signed source and legacy receipt format intact.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    failures: u64,
+    acknowledged: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -39,6 +51,20 @@ impl Entry {
             }
         }
     }
+}
+
+/// Validate the exact #480 journal under the caller's transaction lock.
+pub(super) fn linked_receipt(
+    raw: &str,
+    state: SessionState,
+) -> Result<(Receipt, Option<i64>), SessionError> {
+    let entry: Entry = serde_json::from_str(raw).map_err(|_| SessionError::StorageUnavailable)?;
+    let receipt = entry.receipt.ok_or(SessionError::Unavailable)?;
+    receipt.validate(state)?;
+    if entry.quarantined {
+        return Err(SessionError::StaleRevision);
+    }
+    Ok((receipt, entry.observed_at))
 }
 
 fn binding(task: &Assignment, current: &FencedSession) -> Result<SessionState, SessionError> {
@@ -142,17 +168,30 @@ impl PostgresSessionStore {
         }
         let kind = format!("development-v1-{}", receipt.key());
         let attempt = || {
-            self.store.inspect(&kind, |row| {
-                let entry: Entry = serde_json::from_str(row.ok_or(SessionError::Unavailable)?.0)
-                    .map_err(|_| SessionError::StorageUnavailable)?;
-                if entry.quarantined || entry.receipt.as_ref() != Some(&receipt) {
-                    return Err(SessionError::StaleRevision);
-                }
-                capture(
-                    &receipt,
-                    entry.observed_at.ok_or(SessionError::StaleRevision)?,
-                )
-            })
+            self.store.transact_locked(
+                &format!("capture-progress-v1-{}", receipt.key()),
+                &Progress::default(),
+                |progress, tx, _| -> Result<_, SessionError> {
+                    let row = tx.query_one(
+                        "SELECT payload,digest FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR SHARE",
+                        &[&task.scope.as_str(), &kind],
+                    ).map_err(|_| SessionError::StorageUnavailable)?;
+                    let entry: Entry = serde_json::from_str(verified_payload(&row)?.0)
+                        .map_err(|_| SessionError::StorageUnavailable)?;
+                    if entry.quarantined || entry.receipt.as_ref() != Some(&receipt) {
+                        return Err(SessionError::StaleRevision);
+                    }
+                    // Capture commits independently. A crash here can lose this
+                    // acknowledgement, never the durable admission decision.
+                    let result = capture(&receipt, entry.observed_at.ok_or(SessionError::StaleRevision)?);
+                    if result.is_ok() {
+                        progress.acknowledged = true;
+                    } else {
+                        progress.failures = progress.failures.saturating_add(1);
+                    }
+                    Ok(result)
+                },
+            )?
         };
         match attempt() {
             Err(SessionError::StorageUnavailable) => attempt()?,
@@ -175,14 +214,12 @@ impl PostgresSessionStore {
         let state = binding(task, &current)?;
         let kind = format!("development-v1-{}", task.key()?);
         self.store.inspect(&kind, |row| {
-            let entry: Entry = serde_json::from_str(row.ok_or(SessionError::Unavailable)?.0)
-                .map_err(|_| SessionError::StorageUnavailable)?;
-            let receipt = entry.receipt.ok_or(SessionError::Unavailable)?;
-            receipt.validate(state)?;
-            if entry.quarantined || receipt.assignment() != task {
+            let (receipt, observed_at) =
+                linked_receipt(row.ok_or(SessionError::Unavailable)?.0, state)?;
+            if receipt.assignment() != task {
                 return Err(SessionError::StaleRevision);
             }
-            Ok((receipt, entry.observed_at))
+            Ok((receipt, observed_at))
         })
     }
 }

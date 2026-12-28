@@ -10,10 +10,15 @@ mod observation_audit;
 use observation_audit::ObservationPolicyAudit;
 #[path = "session_store_development.rs"]
 mod development_evidence;
-pub(crate) use development_evidence::now_seconds;
+pub(crate) use development_evidence::{learning_status, now_seconds};
 #[path = "session_store_retention.rs"]
 mod retention;
 use retention::Lookup;
+#[path = "session_store_handoff.rs"]
+pub(crate) mod handoff;
+
+#[path = "session_store_attempts.rs"]
+mod repair_attempts;
 
 const MAX_SESSIONS: usize = 64;
 const MAX_ENTRIES: usize = 4096;

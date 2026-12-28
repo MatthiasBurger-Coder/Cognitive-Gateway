@@ -2,6 +2,9 @@ use super::*;
 use crate::development::tests::assignment;
 use gateway_application::sessions::development::*;
 
+#[path = "session_store_attempt_tests.rs"]
+mod repair_attempts;
+
 struct Source(u64);
 impl ChangeVerifier for Source {
     fn observe(&self, _: &Assignment) -> Result<Checks, SessionError> {
@@ -119,6 +122,15 @@ fn postgres_development_stops_survive_archive_without_success() {
             .verify_and_capture(&task, &Source(0), |_, _| panic!("stopped session captured"))
             .unwrap();
         assert_eq!(receipt.outcome(), outcome);
+        let status = learning_status(
+            &std::env::var("CG_COGNITIVE_TEST_DATABASE").unwrap(),
+            &task,
+            Some(60),
+            Some(1),
+            now_seconds().unwrap(),
+        );
+        assert_eq!(status["status"], "zero_eligible");
+        assert!(status["alert"].is_null());
         assert!(receipt.checks().is_none());
         #[cfg(unix)]
         verify_stopped_profile(&receipt);
@@ -284,6 +296,8 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         trusted_file::create_private(&path, definition.to_string().as_bytes()).unwrap();
         path
     };
+    let status = |when, window| learning_status(&database, &task, Some(60), window, when);
+    assert_eq!(status(now_seconds().unwrap(), Some(1))["status"], "idle");
     let counts = || {
         let row = repo
             .database()
@@ -298,6 +312,16 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         (row.get::<_, i64>(0), row.get::<_, i64>(1))
     };
     assert_eq!(counts(), (0, 0));
+    // A healthy verifier with no consumer at all. No failure event is needed.
+    repo.assess_development(&task, &Source(3)).unwrap();
+    let completion = repo.captured_development(&task).unwrap().1.unwrap();
+    let waiting = status(completion + 9, Some(10));
+    assert_eq!(waiting["status"], "awaiting_capture");
+    assert!(waiting["alert"].is_null());
+    let stopped = status(completion + 10, Some(10));
+    assert_eq!(stopped["status"], "capture_stalled");
+    assert_eq!(stopped["alert"], status(completion + 11, Some(10))["alert"]);
+    assert_eq!(status(completion - 1, Some(1))["status"], "unknown");
     for (name, issuer, retention, expected) in [
         (
             "missing",
@@ -367,6 +391,172 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
     );
     assert_eq!(tries.get(), 2);
     assert_eq!(counts(), (0, 0));
+    let t = observed.get();
+    for window in [Some(0), None] {
+        let missing = status(t + 20, window);
+        assert_eq!(missing["status"], "unknown");
+        assert!(missing["alert"].is_null());
+    }
+    let before = status(t + 9, Some(10));
+    assert_eq!(before["status"], "capture_failed");
+    assert!(before["alert"].is_null());
+    let stuck = status(t + 10, Some(10));
+    assert_eq!(stuck["status"], "capture_stalled");
+    assert_eq!(stuck["alert"]["stage"], "capture");
+    assert_eq!(stuck["alert"], status(t + 11, Some(10))["alert"]);
+    assert_eq!(stuck["counts"]["verified"], 1);
+    assert_eq!(stuck["counts"]["captured"], 0);
+    assert_eq!(stuck["counts"]["capture_failures"], 10);
+    assert_eq!(stuck["last_progress"], t);
+    assert_eq!(stuck["last_verified_revision"], 2);
+    let disabled = learning_status(&database, &task, None, Some(1), t + 20);
+    assert_eq!(disabled["status"], "capture_disabled");
+    assert!(disabled["alert"].is_null());
+    let read_only = format!("{database} options='-c default_transaction_read_only=on'");
+    assert_eq!(
+        learning_status(&read_only, &task, Some(60), Some(1), t + 20)["status"],
+        "writes_denied"
+    );
+    if let Ok(admin) = std::env::var("CG_TEST_ADMIN_DATABASE") {
+        assert_eq!(
+            learning_status(&admin, &task, Some(60), Some(1), t + 20)["status"],
+            "wrong_schema"
+        );
+    }
+    let outage = learning_status(
+        "host=127.0.0.1 port=1 sslmode=disable",
+        &task,
+        Some(60),
+        Some(1),
+        t + 20,
+    );
+    assert_eq!(outage["status"], "store_unavailable");
+    assert!(outage["counts"].is_null());
+    let mut foreign_task = task.clone();
+    foreign_task.owner.workspace = WorkspaceId::new("other").unwrap();
+    assert_eq!(
+        learning_status(&database, &foreign_task, Some(60), Some(1), t + 20)["status"],
+        "idle"
+    );
+
+    let turn = root.join("turn");
+    let profile = root.join("operator");
+    let metrics = json!({"issue":"#480","scope":task.scope,"workspace":root,"owner":task.owner,
+        "hit":true,"lookup_ms":37,"lesson":true,"reuse":2});
+    let config = json!({"database":database,"account":task.reader_account,"verifier_app":task.verifier_app,
+        "token":"private-token","git":"/missing","curl":"/missing","workspace":root,"checkout":root.join("other"),
+        "assignment":task,"capture_admission":path,"consultation_receipt":turn});
+    trusted_file::create_private(
+        &turn,
+        json!({"metrics":metrics,"context":"private prompt/code"})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    trusted_file::create_private(&profile, config.to_string().as_bytes()).unwrap();
+    let probe = || {
+        let report = crate::development::status_profile(&profile, Some(1)).unwrap();
+        let data = report.to_string();
+        for secret in [
+            "private-token",
+            "private prompt",
+            "password",
+            root.to_str().unwrap(),
+            task.scope.as_str(),
+        ] {
+            assert!(!data.contains(secret));
+        }
+        if let Some(binary) = std::env::var_os("CG_485_STATUS_BIN") {
+            let output = std::process::Command::new(binary)
+                .arg("--status")
+                .arg(&profile)
+                .arg("1")
+                .output()
+                .unwrap();
+            assert!(output.status.success() && output.stderr.is_empty());
+            let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(actual, report);
+        }
+        report
+    };
+    let report = probe();
+    assert_eq!(report["status"], "capture_stalled");
+    assert_eq!(
+        report["lookup"],
+        json!({"lookups":1,"hits":1,"hit_rate":1,"lookup_ms":37,
+        "reuse":2,"lessons_presented":1})
+    );
+    let mut unrelated = metrics.clone();
+    let record = root.join("decision");
+    let grants = root.join("grants");
+    let receipt = "b".repeat(64);
+    let decision = "c".repeat(64);
+    let item = json!({"recommendation":"d".repeat(64),"source":"e".repeat(64),"revision":"f".repeat(64),"presentation":"1".repeat(64)});
+    let record_value = json!({"task":task.key().unwrap(),"decision":decision,"receipt":receipt,"client":"pi",
+        "observations":[item,item,{"recommendation":"2".repeat(64),"source":"e".repeat(64),"revision":"f".repeat(64),"presentation":"3".repeat(64)}],
+        "changes":[{"decision":decision,"presentation":"1".repeat(64),"evidence":"4".repeat(64),"applied":true}]});
+    let mut permission = json!({"task":task.key().unwrap(),"decision":decision,"expires_at":now_seconds().unwrap()+1000,
+        "display":true,"export":true,"references":(["d","e","f","1","2","3","4"].map(|v|v.repeat(64)))});
+    trusted_file::create_private(&record, record_value.to_string().as_bytes()).unwrap();
+    trusted_file::create_private(&grants, permission.to_string().as_bytes()).unwrap();
+    let mut selected = config.clone();
+    selected["decision_record"] = json!(record);
+    selected["decision_grants"] = json!(grants);
+    fs::write(&profile, selected.to_string()).unwrap();
+    fs::write(
+        &turn,
+        json!({"metrics":metrics,"key":receipt,"context":"private prompt"}).to_string(),
+    )
+    .unwrap();
+    let read_decision = |export| crate::development::decision_profile(&profile, export);
+    let view = read_decision(false).unwrap();
+    assert_eq!(view["presented"], 2);
+    assert_eq!(view["contributions"][0]["influence"], "unknown");
+    assert_eq!(view["contributions"][1]["influence"], "applied");
+    assert!(!view.to_string().contains("private"));
+    if let Some(binary) = std::env::var_os("CG_485_STATUS_BIN") {
+        for flag in ["--explain", "--export-decision"] {
+            let out = std::process::Command::new(&binary)
+                .arg(flag)
+                .arg(&profile)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+                view
+            );
+        }
+    }
+    let mut rejected = record_value.clone();
+    rejected["client"] = json!("codex");
+    rejected["changes"][0]["applied"] = json!(false);
+    fs::write(&record, rejected.to_string()).unwrap();
+    assert_eq!(
+        read_decision(false).unwrap()["contributions"][1]["influence"],
+        "rejected"
+    );
+    let mut no_match = metrics.clone();
+    no_match["hit"] = json!(false);
+    no_match["lesson"] = json!(false);
+    fs::write(&turn, json!({"metrics":no_match,"key":receipt}).to_string()).unwrap();
+    assert_eq!(read_decision(false).unwrap()["lookup"], "no_match");
+    fs::write(&turn, "{}").unwrap();
+    assert_eq!(read_decision(false).unwrap()["lookup"], "unavailable");
+    fs::write(&turn, json!({"metrics":metrics,"key":receipt}).to_string()).unwrap();
+    permission["references"] = json!([]);
+    fs::write(&grants, permission.to_string()).unwrap();
+    let redacted = read_decision(true).unwrap();
+    assert_eq!(redacted["contributions"], json!([]));
+    assert!(!redacted.to_string().contains(&"e".repeat(64)));
+    permission["export"] = json!(false);
+    fs::write(&grants, permission.to_string()).unwrap();
+    assert_eq!(read_decision(true), Err(SessionError::AuthorityDenied));
+    fs::write(&profile, config.to_string()).unwrap();
+    unrelated["owner"]["project"] = json!("foreign");
+    fs::write(&turn, json!({"metrics":unrelated}).to_string()).unwrap();
+    assert!(probe()["lookup"].is_null());
+    assert_eq!(counts(), (0, 0));
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--exact")
         .arg(std::thread::current().name().unwrap())
@@ -375,6 +565,11 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         .unwrap();
     assert_eq!(child.status.code(), Some(81), "{child:?}");
     assert_eq!(counts(), (1, 1));
+    let lost = probe();
+    assert_eq!(lost["status"], "acknowledgement_unconfirmed");
+    assert_eq!(lost["counts"]["captured"], 1);
+    assert_eq!(lost["counts"]["pending"], 1);
+    assert!(lost["alert"].is_null());
     let first = observed.get();
     let replay = || {
         reconnect(&repo)
@@ -388,6 +583,13 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         let worker = s.spawn(replay);
         assert_eq!(replay(), worker.join().unwrap());
     });
+    assert_eq!(counts(), (1, 1));
+    let recovered = probe();
+    assert_eq!(recovered["status"], "pending_review");
+    assert_eq!(recovered["counts"]["capture_failures"], 10);
+    assert_eq!(recovered["memory_revision"], 1);
+    assert!(status(t + 20, Some(10))["alert"].is_null());
+    assert_eq!(probe(), recovered);
     assert_eq!(counts(), (1, 1));
     let attempts = Cell::new(0);
     let receipt = repo
@@ -447,6 +649,23 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         assert_eq!(insert(), worker.join().unwrap());
     });
     assert_eq!(memory.store().list(&second_task.scope).unwrap().len(), 1);
+    // Retain a legacy, undated verification without inventing capture progress.
+    let undated = named_task(&second, "legacy");
+    let receipt = second.assess_development(&undated, &Source(3)).unwrap();
+    second
+        .store
+        .transact(
+            &format!("development-v1-{}", receipt.key()),
+            &json!({}),
+            |entry| -> Result<_, SessionError> {
+                entry.as_object_mut().unwrap().remove("observed_at");
+                Ok(())
+            },
+        )
+        .unwrap();
+    let missing = learning_status(&database, &undated, Some(60), Some(1), t + 20);
+    assert_eq!(missing["status"], "unknown");
+    assert!(missing["alert"].is_null());
     assert_eq!(counts(), (1, 1));
     fs::remove_dir_all(root).unwrap();
 }
@@ -561,6 +780,11 @@ print('200',end='')
         repo.verify_and_capture(task, &Source(3), |r, t| capture.record(r, t, now_seconds))
             .unwrap();
     }
+    repair_attempts::bind_repair(&repo, &tasks[1]);
+    let pair = json!({"worktree":format!("{:064x}",10),"failed":format!("{:064x}",1),
+        "repaired":format!("{:064x}",2),"risk":"missing_validation"});
+    config["mappings"][0]["sessions"]["experience_review"]["current_repairs"] =
+        json!({"second":pair});
     let invoke = |path: &std::path::Path, index: usize, decision: &str| {
         let root = workspace.to_str().unwrap();
         let (_, app) = admit_local(
@@ -642,6 +866,9 @@ print('200',end='')
             } else {
                 format!("{:x}", Sha256::digest(br#"["No push"]"#))
             };
+            if i == 1 {
+                statement["prevention"] = pair.clone();
+            }
             statement["lesson"] = json!({"module":"file","constraints_digest":constraints,
                 "test":tasks[i].jobs[0],"checks":[1,2,3]});
         }
@@ -689,7 +916,9 @@ print('200',end='')
             vec![original.clone()],
         );
         apply(1).unwrap();
-        let middle = installed(1)["lesson_reference"].clone();
+        let second = installed(1);
+        assert_eq!(second["lesson"]["risk"], "missing_validation");
+        let middle = second["lesson_reference"].clone();
         review(&mut config, 2, "Validate", Value::Null, vec![middle]);
         apply(2).unwrap();
         sign(&mut config, 3, "Validate", Value::Null);
@@ -810,6 +1039,14 @@ print('200',end='')
         if i == 1 {
             let single = installed(i);
             assert_eq!(single["lesson"]["run"], "run-second");
+            assert_eq!(single["lesson"]["risk"], "missing_validation");
+            let mut revoked = config.clone();
+            revoked["mappings"][0]["sessions"]["experience_review"]["current_repairs"] = json!({});
+            std::fs::write(&path, revoked.to_string()).unwrap();
+            let suppressed = installed(i);
+            assert!(suppressed["lesson"].get("risk").is_none());
+            assert_eq!(suppressed["lesson"]["run"], "run-second");
+            std::fs::write(&path, config.to_string()).unwrap();
             assert_eq!(single["lesson"]["add_test"]["checks"], json!([1, 2, 3]));
             recall(true);
             let mut disabled = config.clone();
@@ -830,6 +1067,16 @@ print('200',end='')
     apply(0).unwrap();
     assert_eq!(inspect(0)["eligible"], false);
     assert_eq!(installed(1)["eligible"], true);
+    let status = learning_status(
+        &database,
+        &tasks[1],
+        Some(600),
+        Some(1),
+        now_seconds().unwrap(),
+    );
+    assert_eq!(status["curation"], "Validated");
+    assert_eq!(status["counts"]["reviewed"], 1);
+    assert!(status["alert"].is_null());
     assert_eq!(installed(1)["lesson"]["revision"], 2);
     recall(true);
     let count = |table: &str| {

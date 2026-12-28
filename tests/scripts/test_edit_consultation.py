@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from edit_notice import WARNING, notices
 from project_snapshot import digest
+from regression_warning import observe
 from lesson_reuse import Trial, compare_decisions
 BRIDGE = ROOT / "scripts/edit_consultation.py"
 TARGET = "crates/gateway-mini/src/lib.rs"
@@ -95,6 +96,11 @@ class Consultation(unittest.TestCase):
         self.assertIn("crates/gateway-mini/tests", hit["context"])
         self.assertEqual(self.invoke(), hit)
         self.assertEqual(self.tool(), dict(status="reused", key=hit["key"]))
+        metrics = json.loads(next(self.base.glob("turn-*")).read_bytes())["metrics"]
+        self.assertTrue(metrics["hit"])
+        self.assertEqual(metrics["reuse"], 1)
+        self.assertTrue(0 <= metrics["lookup_ms"] <= 5000)
+        self.assertNotIn("private prompt", str(metrics))
         git(self.root, "switch", "-qc", "another")
         self.assertNotEqual(self.tool()["key"], hit["key"])
         self.assertIn("missing_turn", self.tool(2, turn_id="foreign"))
@@ -114,7 +120,7 @@ class Consultation(unittest.TestCase):
                     self.assertIn(reason, self.invoke(2))
                 self.assertFalse(list(self.base.glob("turn-*")))
 
-    def test_lesson_rechecked_before_cached_edit(self):
+    def lesson_fixture(self):
         # Substitute only the operator response. PostgreSQL coverage owns the signature.
         (self.base / "cg-mcp").symlink_to(self.profile["mcp"])
         operator = self.base / "cg-local"
@@ -132,6 +138,61 @@ print(pathlib.Path(__file__).with_name("response").read_text())
                           checks=[1, 2, 3], constraints_digest=digest(["No push"])))
         report = dict(eligible=True, conflicts=[], lesson=lesson,
                       target=dict(session="first", revision=2, scope=lesson["scope"], snapshot="snapshot"))
+        return response, pin, lesson, report
+
+    def test_warning_is_advisory_once_per_shared_risk_generation(self):
+        response, pin, lesson, report = self.lesson_fixture()
+        self.profile.update(mcp=str(self.base / "cg-mcp"), recall=pin, constraints=["No push"],
+                            warning_directory=str(self.base))
+        lesson["id"] = "lesson-" + "a" * 64
+        write(self.config, self.profile)
+        write(response, dict(status="ok", result=report))
+        self.invoke()
+        self.assertNotIn("warning", self.tool())
+        lesson["risk"] = "missing_validation"
+        write(response, dict(status="ok", result=report))
+        # The same generation can be withdrawn independently of the ordinary lesson.
+        self.assertNotIn("Regression risk", str(self.invoke()))
+        self.assertEqual(list(self.base.glob("warning-*")), [])
+        first = self.tool()
+        self.assertEqual(first["status"], "reused")
+        self.assertIn("missing validation", first["warning"])
+        self.assertIn(lesson["id"], first["warning"])
+        self.assertIn(TARGET, first["warning"])
+        self.assertIn("test job", first["warning"])
+        record, = self.base.glob("warning-*")
+        receipt = json.loads(record.read_text())
+        self.assertEqual(receipt["effect"], "unknown")
+        observe(self.base, receipt["id"], "dismissed", "a" * 64)
+        with self.assertRaises(FileExistsError):
+            observe(self.base, receipt["id"], "changed_decision", "b" * 64)
+        self.assertNotIn("warning", self.tool())
+        self.assertNotIn("warning", self.tool())
+
+        self.profile.update(client="codex", version="0.180.0")
+        write(self.config, self.profile)
+        self.invoke()
+        self.assertNotIn("Regression risk", str(self.tool()))
+        lesson["id"] = "lesson-" + "b" * 64
+        write(response, dict(status="ok", result=report))
+        self.invoke(turn_id="new")
+        updated = self.tool(turn_id="new")
+        self.assertIn("Regression risk", updated["systemMessage"])
+        self.assertNotIn("hookSpecificOutput", updated)
+        self.assertEqual(len(list(self.base.glob("warning-*"))), 2)
+        self.assertNotIn("Regression risk", str(self.tool(turn_id="new")))
+
+        # A similar change under different constraints must not trigger the warning.
+        self.profile["constraints"] = ["Different"]
+        write(self.config, self.profile)
+        lesson["id"] = "lesson-" + "c" * 64
+        write(response, dict(status="ok", result=report))
+        self.invoke(turn_id="safe")
+        self.assertNotIn("Regression risk", str(self.tool(turn_id="safe")))
+        self.assertEqual(len(list(self.base.glob("warning-*"))), 2)
+
+    def test_lesson_rechecked_before_cached_edit(self):
+        response, pin, lesson, report = self.lesson_fixture()
         for client, version in (("pi", "1.10.0"), ("codex", "0.180.0")):
             with self.subTest(client=client):
                 self.profile.update(client=client, version=version, mcp=str(self.base / "cg-mcp"),
