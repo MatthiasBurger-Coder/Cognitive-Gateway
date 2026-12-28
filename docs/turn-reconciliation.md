@@ -5,8 +5,9 @@ submission before sending it. Keep the host ledger outside CG. Collect
 receiver events separately. In particular a missing callback must leave
 an unmatched ledger entry. For opt-out observe externally only.
 
-Run `python3 -B scripts/reconcile_turns.py ledger.json < receiver.json`.
-Both files are arrays. The [fixture](../tests/scripts/test_reconcile_turns.py)
+Run `python3 -B scripts/reconcile_turns.py < observations.json`.
+The operator supplies one object containing the independently recorded
+arrays `ledger` and `receiver`. The [fixture](../tests/scripts/test_reconcile_turns.py)
 shows the required cases and ordering. The matrix pins Codex 0.180.0
 and Pi 1.10.0 on Windows, WSL and Compose. Codex uses exec and Pi
 needs interactive, queued and print coverage. Record unsupported modes

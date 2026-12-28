@@ -36,6 +36,55 @@ def sequence(value):
     return value
 
 
+def validate_marker(entry, event, outcome, markers):
+    if outcome == "delivered":
+        marker = opaque(entry["marker"])
+        check(marker not in markers and marker == opaque(event["marker"]))
+        markers.add(marker)
+    else:
+        check("marker" not in event)
+        if outcome == "degraded":
+            check(entry["policy"] == "advisory" and event["warned"] is True)
+
+
+def disposition(entry, events, mode, counts, bindings, markers, failed):
+    case, turn = entry["case"], entry["turn"]
+    check(len(events) == 1)
+    event = events[0]
+    check(opaque(event["binding"]) == opaque(entry["binding"]))
+    check(event["binding"] not in bindings)
+    bindings.add(event["binding"])
+    start, deadline = sequence(entry["submitted"]), sequence(entry["deadline"])
+    check(start < deadline)
+    outcome = RESULTS[event["status"]]
+    if case in FAULTS:
+        check(outcome == "blocked" and event["reason"] == case)
+    else:
+        check(outcome != "blocked" and ("marker" in entry) == (outcome == "delivered"))
+    if case in {"disabled", "over_limit"}:
+        check("dispatch" not in event)
+        dispatch = start
+    else:
+        dispatch = sequence(event["dispatch"])
+        check(start < dispatch <= deadline)
+        counts["attempted"] += 1
+    decision = sequence(event["decision"])
+    check(dispatch < decision)
+    if outcome == "blocked":
+        check(not {"solver", "delivery", "marker"}.intersection(event))
+        check(decision < sequence(event["stop"]))
+        failed[turn] = (mode, event["stop"])
+    else:
+        check("stop" not in event)
+        check(decision < sequence(event["delivery"]) < sequence(event["solver"]) <= deadline)
+        validate_marker(entry, event, outcome, markers)
+        if case == "recovery":
+            previous_mode, stopped = failed[entry["after"]]
+            check(previous_mode == mode and stopped < start and outcome == "delivered")
+            del failed[entry["after"]]
+    counts[outcome] += 1
+
+
 def reconcile(ledger, observations):
     counts = Counter(dict.fromkeys(["attempted", "excluded", "invalid", "unexpected",
                                     *RESULTS.values()], 0))
@@ -61,47 +110,7 @@ def reconcile(ledger, observations):
                 counts["excluded"] += 1
                 check(not events)
             else:
-                check(len(events) == 1)
-                event = events[0]
-                check(opaque(event["binding"]) == opaque(entry["binding"]))
-                check(event["binding"] not in bindings)
-                bindings.add(event["binding"])
-                start, deadline = sequence(entry["submitted"]), sequence(entry["deadline"])
-                check(start < deadline)
-                outcome = RESULTS[event["status"]]
-                if case in FAULTS:
-                    check(outcome == "blocked" and event["reason"] == case)
-                else:
-                    check(outcome != "blocked" and ("marker" in entry) == (outcome == "delivered"))
-                if case in {"disabled", "over_limit"}:
-                    check("dispatch" not in event)
-                    dispatch = start
-                else:
-                    dispatch = sequence(event["dispatch"])
-                    check(start < dispatch <= deadline)
-                    counts["attempted"] += 1
-                decision = sequence(event["decision"])
-                check(dispatch < decision)
-                if outcome == "blocked":
-                    check(not {"solver", "delivery", "marker"}.intersection(event))
-                    check(decision < sequence(event["stop"]))
-                    failed[turn] = (mode, event["stop"])
-                else:
-                    check("stop" not in event)
-                    check(decision < sequence(event["delivery"]) < sequence(event["solver"]) <= deadline)
-                    if outcome == "delivered":
-                        marker = opaque(entry["marker"])
-                        check(marker not in markers and marker == opaque(event["marker"]))
-                        markers.add(marker)
-                    else:
-                        check("marker" not in event)
-                        if outcome == "degraded":
-                            check(entry["policy"] == "advisory" and event["warned"] is True)
-                    if case == "recovery":
-                        previous_mode, stopped = failed[entry["after"]]
-                        check(previous_mode == mode and stopped < start and outcome == "delivered")
-                        del failed[entry["after"]]
-                counts[outcome] += 1
+                disposition(entry, events, mode, counts, bindings, markers, failed)
             cases.setdefault(mode, set()).add(case)
         except (KeyError, TypeError, ValueError):
             counts["invalid"] += 1
@@ -115,8 +124,9 @@ def reconcile(ledger, observations):
 
 if __name__ == "__main__":
     try:
-        with open(sys.argv[1], encoding="utf-8") as source:
-            result = reconcile(json.load(source), json.load(sys.stdin))
+        payload = json.load(sys.stdin)
+        check(set(payload) == {"ledger", "receiver"})
+        result = reconcile(payload["ledger"], payload["receiver"])
         print(json.dumps(result, sort_keys=True))
         sys.exit(0 if result["reconciled"] else 1)
     except (OSError, KeyError, ValueError, TypeError, IndexError, RecursionError):
