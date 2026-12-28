@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from transfer_pilot import reconcile
+from transfer_pilot import assess, reconcile
 
 
 def fixture():
@@ -26,6 +26,81 @@ def fixture():
                 target=dict(task, issue=3, pr=4, client="codex", session="b" * 64,
                             checkout="d" * 64, task=ref, retrieved=ref, applied=ref),
                 timeline={key: dict(sequence=i, proof=f"{i:064x}") for i, key in enumerate(keys)})
+
+
+def assessment():
+    pilot = fixture()
+    a, b = pilot["source"], pilot["target"]
+    a["revision"] = "d" * 64
+    a["scope"] = b["scope"] = "1" * 64
+
+    def binding(task):
+        return {key: task[key] for key in ("issue", "pr", "revision", "session", "owner", "scope")}
+
+    source = dict(binding(a), paths=["e" * 64], constraints="f" * 64)
+    target = dict(binding(b), paths=["e" * 64], constraints="f" * 64)
+    link = dict(module="e" * 64, constraints="f" * 64, source=binding(a), target=binding(b),
+                lesson=a["lesson"], retrieval=pilot["timeline"]["retrieval"]["proof"],
+                decision=pilot["timeline"]["decision"]["proof"],
+                assisted=pilot["pair"]["assisted"]["retrieval"],
+                applied=pilot["pair"]["assisted"]["decision"])
+    return dict(version="transfer-check-v1", source=source, target=target,
+                provenance="inspect-experience", pilot=pilot, consultation=link)
+
+
+class Assessment(unittest.TestCase):
+    def test_partial_and_complete(self):
+        data = assessment()
+        self.assertEqual(assess(data)["status"], "attestations_consistent")
+        del data["consultation"]
+        self.assertEqual(assess(data)["status"], "awaiting_evidence")
+        del data["pilot"]
+        self.assertEqual(assess(data)["status"], "awaiting_evidence")
+
+    def test_original_pair_and_manual_controls(self):
+        for origin in ("project_fact", "manual"):
+            data = assessment()
+            data["provenance"] = origin
+            data["target"].update(paths=["0" * 64], session=None)
+            report = assess(data)
+            self.assertEqual(report["status"], "blocked")
+            self.assertTrue({"module_mismatch", "missing_session", "unsupported_origin"}
+                            <= set(report["reasons"]))
+            self.assertNotIn("0" * 64, str(report))
+
+    def test_mutations_fail_closed(self):
+        for section, field, value in (
+            ("source", "owner", "0" * 64), ("target", "session", "a" * 64),
+            ("source", "constraints", "0" * 64), ("target", "revision", "0" * 64),
+            ("target", "paths", ["e" * 64, "f" * 64]), ("source", "paths", []),
+            ("target", "issue", True), ("target", "pr", 17),
+            ("source", "scope", "2" * 64), ("target", "constraints", None),
+        ):
+            with self.subTest(section=section, field=field):
+                data = assessment()
+                data[section][field] = value
+                self.assertEqual(assess(data)["status"], "blocked")
+        for key in assessment()["consultation"]:
+            with self.subTest(link=key):
+                data = assessment()
+                data["consultation"][key] = "0" * 64
+                self.assertEqual(assess(data)["status"], "blocked")
+        data = assessment()
+        data["pilot"]["target"]["applied"] = "0" * 64
+        self.assertEqual(assess(data)["status"], "blocked")
+
+    def test_swapped_stale_and_unchanged(self):
+        data = assessment()
+        link = data["consultation"]
+        link["source"], link["target"] = link["target"], link["source"]
+        self.assertEqual(assess(data)["status"], "blocked")
+        data = assessment()
+        data["pilot"]["source"]["checkouts_current"] = False
+        self.assertEqual(assess(data)["status"], "blocked")
+        data = assessment()
+        pair = data["pilot"]["pair"]
+        pair["control"]["decision"] = pair["assisted"]["decision"]
+        self.assertEqual(assess(data)["reasons"], ["unchanged_decision"])
 
 
 class Transfer(unittest.TestCase):
