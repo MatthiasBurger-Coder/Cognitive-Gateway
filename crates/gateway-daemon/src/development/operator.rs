@@ -3,6 +3,8 @@ use super::*;
 use crate::{cognitive_store::CognitiveStore, session_store::PostgresSessionStore, trusted_file};
 use serde::Deserialize;
 use std::{io::Read, path::Path};
+mod decision;
+pub use decision::decision_profile;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +20,8 @@ struct Profile {
     assignment: Assignment,
     capture_admission: Option<PathBuf>,
     consultation_receipt: Option<PathBuf>,
+    decision_record: Option<PathBuf>,
+    decision_grants: Option<PathBuf>,
 }
 
 impl Profile {
@@ -149,8 +153,12 @@ fn lookup(profile: &Profile) -> Option<Value> {
 
 /// Inspect one authorized assignment without verifying, capturing or calling GitHub.
 pub fn status_profile(path: &Path, window: Option<u64>) -> Result<Value> {
-    use crate::{local_sessions::development_capture::Capture, session_store};
     let profile = read_profile(path)?;
+    status(&profile, window)
+}
+
+fn status(profile: &Profile, window: Option<u64>) -> Result<Value> {
+    use crate::{local_sessions::development_capture::Capture, session_store};
     let task = &profile.assignment;
     task.validate()?;
     if profile.account != task.reader_account
@@ -178,6 +186,6 @@ pub fn status_profile(path: &Path, window: Option<u64>) -> Result<Value> {
         window,
         session_store::now_seconds()?,
     );
-    report["lookup"] = lookup(&profile).unwrap_or(Value::Null);
+    report["lookup"] = lookup(profile).unwrap_or(Value::Null);
     Ok(report)
 }
