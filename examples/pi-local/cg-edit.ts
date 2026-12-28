@@ -10,7 +10,7 @@ export default function cgEdit(pi: ExtensionAPI) {
   const session = randomUUID();
   let turn: string | undefined;
 
-  function consult(cwd: string, event: object) {
+  function consult(cwd: string, event: object, warn?: (message: string) => void) {
     if (!bridge || !profile || !isAbsolute(bridge) || !isAbsolute(profile)) {
       throw new Error("Missing CG adapter configuration");
     }
@@ -21,6 +21,9 @@ export default function cgEdit(pi: ExtensionAPI) {
     });
     if (result.status !== 0 || result.error) throw new Error("CG consultation failed");
     const reply = JSON.parse(result.stdout);
+    if (typeof reply.warning === "string" && warn) {
+      try { warn(reply.warning); } catch { /* Optional display cannot veto the edit. */ }
+    }
     if (reply.status === "current" && typeof reply.context === "string") return reply.context;
     if (reply.status === "disabled" || reply.status === "reused") return "";
     if (reply.status === "unassisted") return null;
@@ -47,7 +50,7 @@ export default function cgEdit(pi: ExtensionAPI) {
       try {
         const context = consult(ctx.cwd, {
           hook_event_name: "PreToolUse", tool_name: event.toolName, tool_input: event.input,
-        });
+        }, message => ctx.ui.notify(message, "warning"));
         if (context === null) ctx.ui.notify("CG unavailable. Continuing unassisted.", "warning");
         if (context) return { block: true, reason: context };
         return;

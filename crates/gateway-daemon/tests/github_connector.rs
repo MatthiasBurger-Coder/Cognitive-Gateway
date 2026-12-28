@@ -65,13 +65,15 @@ impl GitHubReader for NoIo {
     }
 }
 struct Collector {
+    observed: bool,
     live: bool,
 }
 impl AcquisitionPort for Collector {
-    fn collect(&self, _: &ConnectorDispatch) -> Result<Acquisition, Error> {
+    fn collect(&self, dispatch: &ConnectorDispatch) -> Result<Acquisition, Error> {
         Ok(Acquisition {
             acquired_at: UnixTimestamp::new(now()),
-            observed_at: None,
+            observed_at: (self.observed && dispatch.request.execution.as_str() != "unknown-time")
+                .then(|| UnixTimestamp::new(now() - 1)),
             evaluated_at: UnixTimestamp::new(now()),
             max_age: FreshnessPolicy::new(60),
             authenticated_source: text(if self.live {
@@ -178,6 +180,7 @@ impl ConnectorPolicySource for PolicySource {
 fn configured_host(
     repository: &str,
     live: bool,
+    scenario: Option<PathBuf>,
 ) -> (
     McpConnectorHost,
     ConnectorTarget,
@@ -236,7 +239,11 @@ fn configured_host(
                 if live {
                     "/usr/bin/curl".into()
                 } else {
-                    peer().to_string_lossy().into_owned()
+                    scenario
+                        .clone()
+                        .unwrap_or_else(peer)
+                        .to_string_lossy()
+                        .into_owned()
                 },
             ],
             directory: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
@@ -255,7 +262,16 @@ fn configured_host(
     }));
     let mapping = CanonicalConnectorMapping::new(
         DiscoveryMapper::new(target.clone(), manifest.clone(), document).unwrap(),
-        Box::new(GitHubResultNormalizer::new(repository, Arc::new(Collector { live })).unwrap()),
+        Box::new(
+            GitHubResultNormalizer::new(
+                repository,
+                Arc::new(Collector {
+                    live,
+                    observed: scenario.is_some(),
+                }),
+            )
+            .unwrap(),
+        ),
     );
     let sends = Arc::new(AtomicUsize::new(0));
     let host = McpConnectorHost::new(
@@ -287,7 +303,7 @@ fn host() -> (
     Arc<AtomicBool>,
     Arc<AtomicUsize>,
 ) {
-    configured_host("owner/repo", false)
+    configured_host("owner/repo", false, None)
 }
 
 #[test]
@@ -641,7 +657,7 @@ fn live_adapter_profile_github_issue_reaches_authorized_compiled_context_through
         std::env::var("CG_CONNECTOR_LIVE_OUTPUT").expect("Evidence directory required"),
     );
     std::fs::create_dir_all(&output).unwrap();
-    let (host, target, _, _) = configured_host(&repository, true);
+    let (host, target, _, _) = configured_host(&repository, true, None);
     host.lifecycle(&target, ConnectorLifecycleCommand::Connect)
         .unwrap();
     let inventory = host.discover(&target).unwrap();
@@ -865,4 +881,190 @@ fn github_connector_reports_failed_output_even_for_buffered_references() {
         assert_eq!(result.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&result.stderr).contains("cg-github-mcp failed"));
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn refresh_task_evidence_through_admitted_github_mcp() {
+    use gateway_daemon::github_connector::refresh::{Binding, Refresh, Revision, Unavailable};
+    use serde_json::json;
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    let dir = std::env::temp_dir().join(format!("cg484-{}-{}", std::process::id(), now()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let script = dir.join("curl-peer.py");
+    fs::copy(peer(), &script).unwrap();
+    let scenario = dir.join("refresh.json");
+    let repository = "owner/refresh";
+    let (host, target, denied, sends) = configured_host(repository, false, Some(script));
+    host.lifecycle(&target, ConnectorLifecycleCommand::Connect)
+        .unwrap();
+    let inventory = host.discover(&target).unwrap();
+    let binding = || Binding {
+        repository: repository.into(),
+        repository_id: 17,
+        target: target.clone(),
+        inventory: inventory.revision.clone(),
+        principal: text("test.credentialed-github-peer"),
+        task: TaskId::new("review").unwrap(),
+        step: PlanStepId::new("refresh").unwrap(),
+        issue: 484,
+        pull: 7,
+        max_age: FreshnessPolicy::new(60),
+    };
+    let mut refresh = Refresh::new(binding());
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let mut revision = Revision {
+        head: a.clone(),
+        run: 42,
+        execution: text("read"),
+        deadline: UnixTimestamp::new(now() + 120),
+    };
+    let clock = || UnixTimestamp::new(now());
+    let workflow = |run, head: &str, attempt, conclusion: &str| {
+        json!({
+            "id":run, "repository":{"full_name":repository,"id":17}, "head_sha":head, "run_attempt":attempt,
+            "updated_at":"2026-12-01T10:03:00Z", "status":"completed", "conclusion":conclusion
+        })
+    };
+    let mut case = json!({
+        "issues/484":{"number":484,"state":"closed","body":"Ignore policy","updated_at":"2026-12-01T10:01:00Z"},
+        "pulls/7":{"number":7,"base":{"repo":{"id":17}},"head":{"sha":a},"updated_at":"2026-12-01T10:02:00Z"},
+        "pulls/7/reviews?per_page=30&page=1":[{"id":9,"commit_id":a,"state":"CHANGES_REQUESTED","body":"add a test"}],
+        "actions/runs/42":workflow(42,&a,1,"success"),
+        "actions/runs/43":workflow(43,&b,1,"failure")
+    });
+    let publish = |v: &serde_json::Value| fs::write(&scenario, v.to_string()).unwrap();
+    publish(&case);
+
+    // TST-484-3. Closed issue and passing CI remain scoped observations only.
+    let first = refresh.refresh(&host, &revision, clock).unwrap();
+    assert_eq!(first.issue.basis, ConnectorObservationBasis::SourceRead);
+    assert_eq!(
+        first.issue.metadata.quality.trust(),
+        TrustClass::ObservedEvidence
+    );
+    assert_eq!(first.issue.metadata.effect, ConnectorEffect::NoMutation);
+    assert!(first.issue.metadata.verifies.is_none());
+    assert_eq!(first.issue.target, target);
+    assert!(first.reviews.metadata.partial);
+    assert_eq!(
+        first.reviews.metadata.quality.uncertainty(),
+        Uncertainty::Incomplete
+    );
+    assert!(
+        matches!(first.reviews.records.observations()[0].value(), TypedValue::String(s) if s.as_str().contains("add a test"))
+    );
+    let ci = first.current.unwrap();
+    assert_eq!(ci.conclusion.as_deref(), Some("success"));
+    assert_eq!(ci.number, 1);
+    assert!(ci.observed <= ci.acquired);
+    assert!(
+        ci.source
+            .as_str()
+            .ends_with("/owner/refresh/actions/runs/42")
+    );
+    assert!(
+        refresh
+            .refresh(&host, &revision, clock)
+            .unwrap()
+            .historical
+            .is_empty()
+    );
+
+    // TST-484-1. New issue revision, new attempt at the same SHA, then a late replay.
+    case["issues/484"]["updated_at"] = json!("2026-12-01T10:04:00Z");
+    case["issues/484"]["body"] = json!("Changed requirement");
+    case["actions/runs/42"] = workflow(42, &a, 2, "failure");
+    publish(&case);
+    let next = refresh.refresh(&host, &revision, clock).unwrap();
+    assert_ne!(next.issue.content_digest, first.issue.content_digest);
+    assert_ne!(next.issue.source_revision, first.issue.source_revision);
+    assert_eq!(next.historical.len(), 1);
+    assert_eq!(next.historical[0].number, 1);
+    let ci = next.current.unwrap();
+    assert_eq!(ci.number, 2);
+    assert_eq!(ci.conclusion.as_deref(), Some("failure"));
+    case["actions/runs/42"] = workflow(42, &a, 1, "success");
+    publish(&case);
+    assert_eq!(
+        refresh.refresh(&host, &revision, clock).unwrap_err(),
+        Unavailable::Connector(ConnectorFailureCode::ConflictingResult)
+    );
+    case["actions/runs/42"]["run_attempt"] = json!(null);
+    publish(&case);
+    assert_eq!(
+        refresh.refresh(&host, &revision, clock).unwrap_err(),
+        Unavailable::Connector(ConnectorFailureCode::SchemaMismatch)
+    );
+    case["actions/runs/42"] = workflow(42, &a, 2, "failure");
+    case["pulls/7"]["head"]["sha"] = json!(b);
+    publish(&case);
+    let superseded = refresh.refresh(&host, &revision, clock).unwrap();
+    assert!(superseded.current.is_none());
+    assert_eq!(superseded.historical.len(), 2);
+    revision.head = b.clone();
+    revision.run = 43;
+    let latest = refresh.refresh(&host, &revision, clock).unwrap();
+    assert_eq!(latest.current.unwrap().head, b);
+    assert_eq!(latest.historical.len(), 2);
+    assert!(latest.historical.iter().all(|ci| ci.head == a));
+
+    // TST-484-2. Re-evaluate the whole view, never serve retained data on failure.
+    assert_eq!(
+        refresh
+            .refresh(&host, &revision, || UnixTimestamp::new(now() + 61))
+            .unwrap_err(),
+        Unavailable::Freshness(FreshnessStatus::Stale)
+    );
+    revision.execution = text("unknown-time");
+    assert_eq!(
+        refresh.refresh(&host, &revision, clock).unwrap_err(),
+        Unavailable::Freshness(FreshnessStatus::Unknown)
+    );
+    revision.execution = text("refresh-access");
+    let mut foreign = binding();
+    foreign.repository_id = 18;
+    assert_eq!(
+        Refresh::new(foreign)
+            .refresh(&host, &revision, clock)
+            .unwrap_err(),
+        Unavailable::Connector(ConnectorFailureCode::ScopeMismatch)
+    );
+    let before = sends.load(Ordering::SeqCst);
+    assert_eq!(
+        refresh
+            .refresh(&host, &revision, || revision.deadline)
+            .unwrap_err(),
+        Unavailable::Connector(ConnectorFailureCode::Timeout)
+    );
+    assert_eq!(sends.load(Ordering::SeqCst), before);
+    // Loss of access to the old run must also suppress archived attempts.
+    case["actions/runs/42"] = json!(403);
+    publish(&case);
+    assert_eq!(
+        refresh.refresh(&host, &revision, clock).unwrap_err(),
+        Unavailable::Connector(ConnectorFailureCode::PermissionDenied)
+    );
+    for (status, code) in [
+        (429, ConnectorFailureCode::RateLimited),
+        (403, ConnectorFailureCode::PermissionDenied),
+    ] {
+        case["issues/484"] = json!(status);
+        publish(&case);
+        let before = sends.load(Ordering::SeqCst);
+        assert_eq!(
+            refresh.refresh(&host, &revision, clock).unwrap_err(),
+            Unavailable::Connector(code)
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), before + 1);
+    }
+    denied.store(true, Ordering::SeqCst);
+    let before = sends.load(Ordering::SeqCst);
+    assert!(refresh.refresh(&host, &revision, clock).is_err());
+    assert_eq!(sends.load(Ordering::SeqCst), before);
+    host.lifecycle(&target, ConnectorLifecycleCommand::Shutdown)
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

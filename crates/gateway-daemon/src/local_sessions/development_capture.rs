@@ -24,6 +24,13 @@ impl Capture<'_> {
         &self,
         task: &gateway_application::sessions::development::Assignment,
     ) -> Result<u32, SessionError> {
+        self.admit(task).map(|(seconds, _)| seconds)
+    }
+
+    fn admit(
+        &self,
+        task: &gateway_application::sessions::development::Assignment,
+    ) -> Result<(u32, std::fs::File), SessionError> {
         let path = |p: &Path| {
             if !p.is_absolute() {
                 return Err(SessionError::InvalidInput);
@@ -57,7 +64,8 @@ impl Capture<'_> {
         if read(&path(&config.store_file)?, 4096)?.trim() != self.database.trim() {
             return Err(SessionError::ScopeDenied);
         }
-        Ok(retention)
+        let guard = super::erasure::guard(&config.store_file, task.scope.as_str(), &task.owner)?;
+        Ok((retention, guard))
     }
 
     pub(crate) fn record(
@@ -70,7 +78,7 @@ impl Capture<'_> {
             return Err(SessionError::InvalidState);
         }
         let task = receipt.assignment();
-        let retention = self.retention(task)?;
+        let (retention, _guard) = self.admit(task)?;
         let evidence = content_reference(
             &format!("development-v1-{}", receipt.key()),
             &serde_json::to_vec(receipt).map_err(invalid_input)?,
