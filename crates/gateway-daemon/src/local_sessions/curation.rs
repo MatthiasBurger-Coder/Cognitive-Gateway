@@ -7,6 +7,7 @@ use crate::{
 use gateway_application::{
     experience_patterns::VerifiedExecution,
     memory::{MemoryAction, MemoryApplication, MemoryChange, MemoryStore},
+    sessions::attempts::AttemptRef,
 };
 use gateway_domain::{
     EvidenceId, FactId, ReferenceId, UnixTimestamp,
@@ -15,20 +16,27 @@ use gateway_domain::{
 };
 use sha2::{Digest, Sha256};
 
+mod dependencies;
+use dependencies::Dependency;
+
 type Result<T> = std::result::Result<T, SessionError>;
 
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
-    policy: ReferenceId,
-    reviewer: PrincipalId,
-    public_key: Vec<u8>,
+    pub(super) policy: ReferenceId,
+    pub(super) reviewer: PrincipalId,
+    pub(super) public_key: Vec<u8>,
+    pub(super) lifecycle: Option<super::erasure::Rules>,
+    pub(super) feedback: Option<super::feedback::Rules>,
     #[serde(default)]
     reviews: Vec<Signed>,
     #[serde(default)]
     development_profiles: std::collections::BTreeMap<String, PathBuf>,
     #[serde(default)]
     recall: bool,
+    #[serde(default)]
+    current_repairs: std::collections::BTreeMap<String, Prevention>,
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -49,6 +57,28 @@ struct Statement {
     // Omit absent lessons to preserve the bytes of pre-recall signatures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lesson: Option<Lesson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depends_on: Vec<Dependency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prevention: Option<Prevention>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Prevention {
+    worktree: AttemptRef,
+    failed: AttemptRef,
+    repaired: AttemptRef,
+    risk: Risk,
+}
+
+#[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Risk {
+    Compatibility,
+    IncorrectResult,
+    MissingValidation,
+    DataLoss,
 }
 
 #[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
@@ -77,30 +107,59 @@ impl Lesson {
     }
 }
 
-fn digest(value: &Value) -> String {
+pub(super) fn digest(value: &Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string()))
 }
 
 impl Policy {
+    pub(super) fn lessons(&self, owner: &OwnerBinding, scope: &str, id: &str) -> Vec<Value> {
+        let identity = digest(&json!(owner));
+        self.reviews
+            .iter()
+            .filter(|row| {
+                let target = &row.statement.target;
+                target["scope"] == scope
+                    && target["id"] == id
+                    && target["owner"] == identity
+                    && row.statement.lesson.is_some()
+                    && self.authenticate(owner, row).is_ok()
+            })
+            .map(|row| {
+                let s = &row.statement;
+                let warning = s.prevention.as_ref().map(|pair| &pair.risk);
+                let parents = s
+                    .depends_on
+                    .iter()
+                    .map(|d| digest(&json!(d)))
+                    .collect::<Vec<_>>();
+                json!({"lesson":s.lesson,"warning":warning,"parents":parents})
+            })
+            .collect()
+    }
+
     fn authenticate(&self, owner: &OwnerBinding, signed: &Signed) -> Result<ReferenceId> {
         let bytes = json!(signed.statement).to_string();
         if self.reviewer == owner.principal || self.public_key.len() != 32 {
             return Err(SessionError::AuthorityDenied);
         }
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let verifier = provider
-            .signature_verification_algorithms
-            .mapping
-            .iter()
-            .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ED25519)
-            .and_then(|(_, algorithms)| algorithms.first())
-            .ok_or(SessionError::AuthorityDenied)?;
-        verifier
-            .verify_signature(&self.public_key, bytes.as_bytes(), &signed.signature)
-            .map_err(|_| SessionError::AuthorityDenied)?;
+        verify_signature(&self.public_key, bytes.as_bytes(), &signed.signature)?;
         ReferenceId::new(format!("review-{}", digest(&json!(signed.statement))))
             .map_err(invalid_input)
     }
+}
+
+pub(super) fn verify_signature(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let verifier = provider
+        .signature_verification_algorithms
+        .mapping
+        .iter()
+        .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ED25519)
+        .and_then(|(_, algorithms)| algorithms.first())
+        .ok_or(SessionError::AuthorityDenied)?;
+    verifier
+        .verify_signature(public_key, message, signature)
+        .map_err(|_| SessionError::AuthorityDenied)
 }
 
 struct Service<'a> {
@@ -153,7 +212,7 @@ impl Service<'_> {
         })
     }
 
-    fn fresh(&self, c: &Candidate, statement: &Statement) -> Result<VerifiedExecution> {
+    fn fresh(&self, c: &Candidate, statement: &Statement) -> Result<(VerifiedExecution, bool)> {
         let r = &c.entry.record;
         let now = self.current()?;
         if now >= r.expires_at
@@ -203,19 +262,31 @@ impl Service<'_> {
             if stored != receipt || checked != c.entry {
                 return Err(SessionError::StaleRevision);
             }
-            return Ok(VerifiedExecution {
-                memory_id: r.id.clone(),
-                runtime: reference("development-session")?,
-                trace: r.source_snapshot.clone(),
-                evaluation: r.source_snapshot.clone(),
-                validation: reference("independent-development-verification")?,
-                label_basis: reference("verified-development-checks")?,
-                evidence: vec![EvidenceId::new(evidence.id().as_str()).map_err(invalid_input)?],
-                signals: vec![FingerprintSignal::Fact(
-                    FactId::new(expected).map_err(invalid_input)?,
-                )],
-                semantic_hint: None,
+            // The signed pair also needs current operator admission. Failure to
+            // confirm it withholds only the optional preventive warning.
+            let prevention = statement.prevention.as_ref().is_some_and(|pair| {
+                self.policy.current_repairs.get(c.session.as_str()) == Some(pair)
+                    && self
+                        .repo
+                        .confirmed_repair(task, &pair.worktree, &pair.failed, &pair.repaired)
+                        .unwrap_or(false)
             });
+            return Ok((
+                VerifiedExecution {
+                    memory_id: r.id.clone(),
+                    runtime: reference("development-session")?,
+                    trace: r.source_snapshot.clone(),
+                    evaluation: r.source_snapshot.clone(),
+                    validation: reference("independent-development-verification")?,
+                    label_basis: reference("verified-development-checks")?,
+                    evidence: vec![EvidenceId::new(evidence.id().as_str()).map_err(invalid_input)?],
+                    signals: vec![FingerprintSignal::Fact(
+                        FactId::new(expected).map_err(invalid_input)?,
+                    )],
+                    semantic_hint: None,
+                },
+                prevention,
+            ));
         }
         if statement.lesson.is_some() {
             return Err(SessionError::AuthorityDenied);
@@ -230,7 +301,7 @@ impl Service<'_> {
         )?;
         let evidence =
             serde_json::from_value(handoff["evidence"].clone()).map_err(invalid_input)?;
-        execution(&c.entry, &receipt, &evidence)
+        execution(&c.entry, &receipt, &evidence).map(|e| (e, false))
     }
 
     fn history(&self, c: &Candidate) -> Result<Vec<gateway_application::memory::CurationDecision>> {
@@ -288,7 +359,10 @@ impl Service<'_> {
             .ok_or(SessionError::AuthorityDenied)?;
         let reason = self.policy.authenticate(self.owner, signed)?;
         let s = &signed.statement;
-        if s.lesson.is_some() && s.action != MemoryAction::Validate {
+        if (s.lesson.is_some() && s.action != MemoryAction::Validate)
+            || (s.prevention.is_some() && s.lesson.is_none())
+            || (!s.depends_on.is_empty() && s.lesson.is_none())
+        {
             return Err(SessionError::InvalidInput);
         }
         let replay = self.history(c)?.last().is_some_and(|d| {
@@ -305,7 +379,8 @@ impl Service<'_> {
         let mut execution = None;
         match s.action {
             MemoryAction::Validate if c.entry.state == CurationState::Pending || replay => {
-                execution = Some(self.fresh(c, s)?);
+                self.check_support(c, s)?;
+                execution = Some(self.fresh(c, s)?.0);
             }
             MemoryAction::Reject | MemoryAction::Invalidate => {}
             MemoryAction::Supersede if !replay => {
@@ -320,10 +395,11 @@ impl Service<'_> {
                     || s.task != prior.task
                     || prior.alternative != s.alternative
                     || prior.alternative == other.alternative
-                    || !self.registered(&peer, self.fresh(&peer, other)?)?
+                    || !self.registered(&peer, self.fresh(&peer, other)?.0)?
                 {
                     return Err(SessionError::AuthorityDenied);
                 }
+                self.check_support(&peer, other)?;
                 let mut store = PostgresMemoryStore::from_pool(self.repo.database())
                     .map_err(|_| SessionError::StorageUnavailable)?;
                 store.reviewing = true;
@@ -375,25 +451,16 @@ impl Service<'_> {
 }
 
 impl Service<'_> {
-    fn inspect(&self, c: &Candidate, key: &str) -> Result<Value> {
-        let mut result = json!({"target":c.target,"superseded_by":c.entry.superseded_by,"state":format!("{:?}",c.entry.state),"eligible":false,
-            "validation":c.entry.record.validation,"label_basis":c.entry.record.label_basis,
-            "decisions":self.history(c)?,"denied":self.repo.review_denials(key,None)?,"conflicts":[]});
-        if c.entry.state != CurationState::Validated {
-            return Ok(result);
-        }
-        let Ok(approval) = self.approved(c) else {
-            return Ok(result);
-        };
-        let Ok(execution) = self.fresh(c, approval) else {
-            return Ok(result);
-        };
-        let scope = &c.entry.record.scope;
-        let entries = self.memory.store().list(scope).map_err(memory_error)?;
+    fn conflicts(
+        &self,
+        c: &Candidate,
+        approval: &Statement,
+        entries: &[MemoryEntry],
+    ) -> Result<(Vec<Value>, bool)> {
         let mut conflicts = vec![];
         let mut ambiguous = false;
         let now = self.current()?;
-        for entry in &entries {
+        for entry in entries {
             if entry.record.id == c.entry.record.id
                 || !entry.record.id.as_str().starts_with("experience-")
                 || entry.state != CurationState::Validated
@@ -406,7 +473,7 @@ impl Service<'_> {
                 s.statement.target["id"] == json!(entry.record.id)
                     && s.statement.action == MemoryAction::Validate
             }) else {
-                return Ok(result);
+                return Err(SessionError::AuthorityDenied);
             };
             let session = serde_json::from_value(signed.statement.target["session"].clone())
                 .map_err(invalid_input)?;
@@ -427,11 +494,40 @@ impl Service<'_> {
                 conflicts.push(json!({"peer_verified":fresh,"task":approval.task,"policy":self.policy.policy,"alternatives":[approval.alternative,other.alternative],"evidence":[c.target,peer.target]}));
             }
         }
+        Ok((conflicts, ambiguous))
+    }
+
+    fn inspect(&self, c: &Candidate, key: &str) -> Result<Value> {
+        let mut result = json!({"target":c.target,"superseded_by":c.entry.superseded_by,"state":format!("{:?}",c.entry.state),"eligible":false,
+            "validation":c.entry.record.validation,"label_basis":c.entry.record.label_basis,
+            "decisions":self.history(c)?,"denied":self.repo.review_denials(key,None)?,"conflicts":[]});
+        if c.entry.state != CurationState::Validated {
+            return Ok(result);
+        }
+        let Ok(approval) = self.approved(c) else {
+            return Ok(result);
+        };
+        let Ok((execution, prevention)) = self.fresh(c, approval) else {
+            return Ok(result);
+        };
+        let scope = &c.entry.record.scope;
+        let entries = self.memory.store().list(scope).map_err(memory_error)?;
+        let Ok((conflicts, ambiguous)) = self.conflicts(c, approval, &entries) else {
+            result["reason"] = json!("MEMORY_UNCERTAIN");
+            return Ok(result);
+        };
+        if let Err(error) = self.supported(c, approval, &entries) {
+            result["dependency_error"] = json!(error.code());
+            return Ok(result);
+        }
         let eligible = conflicts.is_empty() && self.registered(c, execution)?;
         if !entries.contains(&c.entry)
             || self.memory.store().list(scope).map_err(memory_error)? != entries
-            || !c.entry.is_current(self.current()?)
         {
+            return Err(SessionError::StaleRevision);
+        }
+        let at = self.current()?;
+        if at >= c.entry.record.expires_at || !c.entry.is_current(at) {
             return Err(SessionError::StaleRevision);
         }
         result["conflicts"] = json!(conflicts);
@@ -441,14 +537,19 @@ impl Service<'_> {
             && !ambiguous
             && let Some(lesson) = &approval.lesson
         {
+            let reference = self.lesson_reference(c, approval)?;
+            result["lesson_reference"] = json!(reference);
             result["lesson"] = json!({
-                "id": format!("lesson-{}", digest(&json!(approval))),
+                "id": reference.lesson,
                 "source": approval.task, "revision": c.entry.revision,
                 "run": c.entry.record.id.as_str().strip_prefix("experience-"),
                 "policy": self.policy.policy, "scope": scope,
                 "validation": c.entry.record.validation, "evidence": c.entry.record.source_snapshot,
                 "add_test": lesson
             });
+            if prevention && let Some(pair) = &approval.prevention {
+                result["lesson"]["risk"] = json!(pair.risk);
+            }
         }
         Ok(result)
     }
@@ -466,6 +567,8 @@ pub(super) fn operate(
         .sessions
         .ok_or(SessionError::AuthorityDenied)?;
     let checkpoint = repo.load(owner, session)?.checkpoint;
+    let _guard =
+        super::erasure::guard(&config.store_file, checkpoint.goal.scope().as_str(), owner)?;
     let key = format!("review-denied-{}", digest(&json!([owner, session])));
     let mut store = PostgresMemoryStore::from_pool(repo.database())
         .map_err(|_| SessionError::StorageUnavailable)?;

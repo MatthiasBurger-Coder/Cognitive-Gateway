@@ -8,7 +8,9 @@ mod boundary_tests;
 mod curation;
 mod definition_json;
 pub(crate) mod development_capture;
+pub mod erasure;
 mod experience;
+pub mod feedback;
 mod observed_goal;
 mod semantic_artifact;
 mod semantics;
@@ -103,6 +105,8 @@ pub(crate) struct SessionAdmission {
     semantic_clarification: Option<semantics::SemanticAdmission>,
     #[serde(default)]
     experience_review: Option<curation::Policy>,
+    #[serde(default)]
+    handoff: Option<crate::session_store::handoff::Plan>,
     experience_retention_seconds: Option<u32>,
     #[serde(default)]
     observed_goal_runtime: Option<observed_goal::definitions::ReadonlyRuntimeAdmission>,
@@ -400,6 +404,29 @@ impl LocalApplication {
         let owner = host.owner()?;
         host.issuer(&owner, issuer)?;
         let repository = host.access.selected_repository(&admitted)?;
+        if matches!(
+            decision,
+            "checkpoint-development" | "resume-development" | "forget-development"
+        ) {
+            if expected.is_some() || issuer != &owner.principal {
+                return Err(SessionError::AuthorityDenied);
+            }
+            let plan = admitted
+                .sessions
+                .and_then(|s| s.handoff)
+                .ok_or(SessionError::AuthorityDenied)?;
+            let result =
+                repository.handoff(&owner, session, decision, &host.access.repository, &plan)?;
+            host.issuer(&owner, issuer)?;
+            let current = host.current()?;
+            host.access.selected_repository(&current)?;
+            if current.sessions.and_then(|s| s.handoff).as_ref() != Some(&plan)
+                || !security::credential_free(&result)
+            {
+                return Err(SessionError::AuthorityDenied);
+            }
+            return Ok(result);
+        }
         if matches!(
             decision,
             "inspect-before"

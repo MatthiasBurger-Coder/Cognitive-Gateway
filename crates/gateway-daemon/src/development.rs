@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, path::PathBuf, process::Command};
 mod operator;
 pub(crate) use operator::review_profile;
-pub use operator::{status_profile, verify_profile};
+pub use operator::{decision_profile, status_profile, verify_profile};
 
 type Result<T> = std::result::Result<T, SessionError>;
 const STALE: SessionError = SessionError::StaleRevision;
@@ -19,7 +19,7 @@ pub struct Checkout {
 }
 
 impl Checkout {
-    fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+    pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
         if !self.root.is_absolute() || !self.git.is_absolute() {
             return Err(SessionError::InvalidInput);
         }

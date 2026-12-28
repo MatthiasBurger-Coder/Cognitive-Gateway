@@ -2,6 +2,9 @@ use super::*;
 use crate::development::tests::assignment;
 use gateway_application::sessions::development::*;
 
+#[path = "session_store_attempt_tests.rs"]
+mod repair_attempts;
+
 struct Source(u64);
 impl ChangeVerifier for Source {
     fn observe(&self, _: &Assignment) -> Result<Checks, SessionError> {
@@ -484,6 +487,72 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         "reuse":2,"lessons_presented":1})
     );
     let mut unrelated = metrics.clone();
+    let record = root.join("decision");
+    let grants = root.join("grants");
+    let receipt = "b".repeat(64);
+    let decision = "c".repeat(64);
+    let item = json!({"recommendation":"d".repeat(64),"source":"e".repeat(64),"revision":"f".repeat(64),"presentation":"1".repeat(64)});
+    let record_value = json!({"task":task.key().unwrap(),"decision":decision,"receipt":receipt,"client":"pi",
+        "observations":[item,item,{"recommendation":"2".repeat(64),"source":"e".repeat(64),"revision":"f".repeat(64),"presentation":"3".repeat(64)}],
+        "changes":[{"decision":decision,"presentation":"1".repeat(64),"evidence":"4".repeat(64),"applied":true}]});
+    let mut permission = json!({"task":task.key().unwrap(),"decision":decision,"expires_at":now_seconds().unwrap()+1000,
+        "display":true,"export":true,"references":(["d","e","f","1","2","3","4"].map(|v|v.repeat(64)))});
+    trusted_file::create_private(&record, record_value.to_string().as_bytes()).unwrap();
+    trusted_file::create_private(&grants, permission.to_string().as_bytes()).unwrap();
+    let mut selected = config.clone();
+    selected["decision_record"] = json!(record);
+    selected["decision_grants"] = json!(grants);
+    fs::write(&profile, selected.to_string()).unwrap();
+    fs::write(
+        &turn,
+        json!({"metrics":metrics,"key":receipt,"context":"private prompt"}).to_string(),
+    )
+    .unwrap();
+    let read_decision = |export| crate::development::decision_profile(&profile, export);
+    let view = read_decision(false).unwrap();
+    assert_eq!(view["presented"], 2);
+    assert_eq!(view["contributions"][0]["influence"], "unknown");
+    assert_eq!(view["contributions"][1]["influence"], "applied");
+    assert!(!view.to_string().contains("private"));
+    if let Some(binary) = std::env::var_os("CG_485_STATUS_BIN") {
+        for flag in ["--explain", "--export-decision"] {
+            let out = std::process::Command::new(&binary)
+                .arg(flag)
+                .arg(&profile)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+                view
+            );
+        }
+    }
+    let mut rejected = record_value.clone();
+    rejected["client"] = json!("codex");
+    rejected["changes"][0]["applied"] = json!(false);
+    fs::write(&record, rejected.to_string()).unwrap();
+    assert_eq!(
+        read_decision(false).unwrap()["contributions"][1]["influence"],
+        "rejected"
+    );
+    let mut no_match = metrics.clone();
+    no_match["hit"] = json!(false);
+    no_match["lesson"] = json!(false);
+    fs::write(&turn, json!({"metrics":no_match,"key":receipt}).to_string()).unwrap();
+    assert_eq!(read_decision(false).unwrap()["lookup"], "no_match");
+    fs::write(&turn, "{}").unwrap();
+    assert_eq!(read_decision(false).unwrap()["lookup"], "unavailable");
+    fs::write(&turn, json!({"metrics":metrics,"key":receipt}).to_string()).unwrap();
+    permission["references"] = json!([]);
+    fs::write(&grants, permission.to_string()).unwrap();
+    let redacted = read_decision(true).unwrap();
+    assert_eq!(redacted["contributions"], json!([]));
+    assert!(!redacted.to_string().contains(&"e".repeat(64)));
+    permission["export"] = json!(false);
+    fs::write(&grants, permission.to_string()).unwrap();
+    assert_eq!(read_decision(true), Err(SessionError::AuthorityDenied));
+    fs::write(&profile, config.to_string()).unwrap();
     unrelated["owner"]["project"] = json!("foreign");
     fs::write(&turn, json!({"metrics":unrelated}).to_string()).unwrap();
     assert!(probe()["lookup"].is_null());
@@ -604,6 +673,26 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
 #[cfg(unix)]
 #[test]
 fn postgres_development_review_conflict_restart_and_supersession() {
+    review_fixture(false, false)
+}
+
+#[cfg(unix)]
+#[test]
+fn postgres_development_lesson_dependencies_survive_restart() {
+    review_fixture(true, false)
+}
+
+#[cfg(unix)]
+#[test]
+fn postgres_development_learning_erasure() {
+    // Requires the separately installed operator and publication binaries.
+    if std::env::var("CG_TEST_ERASURE").as_deref() == Ok("1") {
+        review_fixture(true, true);
+    }
+}
+
+#[cfg(unix)]
+fn review_fixture(chain: bool, erase: bool) {
     use crate::{
         codex_workspace::admit_local, local_sessions::development_capture::Capture, trusted_file,
     };
@@ -646,7 +735,8 @@ print('200',end='')
     .unwrap();
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut profiles = json!({});
-    let tasks=["first","second","third","fourth"].map(|name|{
+    let names = ["first", "second", "third", "fourth", "replacement"];
+    let tasks: Vec<_> = names.into_iter().take(if chain {5} else {4}).map(|name|{
         let mut t=named_task(&repo,name);
         t.base=git.base.clone();
         t.head=git.head.clone();
@@ -659,7 +749,7 @@ print('200',end='')
         trusted_file::create_private(&profile,value.to_string().as_bytes()).unwrap();
         profiles[name]=json!(profile);
         t
-    });
+    }).collect();
     let task = &tasks[0];
     let db = root.join("store");
     trusted_file::create_private(&db, database.as_bytes()).unwrap();
@@ -699,6 +789,11 @@ print('200',end='')
         repo.verify_and_capture(task, &Source(3), |r, t| capture.record(r, t, now_seconds))
             .unwrap();
     }
+    repair_attempts::bind_repair(&repo, &tasks[1]);
+    let pair = json!({"worktree":format!("{:064x}",10),"failed":format!("{:064x}",1),
+        "repaired":format!("{:064x}",2),"risk":"missing_validation"});
+    config["mappings"][0]["sessions"]["experience_review"]["current_repairs"] =
+        json!({"second":pair});
     let invoke = |path: &std::path::Path, index: usize, decision: &str| {
         let root = workspace.to_str().unwrap();
         let (_, app) = admit_local(
@@ -763,11 +858,26 @@ print('200',end='')
     };
     let inspect = |i| run(i, "inspect-experience").unwrap();
     let apply = |i| run(i, "curate-experience");
-    let sign = |config: &mut Value, i: usize, action: &str, next: Value| {
-        let mut statement = json!({"target":inspect(i)["target"],"task":"github-11-480","alternative":tasks[i].session,"action":action,"successor":next});
-        if i == 1 && action == "Validate" {
+    let review = |config: &mut Value, i: usize, action: &str, next: Value, parents: Vec<Value>| {
+        let alternative = if chain {
+            "same-job"
+        } else {
+            tasks[i].session.as_str()
+        };
+        let mut statement = json!({"target":inspect(i)["target"],"task":"github-11-480","alternative":alternative,"action":action,"successor":next});
+        if !parents.is_empty() {
+            statement["depends_on"] = json!(parents);
+        }
+        if (chain || i == 1) && action == "Validate" {
             use sha2::{Digest, Sha256};
-            let constraints = format!("{:x}", Sha256::digest(br#"["No push"]"#));
+            let constraints = if chain && i != 1 {
+                format!("{:x}", Sha256::digest(format!("constraint-{i}")))
+            } else {
+                format!("{:x}", Sha256::digest(br#"["No push"]"#))
+            };
+            if i == 1 {
+                statement["prevention"] = pair.clone();
+            }
             statement["lesson"] = json!({"module":"file","constraints_digest":constraints,
                 "test":tasks[i].jobs[0],"checks":[1,2,3]});
         }
@@ -787,6 +897,210 @@ print('200',end='')
             .push(json!({"statement":statement,"signature":signature.stdout}));
         std::fs::write(&path, config.to_string()).unwrap();
     };
+    let sign = |config: &mut Value, i, action: &str, next| review(config, i, action, next, vec![]);
+    if chain {
+        // first -> second -> third, plus an independent control.
+        sign(&mut config, 0, "Validate", Value::Null);
+        apply(0).unwrap();
+        let original = installed(0)["lesson_reference"].clone();
+        assert_eq!(original["pin"]["revision"], 2);
+        let mut stale = original.clone();
+        stale["pin"]["eligibility_version"] = json!(999);
+        review(&mut config, 1, "Validate", Value::Null, vec![stale]);
+        assert_eq!(apply(1), Err(SessionError::StaleRevision));
+        let mut foreign = original.clone();
+        foreign["pin"]["scope"] = json!("foreign");
+        review(&mut config, 1, "Validate", Value::Null, vec![foreign]);
+        assert_eq!(apply(1), Err(SessionError::ScopeDenied));
+        let mut missing = original.clone();
+        missing["session"] = json!("missing-session");
+        review(&mut config, 1, "Validate", Value::Null, vec![missing]);
+        assert!(apply(1).is_err());
+        assert_eq!(inspect(1)["state"], "Pending");
+        review(
+            &mut config,
+            1,
+            "Validate",
+            Value::Null,
+            vec![original.clone()],
+        );
+        apply(1).unwrap();
+        let second = installed(1);
+        assert_eq!(second["lesson"]["risk"], "missing_validation");
+        let middle = second["lesson_reference"].clone();
+        review(&mut config, 2, "Validate", Value::Null, vec![middle]);
+        apply(2).unwrap();
+        sign(&mut config, 3, "Validate", Value::Null);
+        apply(3).unwrap();
+        assert!(installed(2)["lesson"].is_object());
+        if erase {
+            let other = repository().unwrap();
+            let control = named_task(&other, "first");
+            let mut unrelated = config.clone();
+            unrelated["mappings"][0]["canonical_scope"] = json!(control.scope);
+            let second = root.join("other");
+            trusted_file::create_private(&second, unrelated.to_string().as_bytes()).unwrap();
+            let other_capture = Capture {
+                admission: &second,
+                ..capture
+            };
+            other
+                .verify_and_capture(&control, &Source(3), |r, t| {
+                    other_capture.record(r, t, now_seconds)
+                })
+                .unwrap();
+            let phase = |name: &str| {
+                let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/scripts/learning_erasure.py");
+                assert!(
+                    Command::new("python3")
+                        .arg("-IB")
+                        .arg(script)
+                        .arg(&path)
+                        .arg(crate::local_sessions::qualification_bin_dir())
+                        .arg(name)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            let mut client = repo.database().get().unwrap();
+            let tables = ["cg_memory_entries", "cg_verified_executions"];
+            let backup = |client: &mut postgres::Client, scope: &str| {
+                tables.map(|table| {
+                    let sql = format!(
+                        "SELECT coalesce(json_agg(t ORDER BY row_to_json(t)::text)::text,'[]')
+                         FROM {table} t WHERE scope=$1"
+                    );
+                    client
+                        .query_one(&sql, &[&scope])
+                        .unwrap()
+                        .get::<_, String>(0)
+                })
+            };
+            let before = backup(&mut client, task.scope.as_str());
+            let retained = backup(&mut client, control.scope.as_str());
+            assert_ne!(retained[0], "[]");
+            phase("interrupt");
+            let denied = || {
+                assert!(run(1, "inspect-experience").is_err());
+                assert!(apply(1).is_err());
+                assert!(
+                    repo.verify_and_capture(task, &Source(3), |r, t| capture.record(
+                        r,
+                        t,
+                        now_seconds
+                    ))
+                    .is_err()
+                );
+            };
+            denied();
+            assert_eq!(backup(&mut client, task.scope.as_str()), before);
+            phase("resume");
+            assert_eq!(backup(&mut client, task.scope.as_str()), ["[]", "[]"]);
+            for (table, data) in tables.into_iter().zip(&before) {
+                let sql = format!(
+                    "INSERT INTO {table} SELECT * FROM
+                    json_populate_recordset(NULL::{table},$1::text::json)"
+                );
+                client.execute(&sql, &[data]).unwrap();
+            }
+            assert_eq!(backup(&mut client, task.scope.as_str()), before);
+            denied();
+            phase("restore");
+            denied();
+            assert_eq!(backup(&mut client, task.scope.as_str()), ["[]", "[]"]);
+            assert_eq!(backup(&mut client, control.scope.as_str()), retained);
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        recall(true);
+        let previous = root.join("previous");
+        trusted_file::create_private(&previous, config.to_string().as_bytes()).unwrap();
+        // Expire only the root in this disposable projection. Keep every
+        // signed approval and both descendants unchanged across a restart.
+        let mut client = repo.database().get().unwrap();
+        let id = original["pin"]["id"].as_str().unwrap();
+        let raw: String = client
+            .query_one(
+                "SELECT record_json FROM cg_memory_entries WHERE scope=$1 AND id=$2",
+                &[&task.scope.as_str(), &id],
+            )
+            .unwrap()
+            .get(0);
+        let mut expired = gateway_domain::memory::ExperienceRecord::from_json(&raw).unwrap();
+        let past = gateway_domain::UnixTimestamp::new(now_seconds().unwrap() - 1);
+        expired.valid_from = past;
+        expired.expires_at = past;
+        let mut set_record = |record: &str| {
+            assert_eq!(
+                client
+                    .execute(
+                        "UPDATE cg_memory_entries SET record_json=$3 WHERE scope=$1 AND id=$2",
+                        &[&task.scope.as_str(), &id, &record],
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        set_record(&expired.to_json().unwrap());
+        for i in [1, 2] {
+            let check = installed(i);
+            assert!(check["dependency_error"].is_string());
+            assert!(check.get("lesson").is_none());
+        }
+        assert!(installed(3)["lesson"].is_object());
+        set_record(&raw);
+
+        // Access to the root's independent evidence is withdrawn.
+        let mut restricted = config.clone();
+        restricted["mappings"][0]["sessions"]["experience_review"]["development_profiles"]
+            .as_object_mut()
+            .unwrap()
+            .remove("first");
+        std::fs::write(&path, restricted.to_string()).unwrap();
+        assert_eq!(installed(2)["dependency_error"], "CG_POLICY_DENIED");
+        assert!(installed(3)["lesson"].is_object());
+        std::fs::write(&path, config.to_string()).unwrap();
+        // A changed generation alone invalidates the signed parent pin.
+        client.execute(
+            "UPDATE cg_memory_entries SET eligibility_version=eligibility_version+1 WHERE scope=$1 AND id=$2",
+            &[&task.scope.as_str(), &id],
+        ).unwrap();
+        assert_eq!(installed(2)["dependency_error"], "CG_STALE_REVISION");
+        sign(&mut config, 0, "Invalidate", Value::Null);
+        apply(0).unwrap();
+        let revoked = installed(0);
+        assert_eq!(revoked["state"], "Invalidated");
+        assert_eq!(
+            revoked["target"]["snapshot"],
+            original["pin"]["source_snapshot"]
+        );
+        for i in [1, 2] {
+            let stale = installed(i);
+            assert_eq!(stale["state"], "Validated");
+            assert_eq!(stale["eligible"], false);
+            assert!(stale["dependency_error"].is_string());
+            assert!(stale.get("lesson").is_none());
+            assert!(stale.get("lesson_reference").is_none());
+            assert!(invoke(&previous, i, "curate-experience").is_err());
+            let replay = invoke(&previous, i, "inspect-experience").unwrap();
+            assert_eq!(replay["eligible"], false);
+            assert!(replay.get("lesson").is_none());
+        }
+        assert!(invoke(&previous, 0, "curate-experience").is_err());
+        recall(false);
+        assert!(installed(3)["lesson"].is_object());
+        // Fresh evidence requires its own independent review and cannot
+        // silently retarget existing descendants.
+        assert!(installed(4).get("lesson").is_none());
+        sign(&mut config, 4, "Validate", Value::Null);
+        apply(4).unwrap();
+        assert!(installed(4)["lesson"].is_object());
+        assert!(installed(2).get("lesson").is_none());
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     assert_eq!(
         run(0, "list-experience").unwrap()["pending"]
             .as_array()
@@ -815,6 +1129,14 @@ print('200',end='')
         if i == 1 {
             let single = installed(i);
             assert_eq!(single["lesson"]["run"], "run-second");
+            assert_eq!(single["lesson"]["risk"], "missing_validation");
+            let mut revoked = config.clone();
+            revoked["mappings"][0]["sessions"]["experience_review"]["current_repairs"] = json!({});
+            std::fs::write(&path, revoked.to_string()).unwrap();
+            let suppressed = installed(i);
+            assert!(suppressed["lesson"].get("risk").is_none());
+            assert_eq!(suppressed["lesson"]["run"], "run-second");
+            std::fs::write(&path, config.to_string()).unwrap();
             assert_eq!(single["lesson"]["add_test"]["checks"], json!([1, 2, 3]));
             recall(true);
             let mut disabled = config.clone();

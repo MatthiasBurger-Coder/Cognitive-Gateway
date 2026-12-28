@@ -16,6 +16,7 @@ START = time.monotonic()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from edit_notice import notify
+from regression_warning import claim
 from local_admission import read_admission, write_candidate
 from project_snapshot import Unavailable, canonical, clean_head, digest, git, projected_facts, reconcile, scope_key
 
@@ -265,6 +266,8 @@ def file_targets(event):
 def encode(result, raw_decision, start):
     if raw_decision:
         return 0, json.dumps(result)
+    if result.get("warning"):
+        return 0, json.dumps(dict(systemMessage=result["warning"]))
     if result["status"] == "unassisted":
         return 0, json.dumps(dict(systemMessage="CG unavailable. Continuing unassisted."))
     if result["status"] == "current":
@@ -329,6 +332,8 @@ def consult(profile_path, client, event, raw_decision):
         mapping, resource, details, source = project(profile, root, json.loads(admission), identity)
         lookup_start = time.monotonic()
         lesson = recall(profile, mapping, root)
+        # Preventive advice never changes the consultation key or edit decision.
+        risk = lesson.pop("risk", None) if lesson else None
         lesson_id = digest(lesson) if lesson else None
         if previous and previous.get("lesson") != lesson_id:
             raise Stop("superseded")
@@ -374,6 +379,10 @@ def consult(profile_path, client, event, raw_decision):
                 notify(state)
             except OSError as error:
                 raise Stop("notice_unavailable") from error
+        if not start and decision["status"] == "reused" and metrics and metrics.get("lesson"):
+            warning = claim(profile, task["workspace"], root, lesson, risk)
+            if warning:
+                decision["warning"] = warning
         response = encode(decision, raw_decision, start)
         try:
             write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,

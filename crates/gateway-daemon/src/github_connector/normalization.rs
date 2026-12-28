@@ -11,7 +11,7 @@ use gateway_application::connectors::*;
 use gateway_domain::*;
 use std::sync::Arc;
 
-struct NoIo;
+pub(super) struct NoIo;
 impl GitHubReader for NoIo {
     fn get(&self, _: &str) -> Result<Vec<u8>, Failure> {
         Err(Failure::Unavailable)
