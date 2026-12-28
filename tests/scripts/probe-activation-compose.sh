@@ -40,6 +40,9 @@ services:
       CG_PI_CLI: /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
     volumes:
       - ${ACT_ROOT}/scripts/client_activation.py:/probe/scripts/client_activation.py:ro
+      - ${ACT_ROOT}/scripts/project_snapshot.py:/probe/scripts/project_snapshot.py:ro
+      - ${ACT_ROOT}/scripts/workspace_discovery.py:/probe/scripts/workspace_discovery.py:ro
+      - ${ACT_ROOT}/scripts/local_admission.py:/probe/scripts/local_admission.py:ro
       - ${ACT_ROOT}/scripts/activation_hook.py:/probe/scripts/activation_hook.py:ro
       - ${ACT_ROOT}/scripts/activation_pi.ts:/probe/scripts/activation_pi.ts:ro
       - ${ACT_ROOT}/tests/scripts/test_client_activation.py:/probe/tests/scripts/test_client_activation.py:ro

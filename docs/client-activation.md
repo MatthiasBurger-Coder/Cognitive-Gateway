@@ -6,7 +6,7 @@ Use a reviewed release of the launcher from a trusted absolute path.
 Never resolve helpers through the workspace, its Git configuration or PATH.
 The operator supplies the trusted native Codex CLI 0.180.0 executable and
 [cg-edit](../crates/gateway-daemon/src/bin/cg-edit.rs) built from this release.
-No live user settings, provider credentials or project files are imported.
+Live user settings and provider credentials stay outside the profile.
 
 ## Trusted release
 
@@ -66,8 +66,38 @@ after updating one workspace's enabled flag. An excluded, untrusted or
 unknown directory produces disabled locally without launching the client
 or contacting CG. A disabled mandatory workspace cannot solve. An enabled
 non-Git directory gets a fresh session identity without a project binding.
-The launcher checks the directory and its direct Git marker only. It
-does not search parents, enumerate home contents or copy project data.
+Project grants cover subdirectories. Session grants match the exact
+directory only. [Workspace discovery](../scripts/workspace_discovery.py)
+requires a single containing mapping, including disabled mappings in the
+ambiguity check. A nested Git marker, an escaping symlink or a changed
+repository identity invalidates the match. Each linked worktree needs its
+own grant. The launcher checks only the path up to the admitted root and
+never searches home for repositories.
+
+## First use and revisits
+
+On Linux, enabling a trusted project also enables automatic local snapshot
+publication after successful activation, including the status command.
+After updating from the earlier registration format, reinstall the reviewed
+specification to pin the common Git directory. Keep the launcher beside
+workspace_discovery.py, project_snapshot.py and local_admission.py. The
+host uses /usr/bin/git and requires native private Linux storage.
+
+Read the project field of status or Session for the revision, opaque scope,
+Rust stack, modules, applicable dependency rule and suggested test commands.
+Each observation identifies the tracked source and Git blob. Test names
+describe possible commands only. Discovery never runs them. The
+[project snapshot](../scripts/project_snapshot.py) accepts clean, supported
+Gateway Cargo layouts. Unsupported layouts, dirty checkouts, unavailable
+storage and other platforms yield unknown. A session grant yields no project.
+Keep mandatory checks in force regardless of snapshot availability.
+
+Re-enter activation after each checkout or directory change. The new
+session reads only a matching snapshot and refreshes changed revisions.
+The private cg-project-snapshots directory beside the client registrations
+contains structural projections shared by identically admitted clients.
+Removing a registration leaves this cache intact. To discard it, close
+both clients and remove only that directory from the private profile.
 
 ## Diagnose and recover
 

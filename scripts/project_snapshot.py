@@ -1,10 +1,13 @@
 """Task-scoped Git facts. Persist only structural projections, never source text."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tomllib
 from typing import Protocol
@@ -20,13 +23,36 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+_system_git = ContextVar("system_git", default=False)
+
+
+@contextmanager
+def system_git():
+    """Limit automatic Linux discovery to the host Git and disposable environment."""
+    token = _system_git.set(True)
+    try:
+        yield
+    finally:
+        _system_git.reset(token)
+
+
 def git(repository, *args, stdin=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if _system_git.get():
+        executable = "/usr/bin/git"
+        env = dict(PATH="/usr/bin:/bin", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                   GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
+    else:
+        # Resolve relative PATH entries before entering the checkout.
+        git_path = shutil.which("git")
+        if not git_path:
+            raise FileNotFoundError("git")
+        executable = os.path.abspath(git_path)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_NO_LAZY_FETCH"] = "1"
     return subprocess.check_output(
-        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
-         "-c", "core.hooksPath=/dev/null", "-C", str(repository), *args],
-        env=env, input=stdin, stderr=subprocess.DEVNULL,
+        [executable, "--no-replace-objects", "-c", "core.fsmonitor=false",
+         "-c", "core.hooksPath=/dev/null", *args],
+        cwd=repository, env=env, input=stdin, stderr=subprocess.DEVNULL, timeout=10 if _system_git.get() else None,
     )
 
 
