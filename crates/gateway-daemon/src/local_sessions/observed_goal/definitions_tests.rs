@@ -234,6 +234,7 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         semantic_clarification: None,
         experience_retention_seconds: None,
         experience_review: None,
+        handoff: None,
         store_file: root.join("database-not-read"),
         intent,
         basis: None,

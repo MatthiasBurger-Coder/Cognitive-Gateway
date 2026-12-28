@@ -16,6 +16,9 @@ use gateway_domain::{
 };
 use sha2::{Digest, Sha256};
 
+mod dependencies;
+use dependencies::Dependency;
+
 type Result<T> = std::result::Result<T, SessionError>;
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -52,6 +55,8 @@ struct Statement {
     // Omit absent lessons to preserve the bytes of pre-recall signatures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lesson: Option<Lesson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depends_on: Vec<Dependency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prevention: Option<Prevention>,
 }
@@ -325,6 +330,7 @@ impl Service<'_> {
         let s = &signed.statement;
         if (s.lesson.is_some() && s.action != MemoryAction::Validate)
             || (s.prevention.is_some() && s.lesson.is_none())
+            || (!s.depends_on.is_empty() && s.lesson.is_none())
         {
             return Err(SessionError::InvalidInput);
         }
@@ -342,6 +348,7 @@ impl Service<'_> {
         let mut execution = None;
         match s.action {
             MemoryAction::Validate if c.entry.state == CurationState::Pending || replay => {
+                self.check_support(c, s)?;
                 execution = Some(self.fresh(c, s)?.0);
             }
             MemoryAction::Reject | MemoryAction::Invalidate => {}
@@ -361,6 +368,7 @@ impl Service<'_> {
                 {
                     return Err(SessionError::AuthorityDenied);
                 }
+                self.check_support(&peer, other)?;
                 let mut store = PostgresMemoryStore::from_pool(self.repo.database())
                     .map_err(|_| SessionError::StorageUnavailable)?;
                 store.reviewing = true;
@@ -412,25 +420,16 @@ impl Service<'_> {
 }
 
 impl Service<'_> {
-    fn inspect(&self, c: &Candidate, key: &str) -> Result<Value> {
-        let mut result = json!({"target":c.target,"superseded_by":c.entry.superseded_by,"state":format!("{:?}",c.entry.state),"eligible":false,
-            "validation":c.entry.record.validation,"label_basis":c.entry.record.label_basis,
-            "decisions":self.history(c)?,"denied":self.repo.review_denials(key,None)?,"conflicts":[]});
-        if c.entry.state != CurationState::Validated {
-            return Ok(result);
-        }
-        let Ok(approval) = self.approved(c) else {
-            return Ok(result);
-        };
-        let Ok((execution, prevention)) = self.fresh(c, approval) else {
-            return Ok(result);
-        };
-        let scope = &c.entry.record.scope;
-        let entries = self.memory.store().list(scope).map_err(memory_error)?;
+    fn conflicts(
+        &self,
+        c: &Candidate,
+        approval: &Statement,
+        entries: &[MemoryEntry],
+    ) -> Result<(Vec<Value>, bool)> {
         let mut conflicts = vec![];
         let mut ambiguous = false;
         let now = self.current()?;
-        for entry in &entries {
+        for entry in entries {
             if entry.record.id == c.entry.record.id
                 || !entry.record.id.as_str().starts_with("experience-")
                 || entry.state != CurationState::Validated
@@ -443,7 +442,7 @@ impl Service<'_> {
                 s.statement.target["id"] == json!(entry.record.id)
                     && s.statement.action == MemoryAction::Validate
             }) else {
-                return Ok(result);
+                return Err(SessionError::AuthorityDenied);
             };
             let session = serde_json::from_value(signed.statement.target["session"].clone())
                 .map_err(invalid_input)?;
@@ -464,11 +463,40 @@ impl Service<'_> {
                 conflicts.push(json!({"peer_verified":fresh,"task":approval.task,"policy":self.policy.policy,"alternatives":[approval.alternative,other.alternative],"evidence":[c.target,peer.target]}));
             }
         }
+        Ok((conflicts, ambiguous))
+    }
+
+    fn inspect(&self, c: &Candidate, key: &str) -> Result<Value> {
+        let mut result = json!({"target":c.target,"superseded_by":c.entry.superseded_by,"state":format!("{:?}",c.entry.state),"eligible":false,
+            "validation":c.entry.record.validation,"label_basis":c.entry.record.label_basis,
+            "decisions":self.history(c)?,"denied":self.repo.review_denials(key,None)?,"conflicts":[]});
+        if c.entry.state != CurationState::Validated {
+            return Ok(result);
+        }
+        let Ok(approval) = self.approved(c) else {
+            return Ok(result);
+        };
+        let Ok((execution, prevention)) = self.fresh(c, approval) else {
+            return Ok(result);
+        };
+        let scope = &c.entry.record.scope;
+        let entries = self.memory.store().list(scope).map_err(memory_error)?;
+        let Ok((conflicts, ambiguous)) = self.conflicts(c, approval, &entries) else {
+            result["reason"] = json!("MEMORY_UNCERTAIN");
+            return Ok(result);
+        };
+        if let Err(error) = self.supported(c, approval, &entries) {
+            result["dependency_error"] = json!(error.code());
+            return Ok(result);
+        }
         let eligible = conflicts.is_empty() && self.registered(c, execution)?;
         if !entries.contains(&c.entry)
             || self.memory.store().list(scope).map_err(memory_error)? != entries
-            || !c.entry.is_current(self.current()?)
         {
+            return Err(SessionError::StaleRevision);
+        }
+        let at = self.current()?;
+        if at >= c.entry.record.expires_at || !c.entry.is_current(at) {
             return Err(SessionError::StaleRevision);
         }
         result["conflicts"] = json!(conflicts);
@@ -478,8 +506,10 @@ impl Service<'_> {
             && !ambiguous
             && let Some(lesson) = &approval.lesson
         {
+            let reference = self.lesson_reference(c, approval)?;
+            result["lesson_reference"] = json!(reference);
             result["lesson"] = json!({
-                "id": format!("lesson-{}", digest(&json!(approval))),
+                "id": reference.lesson,
                 "source": approval.task, "revision": c.entry.revision,
                 "run": c.entry.record.id.as_str().strip_prefix("experience-"),
                 "policy": self.policy.policy, "scope": scope,
