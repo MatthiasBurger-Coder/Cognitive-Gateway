@@ -14,6 +14,8 @@ pub(crate) use development_evidence::{learning_status, now_seconds};
 #[path = "session_store_retention.rs"]
 mod retention;
 use retention::Lookup;
+#[path = "session_store_handoff.rs"]
+pub(crate) mod handoff;
 
 const MAX_SESSIONS: usize = 64;
 const MAX_ENTRIES: usize = 4096;
