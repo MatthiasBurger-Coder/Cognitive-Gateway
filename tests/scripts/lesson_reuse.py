@@ -64,6 +64,10 @@ if __name__ == "__main__":
         edit_consultation.worker = coverage_worker
 
     admission, binaries, expected = sys.argv[1:]
+    if os.environ.get("CG_TEST_PUBLICATION") == "1":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_lesson_publication import real_probe
+        real_probe(admission, binaries, expected == "true")
     mapping, = json.loads(Path(admission).read_bytes())["mappings"]
     root = Path(mapping["repository"])
     for client, version in (("pi", "1.10.0"), ("codex", "0.180.0")):
