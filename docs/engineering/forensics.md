@@ -149,6 +149,33 @@ the POSIX observer was skipped. The existing native hook suite reported
 19 errors and one failure involving POSIX APIs and permissions. Installed
 host behavior and protected external effects remain unqualified.
 
+## Hosted qualification of the replacement
+
+The [first coverage run after formatting](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/52352357920)
+for [PR #648](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/pull/648)
+at `bd598665e91f723c6b02643720691559209bd9e9` failed two gates.
+The [subprocess tests](../../crates/gateway-daemon/tests/local_mcp.rs)
+now check invalid launcher combinations and distinguish matching,
+foreign, malformed and absent assignments. A rejected assignment must
+leave the trace unbound. The test checks that the request canary stays
+out of the private mirror.
+
+The [replacement run](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/actions/runs/52361858594)
+at `e5a21549bc3041f9806efa82fa97a41fd513d28d` passed Rust stable,
+all four quality shards, the aggregate and RC1. The foundation and
+application artifacts report the following covered lines.
+
+| Report and file | Before | After |
+|---|---:|---:|
+| local-mcp-coverage.json, bin/cg-mcp.rs | 115/142 | 139/142 |
+| local-mcp-coverage.json, local_mcp/mod.rs | 422/477 | 457/477 |
+| cg11-coverage.json, gateway-daemon | 26097/27483 | 26159/27483 |
+
+The WSL coverage reproduction yielded different line totals and failed
+the local threshold. The table uses hosted results only. The last
+confirmed Sonar result at the time of this comparison covered `bd59866`.
+Check the current PR head separately before delivery.
+
 ## Remaining pilot evidence
 
 [#530](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/530)
