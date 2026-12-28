@@ -64,3 +64,6 @@ class ModelAdaptersArchitecture(unittest.TestCase):
         registry_gate = next(g for g in integration_gates
                              if g['name'] == 'CG-03 registry CLI coverage gate')
         self.assertIn('--fail-under-lines 95', registry_gate['command'])
+        self.assertTrue(registry_gate['command'].startswith(
+            'CG_TEST_DEVELOPMENT_CLI=1 python3 tests/scripts/cognitive-test-host.py -- '))
+        self.assertIn('-p gateway-daemon --all-targets', registry_gate['command'])

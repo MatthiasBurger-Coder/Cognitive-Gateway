@@ -158,6 +158,20 @@ fn postgres_development_stops_survive_archive_without_success() {
 }
 
 #[cfg(unix)]
+fn qualify_development_cli() -> bool {
+    std::env::var("CG_TEST_DEVELOPMENT_CLI").as_deref() == Ok("1")
+}
+
+#[cfg(unix)]
+fn status_binary() -> Option<std::path::PathBuf> {
+    if qualify_development_cli() {
+        Some(crate::local_sessions::qualification_bin_dir().join("cg-verify-development"))
+    } else {
+        std::env::var_os("CG_485_STATUS_BIN").map(Into::into)
+    }
+}
+
+#[cfg(unix)]
 fn verify_stopped_profile(expected: &Receipt) {
     use crate::{development::verify_profile, trusted_file};
     use serde_json::json;
@@ -179,7 +193,24 @@ fn verify_stopped_profile(expected: &Receipt) {
     let check = |name: &str, value: &serde_json::Value| {
         let path = root.join(name);
         trusted_file::create_private(&path, value.to_string().as_bytes()).unwrap();
-        verify_profile(&path)
+        let receipt = verify_profile(&path);
+        if qualify_development_cli() {
+            let output = std::process::Command::new(status_binary().unwrap())
+                .arg(&path)
+                .output()
+                .unwrap();
+            if let Ok(stopped) = &receipt {
+                assert_eq!(output.status.code(), Some(1));
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap().trim(),
+                    format!("{} {:?}", stopped.key(), stopped.outcome())
+                );
+            } else {
+                assert_eq!(output.status.code(), Some(2));
+                assert!(output.stdout.is_empty());
+            }
+        }
+        receipt
     };
     assert_eq!(&check("legacy", &profile).unwrap(), expected);
     profile["capture_admission"] = json!(root.join("absent-admission"));
@@ -466,7 +497,7 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         ] {
             assert!(!data.contains(secret));
         }
-        if let Some(binary) = std::env::var_os("CG_485_STATUS_BIN") {
+        if let Some(binary) = status_binary() {
             let output = std::process::Command::new(binary)
                 .arg("--status")
                 .arg(&profile)
@@ -514,7 +545,7 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
     assert_eq!(view["contributions"][0]["influence"], "unknown");
     assert_eq!(view["contributions"][1]["influence"], "applied");
     assert!(!view.to_string().contains("private"));
-    if let Some(binary) = std::env::var_os("CG_485_STATUS_BIN") {
+    if let Some(binary) = status_binary() {
         for flag in ["--explain", "--export-decision"] {
             let out = std::process::Command::new(&binary)
                 .arg(flag)
@@ -685,8 +716,13 @@ fn postgres_development_lesson_dependencies_survive_restart() {
 #[cfg(unix)]
 #[test]
 fn postgres_development_learning_erasure() {
-    // Requires the separately installed operator and publication binaries.
-    if std::env::var("CG_TEST_ERASURE").as_deref() == Ok("1") {
+    if qualify_development_cli() {
+        // The coverage gate must use the disposable host and the active Cargo build.
+        std::env::var("CG_COGNITIVE_TEST_CONTAINER").expect("disposable PostgreSQL container");
+        std::env::var("CG_COGNITIVE_TEST_DATABASE").expect("disposable PostgreSQL database");
+        assert!(std::env::var_os("CG_QUALIFICATION_BIN_DIR").is_none());
+    }
+    if qualify_development_cli() || std::env::var("CG_TEST_ERASURE").as_deref() == Ok("1") {
         review_fixture(true, true);
     }
 }
