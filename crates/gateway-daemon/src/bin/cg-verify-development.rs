@@ -5,6 +5,27 @@ use std::{env, path::Path, process::ExitCode};
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
+    if let Some(flag @ ("--explain" | "--export-decision")) =
+        first.as_deref().and_then(|v| v.to_str())
+    {
+        let (Some(path), None) = (args.next(), args.next()) else {
+            eprintln!("usage: cg-verify-development {flag} ABSOLUTE_PRIVATE_PROFILE");
+            return ExitCode::from(2);
+        };
+        return match gateway_daemon::development::decision_profile(
+            Path::new(&path),
+            flag == "--export-decision",
+        ) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{}", error.code());
+                ExitCode::from(2)
+            }
+        };
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--status")) {
         let Some(profile) = args.next() else {
             eprintln!(
