@@ -4,20 +4,30 @@ use super::{PostgresSessionStore, development_evidence::linked_receipt};
 use crate::cognitive_store::verified_payload;
 use gateway_application::sessions::{
     SessionError, SessionJournalPort, SessionSnapshot,
-    attempts::*,
+    attempts::{recurrence::*, *},
     development::{Outcome, Receipt},
 };
 use postgres::Transaction;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const LIMIT: usize = 256;
 const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 type Result<T> = std::result::Result<T, SessionError>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Delivery {
+    id: AttemptRef,
+    proof: AttemptRef,
+    pi: bool,
+    codex: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Slot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<Delivery>,
     id: AttemptRef,
     received_ms: i64,
     // Preserve identity and the vector position after expiry to prevent replay.
@@ -132,10 +142,11 @@ impl AttemptJournal for PostgresSessionStore {
                 if slots.iter().any(|s| s.receipt_digest == receipt_digest) {
                     return Err(SessionError::Duplicate);
                 }
-                if slots.len() >= LIMIT {
+                if slots.len() >= MAX_ATTEMPTS {
                     return Err(SessionError::LimitExceeded);
                 }
                 slots.push(Slot {
+                    delivery: None,
                     id: id.clone(),
                     received_ms,
                     evidence: Some(evidence),
@@ -151,12 +162,24 @@ impl AttemptJournal for PostgresSessionStore {
         task: &RepairTask,
         source: &dyn AttemptSource,
     ) -> Result<Vec<Diagnostic>> {
+        self.with_diagnostics(task, source, |_, rows, _| Ok(rows))
+    }
+}
+
+impl PostgresSessionStore {
+    fn with_diagnostics<T>(
+        &self,
+        task: &RepairTask,
+        source: &dyn AttemptSource,
+        project: impl FnOnce(&mut [Slot], Vec<Diagnostic>, i64) -> Result<T>,
+    ) -> Result<T> {
         let snapshot = self.repair_state(task, source)?;
         self.store
             .transact_locked(&journal_key(task)?, &Vec::<Slot>::new(), |slots, tx, _| {
-                if slots.len() > LIMIT {
+                if slots.len() > MAX_ATTEMPTS {
                     return Err(SessionError::LimitExceeded);
                 }
+                let task_digest = task.task_digest()?;
                 let mut rows = Vec::new();
                 let start = database_time(tx)?;
                 for (index, slot) in slots.iter_mut().enumerate() {
@@ -179,6 +202,7 @@ impl AttemptJournal for PostgresSessionStore {
                         return Err(SessionError::StaleRevision);
                     }
                     rows.push(Diagnostic {
+                        task_digest: task_digest.clone(),
                         id: slot.id.clone(),
                         ordinal: index as u64 + 1,
                         received_ms: slot.received_ms,
@@ -199,7 +223,7 @@ impl AttemptJournal for PostgresSessionStore {
                         true
                     }
                 });
-                Ok(rows)
+                project(slots, rows, now)
             })
     }
 }
@@ -207,5 +231,62 @@ impl AttemptJournal for PostgresSessionStore {
 impl Slot {
     fn expired(&self, now: i64) -> bool {
         self.outcome == Outcome::Failed && now >= self.received_ms.saturating_add(RETENTION_MS)
+    }
+}
+
+impl RepairAdvisories for PostgresSessionStore {
+    fn repair_advisories(
+        &self,
+        task: &RepairTask,
+        source: &dyn AdvisorySource,
+    ) -> Result<Vec<Advisory>> {
+        self.with_diagnostics(task, source, |slots, rows, now| {
+            let reader = source.reader(task)?;
+            if slots
+                .windows(2)
+                .any(|s| s[1].received_ms < s[0].received_ms)
+                || slots.last().is_some_and(|s| s.received_ms > now)
+            {
+                return Err(SessionError::StaleRevision);
+            }
+            if rows.last().is_none_or(|r| r.ordinal != slots.len() as u64) {
+                return Ok(Vec::new());
+            }
+            let mut notices = Vec::new();
+            for advisory in active(task, &rows)? {
+                let proof = AttemptRef::try_from(format!(
+                    "{:x}",
+                    Sha256::digest(
+                        serde_json::to_vec(&advisory.attempts)
+                            .map_err(|_| SessionError::InvalidInput)?
+                    )
+                ))?;
+                let prior = slots
+                    .iter()
+                    .position(|s| s.delivery.as_ref().is_some_and(|d| d.id == advisory.id));
+                let at = prior
+                    .or_else(|| slots.iter().position(|s| s.id == advisory.attempts[2]))
+                    .ok_or(SessionError::StaleRevision)?;
+                let delivery = slots[at].delivery.get_or_insert_with(|| Delivery {
+                    id: advisory.id.clone(),
+                    proof: proof.clone(),
+                    pi: false,
+                    codex: false,
+                });
+                if delivery.id != advisory.id || delivery.proof != proof {
+                    // Revoked or expired supporting evidence cannot reopen the episode.
+                    continue;
+                }
+                let already_sent = match reader {
+                    Reader::Pi => std::mem::replace(&mut delivery.pi, true),
+                    Reader::Codex => std::mem::replace(&mut delivery.codex, true),
+                    Reader::Status => false,
+                };
+                if !already_sent {
+                    notices.push(advisory);
+                }
+            }
+            Ok(notices)
+        })
     }
 }
