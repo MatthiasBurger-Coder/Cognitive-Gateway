@@ -8,6 +8,27 @@ The operator supplies the trusted native Codex CLI 0.180.0 executable and
 [cg-edit](../crates/gateway-daemon/src/bin/cg-edit.rs) built from this release.
 No live user settings, provider credentials or project files are imported.
 
+## Trusted release
+
+For CLI use, deploy client_activation.py and activation_hook.py together
+in an operator-controlled release outside all workspaces and the private
+registration. Put the reviewed native executables in bin/codex and
+bin/cg-edit under that release. On Windows append .exe to both names.
+The release must include activation-release.json with independent SHA-256
+digests from the trusted distribution for those files and the Python
+interpreter that starts the launcher. Replace every placeholder before use.
+
+```json
+{"codex": {"client": "<codex sha256>", "engine": "<cg-edit sha256>", "python": "<python sha256>"}}
+```
+
+A trusted embedded host can instead pass the same independent
+`Launch(paths, pins)` via the launch keyword to install, activate and
+preflight. Use absolute canonical paths for client, engine and python.
+Never construct Launch from the workspace specification, registration
+or client input. The private registration records the approved values
+for comparison. Every activation verifies the release again.
+
 ## Install in a disposable profile
 
 Create an empty private directory outside the admitted projects. On Linux
@@ -21,8 +42,6 @@ worktree. Classify CG development as gateway.
 
 ```json
 {
-  "client": "/trusted/bin/codex",
-  "engine": "/trusted/bin/cg-edit",
   "workspaces": [
     {"path": "/work/cg", "kind": "gateway", "scope": "project", "trusted": true, "enabled": true},
     {"path": "/work/other", "kind": "advisory", "scope": "project", "trusted": true, "enabled": false},
@@ -32,11 +51,13 @@ worktree. Classify CG development as gateway.
 ```
 
 With the client closed, run these commands from the selected directory.
+Supply the reviewed workspace grants on standard input, limited to 64 KiB.
+The CLI rejects an extra specification path or executable fields.
 Use Python 3.11 or newer. On Windows substitute `py -3 -IB` and native
-absolute paths.
+absolute paths. In PowerShell, pipe the specification with Get-Content -Raw.
 
 ```sh
-python3 -IB /trusted/scripts/client_activation.py codex /private/profile install /private/spec.json
+python3 -IB /trusted/scripts/client_activation.py codex /private/profile install < /private/spec.json
 python3 -IB /trusted/scripts/client_activation.py codex /private/profile status
 ```
 
@@ -66,7 +87,7 @@ Direct unguarded client starts are outside this pilot.
 On degraded startup, keep required work stopped. Verify the trusted
 source, version, workspace identity and both registrations before changing
 anything. After explicit review run `repair` in place of `install` with
-the approved specification. Use the same procedure with the previous
+the approved specification on standard input. Use the same procedure with the previous
 reviewed release and its matching binaries for rollback. To remove the
 registration use `uninstall` without a specification. Unknown files in
 the managed directory prevent removal. No command rewrites unrelated
