@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # Use the existing reviewed desktop client image, with no services or credentials.
 set -euo pipefail
+if (( $# )); then
+    if [[ $# == 1 && ( $1 == --help || $1 == -h ) ]]; then
+        echo 'Usage: probe-activation-compose.sh'
+        echo 'Run the installed client activation probe in a reviewed local image.'
+        exit 0
+    fi
+    echo 'Usage: probe-activation-compose.sh' >&2
+    exit 2
+fi
 cd "$(dirname "$0")/../.."
 export ACT_ROOT="$PWD"
 : "${CG_ACTIVATION_IMAGE:?set a reviewed desktop image ID}"
