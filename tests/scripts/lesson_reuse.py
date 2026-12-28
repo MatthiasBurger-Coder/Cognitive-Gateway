@@ -46,11 +46,22 @@ def compare_decisions(off: Trial, on: Trial, expected: dict) -> str:
 
 if __name__ == "__main__":
     # Called by the PostgreSQL fixture with its disposable admission and real cg-local.
+    import os
     from pathlib import Path
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-    from edit_consultation import recall
+    import edit_consultation
+
+    # The adapter clears the environment. Keep LLVM's output out of the
+    # verified checkout without passing the test runner's other variables.
+    if profile_file := os.environ.get("LLVM_PROFILE_FILE"):
+        worker = edit_consultation.worker
+
+        def coverage_worker(command, root):
+            return worker(["/usr/bin/env", f"LLVM_PROFILE_FILE={profile_file}", *command], root)
+
+        edit_consultation.worker = coverage_worker
 
     admission, binaries, expected = sys.argv[1:]
     mapping, = json.loads(Path(admission).read_bytes())["mappings"]
@@ -59,11 +70,11 @@ if __name__ == "__main__":
         profile = dict(client=client, version=version, admission=admission,
                        mcp=str(Path(binaries) / "cg-mcp"), issue="#483", targets=["file"],
                        constraints=["No push"], recall=dict(session="second", repository=11, policy="a"*64))
-        observed = recall(profile, mapping, root)
+        observed = edit_consultation.recall(profile, mapping, root)
         if expected == "true":
             assert observed["run"] == "run-second"
             assert observed["add_test"]["test"] == "quality (application)"
             profile["constraints"] = ["Other"]
-            assert recall(profile, mapping, root) is None
+            assert edit_consultation.recall(profile, mapping, root) is None
         else:
             assert observed is None
