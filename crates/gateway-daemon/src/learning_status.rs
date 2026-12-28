@@ -115,6 +115,8 @@ fn read(
          AND has_table_privilege('cg_cognitive_journals','INSERT')
          AND has_table_privilege('cg_cognitive_journals','UPDATE')", &[],
     )?.get(0);
+    let feedback = crate::local_sessions::feedback::status(&mut tx, &task.owner, scope, now)
+        .map_err(|_| Problem::Incomplete)?;
     let entry: Option<Entry> = journal(&mut tx, scope, &snapshot)?;
     let progress: Option<Progress> =
         journal(&mut tx, scope, &format!("capture-progress-v1-{key}"))?;
@@ -206,7 +208,7 @@ fn read(
         ("awaiting_capture", "Check again at the window boundary")
     };
     Ok(json!({
-        "status":status,"action":action,"window_seconds":window,
+        "status":status,"action":action,"window_seconds":window,"feedback":feedback,
         "alert":stalled.then(|| json!({"stage":"capture","id":format!("capture-{key}")})),
         "reference":entry.as_ref().map(|_| snapshot),
         "last_verified_revision":verified.then_some(&task.revision),
