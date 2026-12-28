@@ -54,16 +54,54 @@ def line(child):
     return data
 
 
-def inspect(profile, mapping, root, resource):
+def launch(profile, mapping, root, binary):
     scope = mapping["scope"]
-    client = profile["client"]
-    version = profile["version"]
-    cmd = [profile["mcp"], "--client-name", client, "--client-version", version,
+    return [binary, "--client-name", profile["client"], "--client-version", profile["version"],
            "--principal", mapping["principal"], "--session", mapping["session_id"],
            "--workspace", scope["workspace_id"], "--project", scope["project_id"],
            "--binding", scope["binding_id"], "--admission", profile["admission"],
            "--cwd", str(root), "--repository", str(root)]
+
+
+def recall(profile, mapping, root):
+    """Reopen the admitted source on every use, even on a #479 receipt hit."""
+    pin = profile.get("recall")
+    if pin is None:
+        return None
+    require(type(pin["repository"]) is int and pin["repository"] > 0
+            and re.fullmatch(r"#[1-9][0-9]*", profile["issue"])
+            and re.fullmatch(r"[a-f0-9]{64}", pin["policy"]))
+    cmd = launch(profile, mapping, root, str(Path(profile["mcp"]).with_name("cg-local")))
+    cmd.extend(["--operation", "session.authority", "--request", "/dev/stdin"])
+    request = dict(session_id=pin["session"], issuer=mapping["principal"], decision="inspect-experience")
     with worker(cmd, root) as host:
+        send(host, request)
+        host.stdin.close()
+        reply = json.loads(line(host))
+        require(host.wait(timeout=0.5) == 0 and reply["status"] == "ok", "denied")
+    result = reply["result"]
+    lesson = result.get("lesson")
+    if lesson is None:
+        return None
+    target = result["target"]
+    require(result["eligible"] is True and not result["conflicts"]
+            and target["session"] == pin["session"] and target["revision"] == lesson["revision"]
+            and target["scope"] == lesson["scope"] == mapping["canonical_scope"]
+            and target["snapshot"] == lesson["evidence"], "stale")
+    action = lesson["add_test"]
+    source = re.fullmatch(r"github-([1-9][0-9]*)-([1-9][0-9]*)", lesson["source"])
+    if (not source or int(source[1]) != pin["repository"] or "#" + source[2] == profile["issue"]
+            or lesson["policy"] != pin["policy"] or profile["targets"] != [action["module"]]
+            or action["constraints_digest"] != digest(profile["constraints"])):
+        return None
+    return lesson
+
+
+def inspect(profile, mapping, root, resource):
+    scope = mapping["scope"]
+    client = profile["client"]
+    version = profile["version"]
+    with worker(launch(profile, mapping, root, profile["mcp"]), root) as host:
         def exchange(number, method, params):
             send(host, dict(jsonrpc="2.0", id=number, method=method, params=params))
             response = json.loads(line(host))
@@ -145,7 +183,7 @@ def project(profile, root, admission, identity):
     return mapping, expected, details, snapshot["source_digest"]
 
 
-def evidence(profile, mapping, root, resource, details):
+def evidence(profile, mapping, root, resource, details, lesson=None):
     try:
         result = inspect(profile, mapping, root, resource)
     except Stop as error:
@@ -158,13 +196,17 @@ def evidence(profile, mapping, root, resource, details):
         return {"status": "invalid"}
     if result["status"] != "hit":
         return result
+    if lesson:
+        result["evidence"].append(
+            "Consider adding the verified CI test job to the plan. Same project, module, constraints and policy. "
+            "Current repository rules govern. " + canonical(lesson).decode())
     members = {member for member in details["affected_members"]
                if any(path.startswith(member + "/") for path in profile["targets"])}
     affected = {m for member in members for m in details["affected_members"][member]}
     tests = [t for t in details["tests"] if t.split("/tests/")[0] in affected or "Cargo.toml" in profile["targets"]]
     if details["manifest_test"] and any(Path(t).name == "Cargo.toml" for t in profile["targets"]):
         tests.append(details["manifest_test"])
-    if not tests:
+    if not tests and not lesson:
         return {"status": "no_match"}
     # Project test roots and counts, regardless of inventory size. No truncated paths.
     roots = sorted({str(Path(t).parent) for t in tests})
@@ -258,15 +300,20 @@ def consult(profile_path, client, event):
                 "foreign_workspace")
         identity = current(root, profile)
         mapping, resource, details, source = project(profile, root, json.loads(admission), identity)
+        lesson = recall(profile, mapping, root)
+        lesson_id = digest(lesson) if lesson else None
+        if previous and previous.get("lesson") != lesson_id:
+            raise Stop("superseded")
         task = {k: profile[k] for k in ("issue", "requirements", "constraints", "tests")}
         task.update(client=client, turn=turn, workspace=scope_key(root, mapping),
-                    branch=identity[0], revision=identity[1], policy=digest([raw, admission]),
+                    branch=identity[0], revision=identity[1],
+                    policy=digest([raw, admission, lesson_id] if lesson else [raw, admission]),
                     source_digest=source, evidence_id=resource["reference"]["digest"],
                     targets=sorted(set(targets)), mode=mode)
         request = dict(task=task, input_bytes=size, enabled=True,
                        previous=previous.get("key"))
         decision = decide(profile["engine"], root, request,
-                          lambda: evidence(profile, mapping, root, resource, details))
+                          lambda: evidence(profile, mapping, root, resource, details, lesson))
         if decision["status"] == "stop":
             raise Stop(decision["reason"])
         require(decision["status"] in ("current", "reused", "unassisted"))
@@ -287,7 +334,8 @@ def consult(profile_path, client, event):
                 raise Stop("notice_unavailable") from error
         require(time.monotonic() - START <= 5, "timeout")
         write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,
-                                             key=decision.get("key"), context=context, checksum=digest(context))))
+                                             key=decision.get("key"), lesson=lesson_id,
+                                             context=context, checksum=digest(context))))
         return decision
 
 

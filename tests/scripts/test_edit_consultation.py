@@ -11,6 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from edit_notice import WARNING, notices
+from project_snapshot import digest
+from lesson_reuse import Trial, compare_decisions
 BRIDGE = ROOT / "scripts/edit_consultation.py"
 TARGET = "crates/gateway-mini/src/lib.rs"
 
@@ -95,6 +97,57 @@ class Consultation(unittest.TestCase):
         git(self.root, "switch", "-qc", "another")
         self.assertNotEqual(self.tool()["key"], hit["key"])
         self.assertIn("missing_turn", self.tool(2, turn_id="foreign"))
+
+    def test_lesson_rechecked_before_cached_edit(self):
+        # Substitute only the operator response. PostgreSQL coverage owns the signature.
+        (self.base / "cg-mcp").symlink_to(self.profile["mcp"])
+        operator = self.base / "cg-local"
+        operator.write_text("""#!/usr/bin/python3 -I
+import json, pathlib, sys
+assert json.load(sys.stdin) == dict(session_id="first", issuer="operator", decision="inspect-experience")
+print(pathlib.Path(__file__).with_name("response").read_text())
+""")
+        operator.chmod(0o700)
+        response = self.base / "response"
+        pin = dict(session="first", repository=11, policy="a" * 64)
+        lesson = dict(id="lesson-483", source="github-11-480", run="run-first", revision=2,
+                      policy=pin["policy"], scope="canonical-example", validation="independent",
+                      evidence="snapshot", add_test=dict(module=TARGET, test="test",
+                          checks=[1, 2, 3], constraints_digest=digest(["No push"])))
+        report = dict(eligible=True, conflicts=[], lesson=lesson,
+                      target=dict(session="first", revision=2, scope=lesson["scope"], snapshot="snapshot"))
+        for client, version in (("pi", "1.10.0"), ("codex", "0.180.0")):
+            with self.subTest(client=client):
+                self.profile.update(client=client, version=version, mcp=str(self.base / "cg-mcp"),
+                                    recall=pin, constraints=["No push"])
+                write(response, dict(status="ok", result=report))
+                write(self.config, {**self.profile, "recall": None})
+                baseline = self.invoke(turn_id="off")
+                for field, value in (("constraints", ["Different"]), ("issue", "#480"),
+                                     ("targets", ["notes.txt"]), ("recall", {**pin, "repository": 12}),
+                                     ("recall", {**pin, "policy": "b" * 64})):
+                    write(self.config, {**self.profile, field: value})
+                    self.assertNotIn("lesson-483", str(self.invoke(turn_id=field + str(value))))
+                write(self.config, self.profile)
+                hit = self.invoke()
+                self.assertIn("lesson-483", str(hit))
+                self.assertIn("run-first", str(hit))
+                self.assertIn("Same project", str(hit))
+                def context(reply):
+                    return reply["context"] if client == "pi" else reply["hookSpecificOutput"]["additionalContext"]
+
+                # Synthetic independent decisions exercise the oracle, not installed transfer.
+                off = Trial("off", context(baseline), frozenset({"lint"}))
+                on = Trial("on", context(hit), off.tests | {"test"}, lesson["id"])
+                self.assertEqual(compare_decisions(off, on, lesson), "transfer")
+                unchanged = Trial("on", context(hit), off.tests, lesson["id"])
+                self.assertEqual(compare_decisions(off, unchanged, lesson), "presentation")
+                with self.assertRaises(ValueError):
+                    compare_decisions(off, Trial("on", context(hit), on.tests), lesson)
+                self.tool()
+                write(response, dict(status="ok", result=dict(eligible=False)))
+                self.assertIn("superseded", self.tool(2))
+                self.assertNotIn("lesson-483", str(self.invoke(turn_id="after")))
 
     def test_failed_refresh_retires_receipt(self):
         self.invoke()

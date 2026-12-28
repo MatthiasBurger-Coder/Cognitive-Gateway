@@ -40,8 +40,9 @@ the decision explicitly.
    evidence reference, digest, revision, validation, decisions, denial count,
    conflicts and current eligibility. Resolve references only with authorized
    access to the underlying session.
-2. On the independent reviewer host construct a statement with exactly five
-   fields. Copy `target` from inspection unchanged. Set `task` to a stable
+2. On the independent reviewer host construct a statement with five required
+   fields and an optional [development lesson](engineering/lesson-reuse.md).
+   Copy `target` from inspection unchanged. Set `task` to a stable
    task ID (`github-<repository ID>-<issue number>` for development).
    Assign the same `alternative` to equivalent guidance and distinct IDs to
    mutually exclusive guidance for that task. Set `action` to `Validate`,
