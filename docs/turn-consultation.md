@@ -41,3 +41,42 @@ Run `cargo test --locked -p gateway-application --lib turn_consultation`
 to check identity, exclusions, scoped projection, staged delivery and
 inclusive size and deadline limits. These are contract tests. Real client
 ordering and absence detection still require installed observations.
+
+## Codex question pilot
+
+Use the [managed registration](client-activation.md) for a disposable
+profile. Add `turn_engine` to the installation specification with the
+resolved path of [cg-turn](../crates/gateway-daemon/src/bin/cg-turn.rs).
+On Windows repair earlier pilot registrations after reviewing the
+PowerShell invocation. Use the same reviewed release for the launcher,
+helper and private Rust engine. Keep credentials and live settings out
+of these profiles.
+
+The [host](../scripts/turn_supervisor.py) owns one `supervise(session,
+git=absolute_git)` context per activated session. It submits questions
+serially via `owner.submit(prompt, solver)`. The trusted local text-only
+solver receives the actual verified provider request and returns text.
+The host returns a scoped receipt on completion. Every question uses
+a fresh ephemeral Codex exec process within that host session, including
+identical follow-ups. No previous chat or context is replayed. Project
+advice identifies current HEAD and binds the branch by digest. Outside
+Git the only built-in fact describes the session boundary.
+
+The host checks registration before each launch. Its loopback receiver
+also checks that the current callback ran, its launcher succeeded, and
+the current evidence appeared exactly once in the developer role via
+`additionalContext`. It checks the original instruction independently.
+An invoked dispatch failure records the observed child status. A missing
+callback has no exit code. This pilot refuses tools and explicit inspections.
+Use the existing [edit entry](edit-consultation.md) and
+[inspection boundary](codex-gateway-hook.md) for those separate workflows.
+Never use this test path as approval for interactive, resumed or production
+traffic.
+
+Build `cargo build --locked -p gateway-daemon --bin cg-edit --bin cg-turn`.
+Set the activation test variables, then run
+`python3 -IB tests/scripts/test_turn_supervisor.py -v`.
+To exercise the same cases inside the clean Compose home, set
+`CG_ACTIVATION_SUITE=test_turn_supervisor.py` and repeat the activation
+Compose command. These probes use fixed local replies. They verify the
+selected client boundary without a model credential or external provider.

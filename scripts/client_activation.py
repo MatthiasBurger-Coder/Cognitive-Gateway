@@ -79,7 +79,7 @@ def command(python, helper):
     args = [str(python), "-IB", str(helper)]
     if os.name == "nt":
         require(all(re.fullmatch(r"[a-zA-Z0-9 ._:()\\/-]+", arg) for arg in args), "unsafe_path")
-        return subprocess.list2cmdline(args)
+        return f'& "{Path(python).as_posix()}" -IB "{helper.as_posix()}"'
     return shlex.join(args)
 
 
@@ -145,13 +145,16 @@ def pins(client, paths):
 
 def install(home, client, spec, *, repair=False):
     root = installation(home, client)
-    require(set(spec) == {"client", "engine", "workspaces"}.union({"node"} if client == "pi" else set()))
+    require(set(spec) - {"turn_engine"} == {"client", "engine", "workspaces"}.union(
+        {"node"} if client == "pi" else set()))
     entries = [workspace(row) for row in spec["workspaces"]]
     require(len({tuple(row["identity"]) for row in entries}) == len(entries), "duplicate_workspace")
     paths = dict(client=str(canonical(spec["client"])), engine=str(canonical(spec["engine"])),
                  python=str(Path(sys.executable).resolve()))
     if client == "pi":
         paths["node"] = str(canonical(spec["node"]))
+    if "turn_engine" in spec:
+        paths["turn_engine"] = str(canonical(spec["turn_engine"]))
     require(all(not Path(path).is_relative_to(Path(row["path"]))
                 for path in paths.values() for row in entries if row["scope"] == "project"),
             "workspace_executable")
@@ -172,7 +175,7 @@ def install(home, client, spec, *, repair=False):
 
 
 def read(root, client):
-    data = json.loads(canonical(private(root) / "activation.json").read_bytes())
+    data = read_manifest(private(root))
     require(data["format"] == "cg.activation.1" and data["client"] == client)
     return data
 
@@ -199,6 +202,9 @@ def environment(home):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home),
                PATH=os.path.join(os.environ["SystemRoot"], "System32") if os.name == "nt" else "/usr/bin:/bin")
+    if os.name == "nt":
+        env.update(PATHEXT=".COM;.EXE;.BAT;.CMD", ComSpec=str(Path(env["PATH"]) / "cmd.exe"),
+                   TEMP=str(home), TMP=str(home))
     return env
 
 
@@ -275,6 +281,22 @@ class Session:
     session: str
     binding: str | None
     command: tuple[str, ...]
+    workspace: Path
+    root: Path
+    policy: str
+    turn_engine: str | None
+
+    def current(self):
+        data = read_manifest(self.root)
+        require(hashlib.sha256(encode(data)).hexdigest() == self.policy, "policy_changed")
+        verify_files(self.root, data)
+        row, = [r for r in data["workspaces"] if Path(r["path"]) == self.workspace]
+        require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
+                "workspace_changed")
+
+
+def read_manifest(root):
+    return json.loads(canonical(root / "activation.json").read_bytes())
 
 
 @contextmanager
@@ -323,7 +345,8 @@ def activate(home, client, cwd):
         require(mode in ("mandatory", "advisory"), "policy_failed")
         binding = hashlib.sha256(encode(row)).hexdigest() if row["scope"] == "project" else None
         yield Session(client, paths["client"], profile, work, env, mode, row["scope"],
-                      secrets.token_hex(16), binding, args)
+                      secrets.token_hex(16), binding, args, cwd, root, hashlib.sha256(encode(data)).hexdigest(),
+                      paths.get("turn_engine"))
 
 
 def preflight(home, client, cwd):
