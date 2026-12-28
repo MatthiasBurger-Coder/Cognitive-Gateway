@@ -7,7 +7,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     "scripts/guarded_edit.py", "scripts/edit_consultation.py", "scripts/edit_client.py", "scripts/edit_notice.py",
-    "scripts/local_admission.py", "scripts/project_snapshot.py",
+    "scripts/regression_warning.py", "scripts/local_admission.py", "scripts/project_snapshot.py",
     "scripts/publish-local-project-facts.py", "scripts/codex_gateway_hook.py",
     "examples/pi-local/cg-edit.ts",
 )

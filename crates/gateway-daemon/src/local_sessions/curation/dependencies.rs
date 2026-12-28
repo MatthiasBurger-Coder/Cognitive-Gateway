@@ -105,7 +105,7 @@ impl Service<'_> {
                 let (conflicts, ambiguous) = self.conflicts(&parent, approval, entries)?;
                 if !conflicts.is_empty()
                     || ambiguous
-                    || !self.registered(&parent, self.fresh(&parent, approval)?)?
+                    || !self.registered(&parent, self.fresh(&parent, approval)?.0)?
                 {
                     return Err(SessionError::AuthorityDenied);
                 }

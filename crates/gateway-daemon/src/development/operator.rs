@@ -3,6 +3,8 @@ use super::*;
 use crate::{cognitive_store::CognitiveStore, session_store::PostgresSessionStore, trusted_file};
 use serde::Deserialize;
 use std::{io::Read, path::Path};
+mod decision;
+pub use decision::decision_profile;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +19,9 @@ struct Profile {
     workspace: PathBuf,
     assignment: Assignment,
     capture_admission: Option<PathBuf>,
+    consultation_receipt: Option<PathBuf>,
+    decision_record: Option<PathBuf>,
+    decision_grants: Option<PathBuf>,
 }
 
 impl Profile {
@@ -98,7 +103,7 @@ pub(crate) fn review_profile(
     Ok(receipt)
 }
 
-fn read_profile(path: &Path) -> Result<Profile> {
+fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     const LIMIT: u64 = 1_048_576;
     if !path.is_absolute() {
         return Err(SessionError::InvalidInput);
@@ -113,7 +118,74 @@ fn read_profile(path: &Path) -> Result<Profile> {
         return Err(SessionError::LimitExceeded);
     }
 
-    let profile: Profile =
-        serde_json::from_slice(&bytes).map_err(|_| SessionError::InvalidInput)?;
-    Ok(profile)
+    serde_json::from_slice(&bytes).map_err(|_| SessionError::InvalidInput)
+}
+
+fn read_profile(path: &Path) -> Result<Profile> {
+    read_private(path)
+}
+
+// Private #479 turn metrics are advisory. Project only bounded counters
+// after checking their complete owner and task binding.
+fn lookup(profile: &Profile) -> Option<Value> {
+    use serde_json::json;
+    let task = &profile.assignment;
+    let row: Value = read_private(profile.consultation_receipt.as_deref()?).ok()?;
+    let m = &row["metrics"];
+    let hits = u8::from(m["hit"].as_bool()?);
+    let elapsed = m["lookup_ms"].as_u64()?;
+    let reuse = m["reuse"].as_u64()?;
+    let lessons = u8::from(m["lesson"].as_bool()?);
+    if m["owner"] != json!(task.owner)
+        || m["scope"] != json!(task.scope)
+        || m["workspace"] != json!(profile.workspace)
+        || m["issue"] != json!(format!("#{}", task.issue))
+        || elapsed > 5000
+        || lessons > hits
+    {
+        return None;
+    }
+    Some(
+        json!({"lookups":1,"hits":hits,"hit_rate":hits,"lookup_ms":elapsed,
+        "reuse":reuse,"lessons_presented":lessons}),
+    )
+}
+
+/// Inspect one authorized assignment without verifying, capturing or calling GitHub.
+pub fn status_profile(path: &Path, window: Option<u64>) -> Result<Value> {
+    let profile = read_profile(path)?;
+    status(&profile, window)
+}
+
+fn status(profile: &Profile, window: Option<u64>) -> Result<Value> {
+    use crate::{local_sessions::development_capture::Capture, session_store};
+    let task = &profile.assignment;
+    task.validate()?;
+    if profile.account != task.reader_account
+        || profile.verifier_app != task.verifier_app
+        || profile.verifier_app != ACTIONS_APP
+    {
+        return Err(SessionError::AuthorityDenied);
+    }
+    let retention = profile
+        .capture_admission
+        .as_ref()
+        .map(|admission| {
+            Capture {
+                admission,
+                workspace: &profile.workspace,
+                database: &profile.database,
+            }
+            .retention(task)
+        })
+        .transpose()?;
+    let mut report = session_store::learning_status(
+        &profile.database,
+        task,
+        retention,
+        window,
+        session_store::now_seconds()?,
+    );
+    report["lookup"] = lookup(profile).unwrap_or(Value::Null);
+    Ok(report)
 }

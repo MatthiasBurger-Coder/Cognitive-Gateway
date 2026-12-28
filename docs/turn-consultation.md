@@ -1,0 +1,43 @@
+# Human turn consultation v1
+
+The [application service](../crates/gateway-application/src/turn_consultation.rs)
+implements the shared read contract for [#588](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/588).
+It uses the [#593 policy](../crates/gateway-application/src/edit_consultation.rs).
+The installed Codex and Pi entry points, activation and independent solver
+barriers require their own qualification under #589, #590 and #591.
+
+## Host contract
+
+1. Resolve the trusted client, session, project identity, enablement and
+   admission before accepting input. Route explicit inspections through the
+   [hook](codex-gateway-hook.md). Use the host event kind to exclude tool
+   continuations. Never infer the event kind or policy from model output.
+2. Keep one serialized `Turns` owner per live client session. Assign an
+   opaque ID on human submission and reuse it for transport retries only.
+   Include the admitted workspace, project, issue when known, revision,
+   targets and policy. Outside a project use session scope and an explicitly
+   opted-in external identity. Never send a project lookup for session scope.
+3. The read port receives only the binding. Use current authorized facts or
+   individually revalidated [lessons](engineering/lesson-reuse.md). Supply
+   only permitted excerpts and opaque IDs. Mark stale, denied, disputed or
+   revoked candidates withheld. A filtered empty hit stops as stale. Only
+   an independently validated empty lookup can return a bound no-match.
+4. Stage the unchanged instruction and exact serialized context separately.
+   Recheck admission and eligibility in the host before staging. Confirm a
+   visible warning for optional loss. Dispatch failure and denial always stop.
+   The adapter enforces the deadline during I/O. The service measures elapsed
+   monotonic time through staging and rejects late returns.
+5. Start the solver once only on the fresh `Ready` return. Drop staged data
+   otherwise. A retry cannot start another solver. A receipt records version,
+   binding, status and evidence IDs. It confers no tool permissions. Keep
+   [pre-edit refresh](edit-consultation.md) and consent checks separate.
+
+A session retains up to 4096 turn fingerprints in memory. On exhaustion
+stop and establish a new session. On restart retire the old transport
+identity and reject its late callbacks. No raw prompt or excerpt enters the
+receipt. Do not log request objects or serialize transport state.
+
+Run `cargo test --locked -p gateway-application --lib turn_consultation`
+to check identity, exclusions, scoped projection, staged delivery and
+inclusive size and deadline limits. These are contract tests. Real client
+ordering and absence detection still require installed observations.
