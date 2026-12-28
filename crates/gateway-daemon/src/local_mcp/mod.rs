@@ -1,12 +1,17 @@
 //! EPIC-04.03 inbound local MCP infrastructure. No provider SDK or domain mutation.
 mod contracts;
 pub(crate) mod decode;
+mod method_log;
 pub mod runtime;
 pub mod transport;
 pub use runtime::RuntimeLimits;
 
-use gateway_application::codex::security;
 use gateway_application::codex::{CodexApplicationPort, CodexFacade};
+use gateway_application::{
+    codex::{ScopeBinding, security},
+    observation::{Client, ObservationContext, Operation, Outcome},
+    sessions::development::Assignment,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -89,6 +94,7 @@ pub struct Server {
     application: Box<dyn CodexApplicationPort + Send>,
     limits: RuntimeLimits,
     metrics: runtime::Metrics,
+    method_log: method_log::MethodLog,
     context: Option<gateway_application::codex::RequestContext>,
 }
 
@@ -138,12 +144,99 @@ impl Server {
             limits: RuntimeLimits::default(),
             metrics: runtime::Metrics::default(),
             context: None,
+            method_log: method_log::MethodLog::default(),
         }
     }
 
     /// Synchronous protocol entrypoint for fixtures. Production uses `serve` to
     /// bound dispatch and observe cancellation. No mutation is retried.
     pub fn handle(&mut self, frame: &[u8]) -> Option<Value> {
+        self.dispatch(frame, &method_log::Trace::default())
+    }
+
+    /// Opt in for serve(). A failed private mirror leaves stderr active.
+    pub fn with_method_logging(mut self, mirror: Option<&std::path::Path>) -> Self {
+        self.method_log = method_log::MethodLog::enabled(mirror, None, 1);
+        self
+    }
+
+    /// Optional host evidence only. A missing or mismatched assignment never
+    /// blocks the main operation and produces an explicitly unbound trace.
+    pub fn with_development_logging(
+        mut self,
+        mirror: Option<&std::path::Path>,
+        scope: &ScopeBinding,
+        task: &Assignment,
+    ) -> Self {
+        let binding = self.assignment(scope, task);
+        let attempt = binding.as_ref().map_or(1, |_| task.attempt as u32);
+        self.method_log = method_log::MethodLog::enabled(mirror, binding, attempt);
+        self
+    }
+
+    fn assignment(&self, scope: &ScopeBinding, task: &Assignment) -> Option<String> {
+        let client = match self.binding.client_name.as_str() {
+            "pi" => Client::Pi,
+            "codex" => Client::Codex,
+            _ => return None,
+        };
+        let owner = &task.owner;
+        if self.binding.scope != scope.scope
+            || self.binding.principal != scope.session.principal
+            || task.scope != scope.canonical_scope
+            || owner.principal.as_str() != scope.session.principal
+            || owner.workspace.as_str() != scope.scope["workspace_id"]
+            || owner.project.as_str() != scope.scope["project_id"]
+            || owner.binding.as_str() != scope.session.connection_id
+            || owner.binding.as_str() != scope.scope["binding_id"]
+            || owner.client_owner.as_str() != scope.session.session_id
+            || u32::try_from(task.attempt).is_err()
+        {
+            return None;
+        }
+        ObservationContext::binding(task, client)
+    }
+
+    pub fn with_method_assignment(
+        self,
+        mirror: Option<&std::path::Path>,
+        scope: &ScopeBinding,
+        path: &std::path::Path,
+    ) -> Self {
+        use std::io::Read;
+        let load = || {
+            if !path.is_absolute() {
+                return None;
+            }
+            let file =
+                crate::trusted_file::open(path, crate::trusted_file::Policy::Private).ok()?;
+            let mut input = Vec::new();
+            file.take(MAX_FRAME_BYTES as u64)
+                .read_to_end(&mut input)
+                .ok()?;
+            if input.len() >= MAX_FRAME_BYTES {
+                return None;
+            }
+            serde_json::from_slice::<Assignment>(&input).ok()
+        };
+        match load() {
+            Some(task) => self.with_development_logging(mirror, scope, &task),
+            None => self.with_method_logging(mirror),
+        }
+    }
+
+    pub fn dropped_observations(&self) -> u64 {
+        self.method_log.dropped()
+    }
+
+    fn logged_handle(&mut self, frame: &[u8], trace: &method_log::Trace) -> Option<Value> {
+        let span = trace.enter(Operation::Handle);
+        let response = self.dispatch(frame, &span.trace);
+        span.response(response.as_ref());
+        response
+    }
+
+    fn dispatch(&mut self, frame: &[u8], trace: &method_log::Trace) -> Option<Value> {
         if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
             return Some(rpc_error(Value::Null, -32000, "Request limit exceeded"));
         }
@@ -195,7 +288,7 @@ impl Server {
             return Some(rpc_error(id, -32600, "Invalid Request"));
         }
         if method == "initialize" {
-            return Some(self.initialize(id, &params));
+            return Some(trace.observe(Operation::Dispatch, || self.initialize(id, &params)));
         }
         if method == "ping" {
             return Some(if params_object(&params, &[], &[]) {
@@ -260,8 +353,8 @@ impl Server {
                 }
                 result(id, json!({"resourceTemplates":templates}))
             }
-            "tools/call" => self.call(id, &params),
-            "resources/read" => self.read(id, &params),
+            "tools/call" => trace.observe(Operation::Tool, || self.call(id, &params)),
+            "resources/read" => trace.observe(Operation::Dispatch, || self.read(id, &params)),
             "tools/list" | "resources/list" | "resources/templates/list" => {
                 rpc_error(id, -32602, "Invalid params")
             }
@@ -486,14 +579,16 @@ impl Server {
         read_timeout: Duration,
         write_timeout: Duration,
     ) -> Result<(), TransportError> {
+        self.method_log.start(None);
         let outcome = self.bounded_serve(transport, read_timeout, write_timeout);
         self.phase = Phase::Closed;
         if let Err(error) = &outcome {
-            eprintln!(
-                "{}",
-                json!({"event":"local_transport_closed","code":error.code(),"failure_class":"transport"})
-            );
+            self.method_log.diagnostic(json!({
+                "event":"local_transport_closed","code":error.code(),"failure_class":"transport"
+            }));
+            self.method_log.transport_closed();
         }
+        self.method_log.flush();
         outcome
     }
 }

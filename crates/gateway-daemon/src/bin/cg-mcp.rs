@@ -8,12 +8,12 @@ use std::time::Duration;
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {
-        eprintln!("CG_INTERNAL_ERROR: local worker failed")
+        // The observer emits a classified failure without formatting panic payloads.
     }));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         eprintln!(
-            "cg-mcp --client-name NAME --client-version VERSION --principal ID --workspace ID --project ID --binding ID\nPrivate stdio MCP; trusted launcher arguments required. No provider credentials. Optional --runtime-limits FILE (bounded JSON); --diagnostics prints default limits. Optional admission: --admission FILE --cwd ABSOLUTE_PATH --repository ABSOLUTE_PATH --session ID."
+            "cg-mcp --client-name NAME --client-version VERSION --principal ID --workspace ID --project ID --binding ID\nPrivate stdio MCP; trusted launcher arguments required. No provider credentials. Optional --runtime-limits FILE (bounded JSON); --diagnostics prints default limits. Optional --method-log stderr or --method-log ABSOLUTE_NEW_FILE (also mirrors stderr method events). Optional --method-assignment ABSOLUTE_PRIVATE_ASSIGNMENT_JSON with --method-log and admission. Optional admission: --admission FILE --cwd ABSOLUTE_PATH --repository ABSOLUTE_PATH --session ID."
         );
         return;
     }
@@ -45,6 +45,30 @@ fn main() {
         eprintln!("Local MCP credential environment denied; launch with a clean environment.");
         std::process::exit(2);
     }
+    let method_log = args
+        .chunks_exact(2)
+        .position(|pair| pair[0] == "--method-log")
+        .map(|pair| {
+            let index = pair * 2;
+            let target = args.remove(index + 1);
+            args.remove(index);
+            if target != "stderr" && !std::path::Path::new(&target).is_absolute() {
+                fail();
+            }
+            target
+        });
+    let assignment = args
+        .chunks_exact(2)
+        .position(|pair| pair[0] == "--method-assignment")
+        .map(|pair| {
+            let index = pair * 2;
+            let path = args.remove(index + 1);
+            args.remove(index);
+            if method_log.is_none() || !std::path::Path::new(&path).is_absolute() {
+                fail()
+            }
+            path
+        });
     let keys = [
         "--client-name",
         "--client-version",
@@ -78,6 +102,7 @@ fn main() {
         limits.inbound_bytes(),
         limits.outbound_bytes(),
     );
+    let mut admission = None;
     let mut server = if args.len() == 20 {
         let mut admission_values = Vec::new();
         for key in ["--admission", "--cwd", "--repository", "--session"] {
@@ -87,11 +112,12 @@ fn main() {
             }
             admission_values.push(matches[0][1].as_str());
         }
-        let (_, facade) = admit_local(
+        let (scope, facade) = admit_local(
             admission_values[0], admission_values[1], admission_values[2],
             admission_values[3], values[2],
             &serde_json::json!({"workspace_id":values[3],"project_id":values[4],"binding_id":values[5]}),
         ).unwrap_or_else(|_| fail());
+        admission = Some(scope);
         Server::with_application(binding, Box::new(facade))
     } else {
         Server::new(binding)
@@ -99,11 +125,21 @@ fn main() {
     let read_timeout = Duration::from_millis(limits.idle_timeout_ms);
     let write_timeout = Duration::from_millis(limits.write_timeout_ms);
     server = server.with_limits(limits).unwrap_or_else(|_| fail());
+    if let Some(target) = method_log {
+        let mirror = (target != "stderr").then(|| std::path::Path::new(&target));
+        server = match assignment {
+            Some(path) => server.with_method_assignment(
+                mirror,
+                admission.as_ref().unwrap_or_else(|| fail()),
+                path.as_ref(),
+            ),
+            None => server.with_method_logging(mirror),
+        };
+    }
     if server
         .serve(&mut transport, read_timeout, write_timeout)
         .is_err()
     {
-        eprintln!("Local MCP transport terminated.");
         std::process::exit(1);
     }
 }

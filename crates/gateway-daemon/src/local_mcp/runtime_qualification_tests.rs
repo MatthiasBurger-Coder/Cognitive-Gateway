@@ -35,7 +35,7 @@ fn malformed_error_payloads_are_discarded_before_bounded_correlated_emission() {
         server.emit(
             &mut wire,
             json!({"jsonrpc":"2.0","id":index,"error":{"code":-32602,"message":"Invalid parameters","data":data}}),
-            Duration::from_secs(1), &correlation, Instant::now(),
+            Duration::from_secs(1), &correlation, (Instant::now(),method_log::MethodLog::default().request(1)),
         ).unwrap();
         let response = wire.output.last().unwrap();
         assert_eq!(
@@ -107,7 +107,7 @@ fn lost_success_response_counts_as_one_transport_failure() {
             response,
             Duration::from_secs(1),
             "lost-response",
-            Instant::now(),
+            (Instant::now(),method_log::MethodLog::default().request(1)),
         ),
         Err(TransportError::Io)
     );

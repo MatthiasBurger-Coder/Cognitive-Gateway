@@ -129,6 +129,21 @@ pub(super) fn diagnostic(id: Value, code: &'static str, correlation: &str) -> Va
     error["error"]["data"] = json!({"code":code,"class":"runtime","correlation_id":correlation,"retry":false,"outcome":"unknown_if_dispatched","task_observation":"detached"});
     error
 }
+fn method_observation_allowed(v: &Value) -> bool {
+    match v["method"].as_str() {
+        Some("tools/call") => v["params"]["name"]
+            .as_str()
+            .is_some_and(|name| name != crate::natural_language::TOOL && !name.ends_with("_v2")),
+        Some("resources/read") => v["params"]["uri"]
+            .as_str()
+            .is_some_and(|uri| uri.starts_with("cg://contracts/") || uri == "cg://runtime/health"),
+        Some(
+            "initialize" | "ping" | "tools/list" | "resources/list" | "resources/templates/list",
+        ) => true,
+        _ => false,
+    }
+}
+
 struct CancelOnDrop(RequestContext);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -153,7 +168,7 @@ impl Server {
         mut response: Value,
         timeout: Duration,
         correlation: &str,
-        started: Instant,
+        (started, delivery_span): (Instant, method_log::Span),
     ) -> Result<(), TransportError> {
         if !security::credential_free(&response) {
             self.metrics.rejected += 1;
@@ -191,11 +206,12 @@ impl Server {
         };
         self.metrics.completed += 1;
         self.metrics.failed += u64::from(class != FailureClass::None);
-        eprintln!(
-            "{}",
+        let outcome = method_log::classify(&response, class);
+        delivery_span.finish(outcome);
+        self.method_log.diagnostic(
             json!({"event":"local_call_finished","correlation_id":correlation,
             "delivery":if delivery.is_ok() { "accepted" } else { "unknown" },
-            "failure_class":class,"elapsed_ms":started.elapsed().as_millis()})
+            "failure_class":class,"elapsed_ms":started.elapsed().as_millis()}),
         );
         delivery
     }
@@ -233,6 +249,7 @@ impl Server {
                 return Err(TransportError::Limit);
             }
             static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let request = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let correlation = format!(
                 "cg-{}-{}-{}",
                 std::process::id(),
@@ -240,21 +257,34 @@ impl Server {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos(),
-                NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                request
             );
             let started = Instant::now();
             let decoded = decode::decode(&frame).ok();
-            let application_call = decoded.as_ref().is_some_and(|v| {
-                security::credential_free(v)
-                    && (v["method"] == "tools/call"
-                        || (v["method"] == "resources/read"
-                            && !v["params"]["uri"].as_str().is_some_and(|u| {
-                                u.starts_with("cg://contracts/") || u == "cg://runtime/health"
-                            })))
+            let safe = decoded.as_ref().filter(|v| security::credential_free(v));
+            // No method spans for credential-bearing, free text, session and
+            // malformed requests. Preserve the existing delivery diagnostic.
+            let delivery = if safe.is_some_and(method_observation_allowed) {
+                self.method_log.request(request)
+            } else {
+                method_log::Trace::default().enter(Operation::Delivery)
+            };
+            let application_call = safe.is_some_and(|v| {
+                v["method"] == "tools/call"
+                    || (v["method"] == "resources/read"
+                        && !v["params"]["uri"].as_str().is_some_and(|u| {
+                            u.starts_with("cg://contracts/") || u == "cg://runtime/health"
+                        }))
             });
             if !application_call {
-                if let Some(response) = self.handle(&frame) {
-                    self.emit(transport, response, write_timeout, &correlation, started)?;
+                if let Some(response) = self.logged_handle(&frame, &delivery.trace) {
+                    self.emit(
+                        transport,
+                        response,
+                        write_timeout,
+                        &correlation,
+                        (started, delivery),
+                    )?;
                 }
                 continue;
             }
@@ -271,9 +301,13 @@ impl Server {
             self.metrics = worker.metrics.clone();
             worker.context = Some(context.clone());
             let (tx, rx) = mpsc::sync_channel(1);
+            self.method_log = worker.method_log.clone();
+            let trace = delivery.trace.clone();
             std::thread::Builder::new()
                 .spawn(move || {
-                    let response = worker.handle(&frame);
+                    let span = trace.enter(Operation::Worker);
+                    let response = worker.logged_handle(&frame, &span.trace);
+                    span.response(response.as_ref());
                     worker.context = None;
                     let _ = tx.send((worker, response));
                 })
@@ -295,11 +329,17 @@ impl Server {
                                 diagnostic(id, code, &correlation),
                                 write_timeout,
                                 &correlation,
-                                started,
+                                (started, delivery),
                             )?;
                             self.phase = Phase::Closed;
                         } else if let Some(response) = response {
-                            self.emit(transport, response, write_timeout, &correlation, started)?;
+                            self.emit(
+                                transport,
+                                response,
+                                write_timeout,
+                                &correlation,
+                                (started, delivery),
+                            )?;
                         }
                         break;
                     }
@@ -310,7 +350,7 @@ impl Server {
                             diagnostic(id, "CG_INTERNAL_ERROR", &correlation),
                             write_timeout,
                             &correlation,
-                            started,
+                            (started, delivery),
                         )?;
                         self.phase = Phase::Closed;
                         break;
@@ -324,7 +364,7 @@ impl Server {
                         diagnostic(id, code, &correlation),
                         write_timeout,
                         &correlation,
-                        started,
+                        (started, delivery),
                     )?;
                     self.phase = Phase::Closed;
                     break;
@@ -369,7 +409,7 @@ impl Server {
                                     diagnostic(id, "CG_CANCELLED", &correlation),
                                     write_timeout,
                                     &correlation,
-                                    started,
+                                    (started, delivery),
                                 )?;
                                 self.phase = Phase::Closed;
                                 break;
@@ -377,28 +417,34 @@ impl Server {
                             if let Some(other_id) = value.get("id").filter(|id| request_id(id)) {
                                 rejected_ids.insert(other_id.to_string());
                                 self.metrics.rejected += 1;
+                                let busy =
+                                    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let busy_correlation = format!("{correlation}-busy-{busy}");
+                                let rejected = self.method_log.request(busy);
                                 self.emit(
                                     transport,
                                     diagnostic(
                                         other_id.clone(),
                                         "CG_OVERLOADED",
-                                        &format!("{correlation}-busy"),
+                                        &busy_correlation,
                                     ),
                                     write_timeout,
-                                    &correlation,
-                                    started,
+                                    &busy_correlation,
+                                    (Instant::now(), rejected),
                                 )?;
                             }
                         }
                     }
                     Ok(None) => {
                         context.cancel();
+                        delivery.finish(Outcome::Transport);
                         self.phase = Phase::Closed;
                         break;
                     }
                     Err(TransportError::Timeout) => {}
                     Err(error) => {
                         context.cancel();
+                        delivery.finish(Outcome::Transport);
                         return Err(error);
                     }
                 }
@@ -516,6 +562,58 @@ mod tests {
     fn serve(server: &mut Server, wire: &mut Wire) -> Result<(), TransportError> {
         server.serve(wire, Duration::from_secs(1), Duration::from_secs(1))
     }
+    #[cfg(unix)]
+    #[test]
+    fn worker_spans_share_the_response_correlation() {
+        let directory = std::env::temp_dir().join(format!(
+            "cg-worker-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        crate::trusted_file::create_directory(&directory).unwrap();
+        let path = directory.join("trace");
+        let (server, mut wire) = setup(5, false, vec![]);
+        let mut server = server.with_method_logging(Some(&path));
+        serve(&mut server, &mut wire).unwrap();
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+        let correlation = wire.output[0]["result"]["_meta"]["cg/correlation_id"]
+            .as_str()
+            .unwrap();
+        let events: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 8);
+        let request = correlation
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event["context"]["request"], request);
+            assert!(event["context"]["binding"].is_null());
+            assert_eq!(event["sequence"], index + 1);
+        }
+        for (index, operation) in ["delivery", "worker", "handle", "tool"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(events[index]["operation"], operation);
+            assert_eq!(events[7 - index]["span"], events[index]["span"]);
+            assert!(!events[7 - index]["outcome"].is_null());
+            if index > 0 {
+                assert_eq!(events[index]["parent"], events[index - 1]["span"]);
+            }
+        }
+        assert!(!log.contains("cg_registry_inspect_v1"));
+    }
+
     #[test]
     fn active_cancel_disconnect_errors_and_deadline_are_bounded() {
         for fault in [
@@ -580,7 +678,7 @@ mod tests {
                 ),
                 Duration::from_secs(1),
                 &"c".repeat(128),
-                Instant::now(),
+                (Instant::now(), method_log::MethodLog::default().request(1)),
             )
             .unwrap();
         assert!(wire.output.last().unwrap().to_string().len() < 1024);
@@ -723,7 +821,7 @@ mod tests {
                 result(json!(1), json!({"large":"x".repeat(2048)})),
                 Duration::from_secs(1),
                 "safe",
-                Instant::now(),
+                (Instant::now(), method_log::MethodLog::default().request(1)),
             )
             .unwrap();
         assert_eq!(wire.output[0]["error"]["data"]["code"], "CG_LIMIT_EXCEEDED");
