@@ -2,14 +2,14 @@ use gateway_application::evaluation::{
     DataDefect, ExportError, export_snapshot, profile, revalidate_snapshot,
 };
 use gateway_application::memory::{
-    MemoryAction, MemoryApplication, MemoryChange, MemoryError, MemoryStore,
+    CurationDecision, MemoryAction, MemoryApplication, MemoryChange, MemoryError, MemoryStore,
 };
 use gateway_daemon::memory::InMemoryMemoryStore;
 use gateway_domain::{
     Confidence, ConflictStatus, ContentDigest, ContextScopeId, FreshnessStatus, NonEmptyText,
     PlanStepId, ProvenanceId, QualityMetadata, ReferenceId, SensitivityClass, TrustClass,
     Uncertainty, UnixTimestamp,
-    memory::{CurationState, ExperienceRecord, MemoryPayload, MemoryReason},
+    memory::{CurationState, ExperienceRecord, MemoryEntry, MemoryPayload, MemoryReason},
 };
 
 fn id(value: &str) -> ReferenceId {
@@ -827,4 +827,99 @@ fn reject_invalidate_and_invalid_commands_are_recorded_or_rejected() {
         )
         .unwrap()
     );
+}
+
+// Both a failed write and a lost acknowledgement surface as Storage.
+// Keep the projection and decision journal across client reconstruction.
+struct InterruptedAdmission {
+    store: InMemoryMemoryStore,
+    commit_before_error: bool,
+}
+
+impl MemoryStore for InterruptedAdmission {
+    fn get(
+        &self,
+        scope: &ContextScopeId,
+        key: &ReferenceId,
+    ) -> Result<Option<MemoryEntry>, MemoryError> {
+        self.store.get(scope, key)
+    }
+
+    fn list(&self, scope: &ContextScopeId) -> Result<Vec<MemoryEntry>, MemoryError> {
+        self.store.list(scope)
+    }
+
+    fn commit(
+        &mut self,
+        expected: Option<u64>,
+        entry: MemoryEntry,
+        decision: CurationDecision,
+    ) -> Result<(), MemoryError> {
+        if self.commit_before_error {
+            self.store.commit(expected, entry, decision)?;
+        }
+        Err(MemoryError::Storage)
+    }
+
+    fn decisions(
+        &self,
+        scope: &ContextScopeId,
+        key: &ReferenceId,
+    ) -> Result<Vec<CurationDecision>, MemoryError> {
+        self.store.decisions(scope, key)
+    }
+}
+
+#[test]
+fn uncertain_admission_requires_readback_before_replay() {
+    let source = record("project-a", "experience-run", "snapshot-1");
+    let scope = &source.scope;
+    let key = &source.id;
+    let at = UnixTimestamp::new(20);
+    for commit_before_error in [false, true] {
+        let mut writer = MemoryApplication::new(InterruptedAdmission {
+            store: InMemoryMemoryStore::default(),
+            commit_before_error,
+        });
+        assert_eq!(
+            writer.admit(source.clone(), id("first"), at),
+            Err(MemoryError::Storage)
+        );
+
+        let mut reader = MemoryApplication::new(writer.into_store().store);
+        let observed = reader.store().get(scope, key).unwrap();
+        assert_eq!(observed.is_some(), commit_before_error);
+        let journal = reader.store().decisions(scope, key).unwrap();
+        assert_eq!(journal.len(), usize::from(commit_before_error));
+        let entry =
+            observed.unwrap_or_else(|| reader.admit(source.clone(), id("retry"), at).unwrap());
+        assert_eq!(entry.record, source);
+        assert_eq!(entry.state, CurationState::Pending);
+        let decisions = reader.store().decisions(scope, key).unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(
+            decisions[0].reason,
+            id(if commit_before_error {
+                "first"
+            } else {
+                "retry"
+            })
+        );
+        assert_eq!(decisions[0].output_revision, entry.revision);
+
+        // A duplicate key alone cannot attest that the delivered content matches.
+        let mut conflict = source.clone();
+        conflict.source_digest = ContentDigest::new("b".repeat(64)).unwrap();
+        for replay in [source.clone(), conflict] {
+            assert_eq!(
+                reader.admit(replay, id("replay"), at),
+                Err(MemoryError::Duplicate)
+            );
+            assert_eq!(
+                reader.store().get(scope, key).unwrap().as_ref(),
+                Some(&entry)
+            );
+            assert_eq!(reader.store().decisions(scope, key).unwrap(), decisions);
+        }
+    }
 }
