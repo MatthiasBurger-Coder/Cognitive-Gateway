@@ -96,3 +96,5 @@ pub mod output_parsing;
 pub mod output_verification;
 
 pub mod invocation_qualification;
+pub mod observation;
+pub mod forensics;
