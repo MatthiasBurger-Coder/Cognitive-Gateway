@@ -80,3 +80,35 @@ To exercise the same cases inside the clean Compose home, set
 `CG_ACTIVATION_SUITE=test_turn_supervisor.py` and repeat the activation
 Compose command. These probes use fixed local replies. They verify the
 selected client boundary without a model credential or external provider.
+
+## Pi 1.10.0 managed question pilot (#590)
+
+Use the isolated Pi activation profile from #592 with the same private
+`turn_engine` and trusted host as above. Repair any earlier pilot registration
+after reviewing the changed [extension](../scripts/activation_pi.ts).
+Set `CG_ACTIVATION_CLIENT=pi`, `CG_PI_CLI` and `CG_NODE` to select the
+installed Pi and Node paths for the same local or Compose probes.
+
+* `owner.submit(prompt, solver)` runs one fresh Pi print command.
+* `owner.interactive(prompt, follow_up, solver)` admits two human inputs
+  in an isolated RPC session. It waits for Pi to acknowledge the first as
+  started and the second as queued with `followUp`. Each has a separate
+  host ID and decision. The host consumes events through `agent_settled`.
+  Activate a new session when switching workspaces.
+
+The extension reads the final user content at `before_provider_request`.
+It adds the staged context to the system message for that request only.
+The host checks the original user text, scope, callback exit and exact
+delivery at its independent loopback barrier before invoking the local
+solver. Omitting the extension can still send a request to the barrier.
+That request fails closed. A disabled workspace starts no client.
+An admitted optional read timeout must be classified by the trusted
+lookup as `optional_unavailable` within the host deadline. An expired
+host deadline or failed launcher always stops.
+
+Tools are disabled. The test solver can request one unavailable read to
+exercise Pi's native tool continuation. That continuation rechecks the
+same delivery and never submits a new human decision. This pilot covers
+managed RPC pairs and print with synthetic local replies only. Leave raw
+TUI, steering, resumed sessions, live providers and production use disabled
+for mandatory work pending separate qualification.

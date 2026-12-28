@@ -42,9 +42,9 @@ def warning():
     print("CG optional lookup unavailable. Continuing unassisted.", file=sys.stderr, flush=True)
 
 
-def provider_input(body):
-    for msg in body["input"]:
-        content = msg.get("content", [])
+def provider_input(body, pi):
+    for msg in body["messages" if pi else "input"]:
+        content = msg.get("content") or []
         if not isinstance(content, str):
             content = "\n".join(part.get("text", "") for part in content)
         yield msg.get("role"), content
@@ -59,6 +59,20 @@ def codex_reply(text):
     return "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode()
 
 
+BLOCKED_READ_PROBE = object()
+
+
+def pi_reply(text):
+    delta = dict(role="assistant", content=text)
+    reason = "stop"
+    if text is BLOCKED_READ_PROBE:
+        reason = "tool_calls"
+        function = dict(name="read", arguments='{"path":"absent"}')
+        delta = dict(role="assistant", tool_calls=[dict(index=0, id="probe", type="function", function=function)])
+    frame = dict(id="reply", choices=[dict(index=0, delta=delta, finish_reason=reason)])
+    return b"data: " + encode(frame) + b"\n\ndata: [DONE]\n\n"
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -71,8 +85,14 @@ class Handler(BaseHTTPRequestHandler):
             require(0 < size <= 4_194_304, "invalid_frame")
             body = json.loads(self.rfile.read(size))
             if self.path == turn.path + "/hook":
+                if turn.solved and self.server.pending:
+                    turn = self.server.turn = self.server.pending.pop()
                 content = encode(turn.hook(body))
                 content_type = "application/json"
+            elif turn.owner.pi:
+                require(self.path == turn.path + "/v1/chat/completions", "invalid_route")
+                content = pi_reply(turn.solve(body))
+                content_type = "text/event-stream"
             else:
                 require(self.path == turn.path + "/v1/responses", "invalid_route")
                 content = codex_reply(turn.solve(body))
@@ -97,6 +117,7 @@ class Turn:
         self.observe = observe
         self.receipt = self.failure = self.context = None
         self.invoked = self.solved = False
+        self.continuation = False
 
     def fresh(self):
         require(time.monotonic_ns() <= self.deadline, "timeout")
@@ -138,6 +159,8 @@ class Turn:
         self.receipt = frame["detail"]
         self.observe("decision", self.binding)
         self.fresh()
+        if self.owner.pi:
+            return {"context": self.context}
         return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": self.context}}
 
     def solve(self, body):
@@ -145,34 +168,78 @@ class Turn:
         exit_file = self.owner.session.work / ("exit-" + self.id)
         require(exit_file.is_file() and exit_file.read_bytes() == b"0", "launcher_failed")
         self.fresh()
-        messages = list(provider_input(body))
+        messages = list(provider_input(body, self.owner.pi))
+        if self.owner.pi:
+            last = body["messages"][-1]
+            if self.continuation:
+                require(last["role"] == "tool" and last["tool_call_id"] == "probe", "unexpected_tool")
+            else:
+                require(last["role"] == "user", "changed_prompt")
         users = [text for role, text in messages if role == "user"]
-        contexts = [text for role, text in messages if role == "developer"]
+        contexts = [text for role, text in messages if role == ("system" if self.owner.pi else "developer")]
         require(users and users[-1] == self.prompt, "changed_prompt")
         count = sum(text.count('"advisory":') for text in contexts)
         require(count == int(bool(self.context)) and
                 (not self.context or sum(text.count(self.context) for text in contexts) == 1), "missing_delivery")
-        self.observe("delivery", self.binding)
+        if not self.continuation:
+            self.observe("delivery", self.binding)
         require(time.monotonic_ns() <= self.deadline, "timeout")
-        self.solved = True
-        return self.solver(body)
+        answer = self.solver(body)
+        if answer is BLOCKED_READ_PROBE:
+            require(self.owner.pi and not self.continuation, "unexpected_tool")
+            self.continuation = True
+        else:
+            self.solved = True
+        return answer
+
+
+def pi_interaction(command, cwd, env, turns, queued):
+    """Wait for Pi's own disposition for both prompts before finishing the first response."""
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as client:
+        timer = threading.Timer(30, client.kill)
+        timer.start()
+        try:
+            send(client, dict(type="prompt", id="first", message=turns[0].prompt))
+            started = False
+            while True:
+                event = receive(client)
+                if event["type"] == "agent_settled":
+                    require(queued.is_set(), "missing_queue")
+                    return
+                if event["type"] != "response":
+                    continue
+                require(event["success"], "client_failed")
+                if not started:
+                    require(event["id"] == "first" and event["data"]["disposition"] == "started", "not_started")
+                    started = True
+                    send(client, dict(type="prompt", id="next", message=turns[1].prompt, streamingBehavior="followUp"))
+                else:
+                    require(event["id"] == "next" and event["data"]["disposition"] == "queued", "not_queued")
+                    queued.set()
+        finally:
+            timer.cancel()
+            client.kill()
 
 
 class Owner:
     def __init__(self, session, process, git, lookup, notify):
         self.session, self.process, self.git = session, process, git
         self.lookup, self.notify = lookup, notify
-        self.config = (session.home / "config.toml").read_text()
-        self.settings = self.config
-        self.registration = (session.home / "hooks.json").read_bytes()
+        self.pi = session.client == "pi"
+        if not self.pi:
+            self.config = (session.home / "config.toml").read_text()
+            self.settings = self.config
+            self.registration = (session.home / "hooks.json").read_bytes()
         self.launcher_exit = None
 
     def scope(self):
         session = self.session
         session.current()
-        registration = session.home / "hooks.json"
-        require(registration.is_file() and registration.read_bytes() == self.registration
-                and (session.home / "config.toml").read_text() == self.settings, "registration_drift")
+        if not self.pi:
+            registration = session.home / "hooks.json"
+            require(registration.is_file() and registration.read_bytes() == self.registration
+                    and (session.home / "config.toml").read_text() == self.settings, "registration_drift")
         if not session.binding:
             return None
         root, head, branch = subprocess.check_output(
@@ -183,19 +250,76 @@ class Owner:
         revision = head + "." + hashlib.sha256(branch.encode()).hexdigest()
         return dict(workspace=session.binding, project=session.binding, revision=revision)
 
-    def submit(self, prompt, solver, *, turn_id=None, observe=lambda *_: None):
-        self.launcher_exit = None
+    def prepare(self, prompt, solver, turn_id=None, observe=lambda *_: None):
         require(not TRIGGER.match(prompt), "inspection")
         require(0 < len(prompt.encode()) <= 8192, "input_limit")
         self.scope()
         turn = Turn(self, prompt, solver, turn_id or secrets.token_hex(32), observe)
         require(re.fullmatch("[a-f0-9]{64}", turn.id), "invalid_turn")
+        return turn
+
+    def submit(self, prompt, solver, *, turn_id=None, observe=lambda *_: None):
+        self.launcher_exit = None
+        return self.run([self.prepare(prompt, solver, turn_id, observe)])[0]
+
+    def interactive(self, prompt, follow_up, solver):
+        require(self.pi, "unsupported_mode")
+        self.launcher_exit = None
+        queued = threading.Event()
+
+        def wait_for_queue(body):
+            require(queued.wait(4), "missing_queue")
+            return solver(body)
+
+        return self.run([self.prepare(prompt, wait_for_queue), self.prepare(follow_up, solver)], queued)
+
+    def run(self, turns, queued=None):
         session = self.session
+        turn = turns[0]
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
             server.turn = turn
+            server.pending = turns[1:]
+            for pending in server.pending:
+                pending.path = turn.path
             port = server.server_port
             url = f"http://127.0.0.1:{port}{turn.path}/v1"
-            settings = f"""model_provider = "guarded"
+            command = self.configure(url)
+            env = dict(session.env, CG_TURN_GATE=str(port) + turn.path, NO_PROXY="127.0.0.1",
+                       CG_TURN_RESULT=",".join(t.id for t in turns))
+            worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            worker.start()
+            try:
+                if queued is not None:
+                    pi_interaction(command + ["--mode", "rpc"], session.work, env, turns, queued)
+                else:
+                    result = subprocess.run(command + (["-p"] if self.pi else []), cwd=session.work, env=env,
+                                            input=turn.prompt.encode(), capture_output=True, timeout=30)
+            finally:
+                server.shutdown()
+                worker.join()
+        for item in turns:
+            self.check(item)
+        if queued is None:
+            require(not result.returncode, "client_failed")
+        return [item.receipt for item in turns]
+
+    def check(self, turn):
+        self.launcher_exit = None
+        marker = self.session.work / ("exit-" + turn.id)
+        if marker.is_file():
+            self.launcher_exit = int(marker.read_text())
+            marker.unlink()
+        require(not turn.failure, turn.failure)
+        require(turn.invoked and turn.solved, "missing_callback")
+
+    def configure(self, url):
+        session = self.session
+        if self.pi:
+            model = dict(baseUrl=url, api="openai-completions", apiKey="fixture",
+                         models=[dict(id="cg-pilot", name="cg-pilot")])
+            (session.home / "models.json").write_bytes(encode(dict(providers=dict(guarded=model))))
+            return [*session.command, "--provider", "guarded", "--model", "cg-pilot", "--no-tools"]
+        settings = f"""model_provider = "guarded"
 model = "cg-pilot"
 approval_policy = "never"
 [windows]
@@ -209,33 +333,15 @@ stream_max_retries = 0
 [projects.{json.dumps(str(session.work))}]
 trust_level = "trusted"
 """
-            self.settings = settings + self.config
-            (session.home / "config.toml").write_text(self.settings)
-            worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
-            worker.start()
-            try:
-                result = subprocess.run([*session.command, "exec", "--ephemeral", "--skip-git-repo-check",
-                                         "--sandbox", "read-only", "-"], cwd=session.work,
-                                        env=dict(session.env, CG_TURN_GATE=str(port) + turn.path,
-                                                 CG_TURN_RESULT=turn.id, NO_PROXY="127.0.0.1"),
-                                        input=prompt.encode(), capture_output=True, timeout=30)
-            finally:
-                server.shutdown()
-                worker.join()
-        marker = session.work / ("exit-" + turn.id)
-        if marker.is_file():
-            self.launcher_exit = int(marker.read_text())
-            marker.unlink()
-        require(not turn.failure, turn.failure)
-        require(turn.invoked and turn.solved, "missing_callback")
-        require(not result.returncode, "client_failed")
-        return turn.receipt
+        self.settings = settings + self.config
+        (session.home / "config.toml").write_text(self.settings)
+        return [*session.command, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
 
 
 @contextmanager
 def supervise(session, *, git=None, lookup=evidence, notify=warning):
     """Use only with an operator-admitted, local text-only solver."""
-    require(session.client == "codex" and session.turn_engine, "missing_turn_host")
+    require(session.client in ("codex", "pi") and session.turn_engine, "missing_turn_host")
     session.current()
     if session.binding:
         git = canonical(git)

@@ -12,11 +12,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from client_activation import Drift, activate, install
-from turn_supervisor import evidence, supervise
+from turn_supervisor import BLOCKED_READ_PROBE, evidence, supervise
 
 
 class Turns(unittest.TestCase):
-    client = "codex"
+    client = os.environ.get("CG_ACTIVATION_CLIENT", "codex")
 
     def setUp(self):
         trial = tempfile.TemporaryDirectory()
@@ -27,17 +27,23 @@ class Turns(unittest.TestCase):
         self.project = base / "project"
         self.outside = base / "outside"
         self.outside.mkdir()
+        self.disabled = base / "disabled"
+        self.disabled.mkdir()
         self.git = Path(shutil.which("git")).resolve()
         subprocess.run([self.git, "init", "-q", self.project], check=True)
         self.change("first")
         binary = Path(os.environ["CG_EDIT_BIN"])
         suffix = ".exe" if os.name == "nt" else ""
-        spec = dict(client=str(Path(os.environ["CG_CODEX_CLI"]).resolve()),
+        spec = dict(client=str(Path(os.environ[f"CG_{self.client.upper()}_CLI"]).resolve()),
                     engine=str(binary / ("cg-edit" + suffix)), turn_engine=str(binary / ("cg-turn" + suffix)),
                     workspaces=[dict(path=str(self.project), scope="project", kind="gateway",
                                      enabled=True, trusted=True),
                                 dict(path=str(self.outside), scope="session", kind="advisory",
-                                     enabled=True, trusted=True)])
+                                     enabled=True, trusted=True),
+                                dict(path=str(self.disabled), scope="session", kind="advisory",
+                                     enabled=False, trusted=True)])
+        if self.client == "pi":
+            spec["node"] = str(Path(os.environ["CG_NODE"]).resolve())
         install(self.home, self.client, spec)
         self.sequence = []
         self.reply = "hit"
@@ -86,18 +92,23 @@ class Turns(unittest.TestCase):
             self.assertEqual(owner.submit(question, self.solve)["status"], "no_match")
             self.assertNotIn("advisory", self.body)
             self.sequence.clear()
-            registration = session.home / "hooks.json"
+            registration = session.root / "activation_pi.ts" if self.client == "pi" else session.home / "hooks.json"
             run = subprocess.run
 
             def remove_before_start(args, **kwargs):
                 if "exec" in args:
                     registration.unlink()
+                elif "-p" in args and "-e" in args:
+                    index = args.index("-e")
+                    del args[index:index + 2]
                 return run(args, **kwargs)
 
             with patch.object(subprocess, "run", side_effect=remove_before_start):
                 with self.assertRaisesRegex(Drift, "missing_callback"):
                     owner.submit(question, self.solve)
             self.assertIsNone(owner.launcher_exit)
+            if self.client == "pi":
+                registration.unlink()
             with self.assertRaisesRegex(Drift, "registration_drift"):
                 owner.submit(question, self.solve)
             self.assertFalse(self.sequence)
@@ -113,6 +124,47 @@ class Turns(unittest.TestCase):
             owner.submit("Where am I?", self.solve)
             self.assertEqual(self.sequence, ["read", "solve", "read", "warning", "solve"])
             self.assertNotIn("session-scope", self.body)
+
+    @unittest.skipUnless(client == "pi", "Pi RPC")
+    def test_interactive_queue_and_tool(self):
+        requests = []
+
+        def solve(body):
+            requests.append(body["messages"])
+            self.solve(body)
+            return BLOCKED_READ_PROBE if len(requests) == 1 else "Done"
+
+        with activate(self.home, self.client, self.project) as session, supervise(
+                session, git=self.git, lookup=self.lookup) as owner:
+            first, queued = owner.interactive("First?", "Next?", solve)
+            printed = owner.submit("Next?", solve)
+            self.assertEqual(self.sequence, ["read", "solve", "solve", "read", "solve", "read", "solve"])
+            self.assertEqual(len({t["binding"]["turn"] for t in (first, queued, printed)}), 3)
+            self.assertEqual([m[-1]["role"] for m in requests], ["user", "tool", "user", "user"])
+            self.assertIn("Tool read not found", requests[1][-1]["content"])
+            self.assertNotIn(first["binding"]["turn"], json.dumps(requests[2]))
+            (session.root / "activation_pi.ts").unlink()
+            with self.assertRaisesRegex(Drift, "registration_drift"):
+                owner.submit("After removal?", solve)
+            self.assertEqual(len(requests), 4)
+
+    @unittest.skipUnless(client == "pi", "Pi scope handoff")
+    def test_workspace_switch_and_opt_out(self):
+        with activate(self.home, self.client, self.project) as session, supervise(
+                session, git=self.git, lookup=self.lookup) as owner:
+            project = owner.submit("What is known?", self.solve)
+        with activate(self.home, self.client, self.outside) as session, supervise(
+                session, lookup=self.lookup) as owner:
+            outside = owner.submit("What is known?", self.solve)
+            self.assertNotEqual(project["binding"]["session"], outside["binding"]["session"])
+            self.assertNotIn(project["evidence"][0], self.body)
+            self.assertIn("session-scope", self.body)
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls, self.assertRaisesRegex(Drift, "disabled"):
+            with activate(self.home, self.client, self.disabled):
+                self.fail("opted-out workspace activated")
+        # Windows still checks the private home's ACL before reading policy.
+        self.assertFalse(any(call.args[0][0] == session.command[0] for call in calls.call_args_list))
+        self.assertEqual(self.sequence, ["read", "solve"] * 2)
 
 
 if __name__ == "__main__":
