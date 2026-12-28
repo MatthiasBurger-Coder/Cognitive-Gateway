@@ -49,6 +49,15 @@ pub struct LaunchBinding {
     scope: Value,
 }
 impl LaunchBinding {
+    // Only evidence uses the logical client. Admission compares the exact launcher name.
+    fn observation_client(&self) -> Option<Client> {
+        match self.client_name.as_str() {
+            "pi" => Some(Client::Pi),
+            "codex" | "codex-mcp-client" => Some(Client::Codex),
+            _ => None,
+        }
+    }
+
     pub fn new(
         client_name: &str,
         client_version: &str,
@@ -175,11 +184,7 @@ impl Server {
     }
 
     fn assignment(&self, scope: &ScopeBinding, task: &Assignment) -> Option<String> {
-        let client = match self.binding.client_name.as_str() {
-            "pi" => Client::Pi,
-            "codex" => Client::Codex,
-            _ => return None,
-        };
+        let client = self.binding.observation_client()?;
         let owner = &task.owner;
         if self.binding.scope != scope.scope
             || self.binding.principal != scope.session.principal

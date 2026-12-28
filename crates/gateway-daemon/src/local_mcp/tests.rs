@@ -972,6 +972,11 @@ fn operator_trace_binding_isolated_across_client_scope_and_attempt() {
     };
     let mut server = Server::new(launch);
     let codex = server.assignment(&scope, &assignment).unwrap();
+    server.binding.client_name = "codex-mcp-client".into();
+    assert_eq!(server.assignment(&scope, &assignment).unwrap(), codex);
+    scope.session.session_id = "foreign".into();
+    assert!(server.assignment(&scope, &assignment).is_none());
+    scope.session.session_id = "owner".into();
     server.binding.client_name = "pi".into();
     let pi = server.assignment(&scope, &assignment).unwrap();
     assert_ne!(codex, pi);
@@ -982,4 +987,35 @@ fn operator_trace_binding_isolated_across_client_scope_and_attempt() {
     scope.scope = server.binding.scope.clone();
     server.binding.client_name = "unknown".into();
     assert!(server.assignment(&scope, &assignment).is_none());
+}
+
+#[test]
+fn observation_names_do_not_relax_client_admission() {
+    for (configured, presented, version) in [
+        ("codex", "codex-mcp-client", "1.0"),
+        ("codex-mcp-client", "codex", "1.0"),
+        ("codex-mcp-client", "codex-mcp-client", "2.0"),
+    ] {
+        let mut launch = binding();
+        launch.client_name = configured.into();
+        let mut request = initialize();
+        request["params"]["clientInfo"] = json!({"name": presented, "version": version});
+        let mut server = Server::new(launch);
+        assert_eq!(handle(&mut server, request)["error"]["code"], -32000);
+        assert_eq!(server.phase, Phase::Closed);
+    }
+}
+
+#[test]
+fn observation_client_only_recognizes_exact_launcher_names() {
+    for (name, expected) in [
+        ("pi", Some(Client::Pi)),
+        ("codex", Some(Client::Codex)),
+        ("codex-mcp-client", Some(Client::Codex)),
+        ("codex-mcp-client-extra", None),
+        ("Codex", None),
+    ] {
+        let launch = LaunchBinding::new(name, "1.0", "operator", "w", "p", "b").unwrap();
+        assert_eq!(launch.observation_client(), expected);
+    }
 }
