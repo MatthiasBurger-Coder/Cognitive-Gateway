@@ -96,6 +96,79 @@ class Activation(unittest.TestCase):
         self.install(repair=True)
         self.assertEqual(self.status(self.session)["status"], "registered")
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux project snapshots")
+    def test_discovery_follows_checkout_and_isolates_linked_worktree(self):
+        repo, linked = self.projects[0], self.home.parent / "linked"
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", repo, "-c", "user.name=Demo",
+                                            "-c", "user.email=demo@example.invalid", *args]).decode().strip()
+
+        app = repo / "crates/gateway-application"
+        dependency = repo / "crates/gateway-cgsl"
+        (app / "tests").mkdir(parents=True)
+        dependency.mkdir()
+        (repo / "Cargo.toml").write_text(
+            '[workspace]\nmembers=["crates/gateway-application","crates/gateway-cgsl"]\n')
+        (dependency / "Cargo.toml").write_text('[package]\nname="gateway-cgsl"\n')
+        (app / "Cargo.toml").write_text(
+            '[package]\nname="gateway-application"\n[dev-dependencies]\ngateway-cgsl={path="../gateway-cgsl"}\n')
+        (app / "tests/start.rs").write_text("never copy this")
+        git("add", ".")
+        git("commit", "-qm", "start")
+        first = git("rev-parse", "HEAD")
+        git("worktree", "add", "-q", "--detach", str(linked))
+        self.spec["workspaces"].append(dict(self.spec["workspaces"][0], path=str(linked)))
+        self.install()
+        cache = self.home / "cg-project-snapshots"
+        report = self.status(app)["project"]
+        self.assertEqual(report["revision"], first)
+        self.assertEqual(report["stack"]["source"], "Cargo.toml")
+        self.assertEqual(len(report["modules"]), 2)
+        self.assertEqual(report["rules"][0]["source"], "crates/gateway-application/Cargo.toml")
+        self.assertEqual(report["tests"][0]["value"][-2:], ["--test", "start"])
+        with patch.object(activation.discovery.facts.FileKnowledge, "stage", side_effect=AssertionError):
+            self.assertEqual(self.status(repo)["project"], report)
+        other = self.status(linked)["project"]
+        self.assertNotEqual(other["scope"], report["scope"])
+        git("switch", "-qc", "next")
+        git("rm", "-q", "crates/gateway-application/tests/start.rs")
+        git("commit", "-qm", "remove")
+        new = self.status(app)["project"]
+        self.assertEqual(new["revision"], git("rev-parse", "HEAD"))
+        self.assertEqual(new["tests"], "unknown")
+        self.assertEqual(self.status(linked)["project"], other)
+        self.assertEqual(len(list(cache.glob("*.json"))), 3)
+        self.assertFalse(any(b"never copy" in f.read_bytes() for f in cache.iterdir()))
+        self.assertFalse((repo / "unexpected").exists())
+        self.assertIsNone(self.status(self.session)["project"])
+        (app / "Cargo.toml").write_text("dirty")
+        self.assertEqual(self.status(app)["project"], "unknown")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux project snapshots")
+    def test_no_import_on_ambiguous_nested_disabled_or_escaping_roots(self):
+        repo, outside = self.projects
+        inner = repo / "child"
+        subprocess.run(["git", "init", "-q", inner], check=True)
+        link = repo / "alias"
+        link.symlink_to(outside, target_is_directory=True)
+        with patch.object(activation.subprocess, "run", side_effect=AssertionError):
+            self.assertEqual(self.status(inner)["status"], "disabled")
+            self.assertEqual(self.status(link)["reason"], "untrusted_path")
+            self.assertEqual(self.status(repo / ".git")["status"], "disabled")
+            self.spec["workspaces"].append(dict(self.spec["workspaces"][1], path=str(inner), trusted=False))
+            self.install()
+            self.assertEqual(self.status(inner)["status"], "disabled")
+            self.spec["workspaces"][-1]["trusted"] = True
+            self.install()
+            self.assertEqual(self.status(inner)["status"], "disabled")
+            self.spec["workspaces"][0]["enabled"] = False
+            self.spec["workspaces"][1]["trusted"] = False
+            self.install()
+            for directory in (repo, outside, self.home):
+                self.assertEqual(self.status(directory)["status"], "disabled")
+        self.assertFalse((self.home / "cg-project-snapshots").exists())
+
     def test_invoked_launcher_failure(self):
         run = subprocess.run
 
