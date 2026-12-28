@@ -9,6 +9,7 @@ mod curation;
 mod definition_json;
 pub(crate) mod development_capture;
 mod experience;
+pub mod feedback;
 mod observed_goal;
 mod semantic_artifact;
 mod semantics;

@@ -24,9 +24,10 @@ type Result<T> = std::result::Result<T, SessionError>;
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
-    policy: ReferenceId,
-    reviewer: PrincipalId,
-    public_key: Vec<u8>,
+    pub(super) policy: ReferenceId,
+    pub(super) reviewer: PrincipalId,
+    pub(super) public_key: Vec<u8>,
+    pub(super) feedback: Option<super::feedback::Rules>,
     #[serde(default)]
     reviews: Vec<Signed>,
     #[serde(default)]
@@ -105,7 +106,7 @@ impl Lesson {
     }
 }
 
-fn digest(value: &Value) -> String {
+pub(super) fn digest(value: &Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string()))
 }
 
@@ -115,20 +116,24 @@ impl Policy {
         if self.reviewer == owner.principal || self.public_key.len() != 32 {
             return Err(SessionError::AuthorityDenied);
         }
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let verifier = provider
-            .signature_verification_algorithms
-            .mapping
-            .iter()
-            .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ED25519)
-            .and_then(|(_, algorithms)| algorithms.first())
-            .ok_or(SessionError::AuthorityDenied)?;
-        verifier
-            .verify_signature(&self.public_key, bytes.as_bytes(), &signed.signature)
-            .map_err(|_| SessionError::AuthorityDenied)?;
+        verify_signature(&self.public_key, bytes.as_bytes(), &signed.signature)?;
         ReferenceId::new(format!("review-{}", digest(&json!(signed.statement))))
             .map_err(invalid_input)
     }
+}
+
+pub(super) fn verify_signature(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let verifier = provider
+        .signature_verification_algorithms
+        .mapping
+        .iter()
+        .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ED25519)
+        .and_then(|(_, algorithms)| algorithms.first())
+        .ok_or(SessionError::AuthorityDenied)?;
+    verifier
+        .verify_signature(public_key, message, signature)
+        .map_err(|_| SessionError::AuthorityDenied)
 }
 
 struct Service<'a> {
