@@ -150,7 +150,15 @@ print(pathlib.Path(__file__).with_name("response").read_text())
                 with self.assertRaises(ValueError):
                     compare_decisions(off, Trial("on", context(hit), on.tests), lesson)
                 self.tool()
-                write(response, dict(status="ok", result=dict(eligible=False)))
+                row = self.base / ("turn-" + digest([client, self.event["session_id"]]))
+                cached = row.read_bytes()
+                write(response, dict(status="ok", result=dict(eligible=False,
+                    dependency_error="CG_STALE_REVISION")))
+                self.assertIn("superseded", self.tool(2))
+                # Restore the complete old receipt after process exit. The next
+                # edit must still recheck the withdrawn dependency before use.
+                row.write_bytes(cached)
+                row.chmod(0o600)
                 self.assertIn("superseded", self.tool(2))
                 self.assertNotIn("lesson-483", str(self.invoke(turn_id="after")))
 
