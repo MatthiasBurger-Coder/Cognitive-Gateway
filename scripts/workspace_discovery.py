@@ -17,12 +17,13 @@ def select(rows, cwd):
     root = Path(row["path"])
     if not cwd.is_dir():
         return None
-    while cwd != root:
+    for directory in (cwd, *cwd.parents):
+        if directory == root:
+            return row
         # Stay inside the single grant. Even an ignored nested checkout is foreign.
-        if cwd.name.lower() == ".git" or os.path.lexists(cwd / ".git"):
+        if directory.name.lower() == ".git" or os.path.lexists(directory / ".git"):
             return None
-        cwd = cwd.parent
-    return row
+    return None
 
 
 def line(path):
