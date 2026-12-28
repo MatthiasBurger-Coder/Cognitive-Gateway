@@ -775,6 +775,39 @@ class GatewayHookTests(unittest.TestCase):
                 self.assertNotIn(description, context)
                 self.assertTrue(context.endswith(history))
 
+    def test_ordinary_profile_checks_rules_and_process_provenance_independently(self):
+        profile = runpy.run_path(str(ROOT / "scripts/install_codex_ordinary.py"))["profile"]
+        model = dict(model_version="v1", artifact_digest="a" * 64, template_digest="b" * 64)
+        inputs = {"rules": ("policy", "PUBLIC", "c" * 64),
+                  "process": ("handbook", "NORMAL", "d" * 64)}
+
+        def build(changed=None, **overrides):
+            resources = []
+            for label, (source, sensitivity, digest) in inputs.items():
+                ref = dict(id=label, revision="v1", digest="sha256:" + digest)
+                evidence = dict(reference=ref, source_id=source, freshness="current",
+                                sensitivity=sensitivity)
+                if label == changed:
+                    evidence.update(overrides)
+                resources.append(dict(reference=ref, provenance=[evidence]))
+            mapping = dict(canonical_scope="project", revision="r1", resources=resources)
+            return profile(mapping, json.dumps(mapping).encode(), model, 1_800_000_000)
+
+        aliases = build()["capture"]["aliases"]
+        self.assertCountEqual([alias["label"] for alias in aliases], inputs)
+        for alias in aliases:
+            label, fact = alias["label"], alias["fact"]
+            source, sensitivity, digest = inputs[label]
+            self.assertEqual(fact["provenance"]["source_id"], source)
+            self.assertEqual(fact["quality"]["sensitivity"], sensitivity)
+            self.assertEqual(fact["source"]["digest"], digest)
+            mismatch = dict(id=label, revision="v1", digest="sha256:" + "e" * 64)
+            for change in (dict(reference=mismatch), dict(freshness="stale"),
+                           dict(sensitivity="SECRET")):
+                with self.subTest(label=label, field=next(iter(change))):
+                    with self.assertRaisesRegex(ValueError, "Project reference requires review"):
+                        build(label, **change)
+
     def test_installer_probes_both_turn_shapes_without_inference(self):
         check = runpy.run_path(str(ROOT / "scripts/install_codex_ordinary.py"))["check_protocol"]
         seen = []
