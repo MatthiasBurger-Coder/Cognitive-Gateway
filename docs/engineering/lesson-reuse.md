@@ -33,6 +33,38 @@ CI establishes the checks and paths. The signed target binds the original
 run, evidence, scope, revision and policy. Existing validations stay silent.
 Changing their signed content cannot upgrade them.
 
+## Withdraw dependent advice
+
+For a lesson derived from earlier reviewed choices, inspect each parent with
+`inspect-experience` and recall enabled. Require an eligible result with
+`lesson_reference`. Copy the complete references into a nonempty `depends_on`
+array alongside `lesson` in the child's signed `Validate` statement. Each
+reference includes the session, signed lesson ID and a scoped eligibility pin
+with revision, eligibility generation, source snapshot and digest. The
+reviewer must declare every direct dependency. Omit the field for independent
+roots. Existing standalone signatures keep their original bytes.
+
+The [dependency check](../../crates/gateway-daemon/src/local_sessions/curation/dependencies.rs)
+runs at validation, replay, selection of a successor and every inspection.
+It follows up to eight edges per request under the same owner, scope and
+policy. Shared ancestors are rechecked once per inspection. Cycles, missing
+or disputed evidence, changed generations and exhausted budgets withhold
+the child and return a bounded `dependency_error` code. Check the original
+review for the affected inputs. Restore the authorized verification profile
+for access errors. Reconcile stale evidence or split an oversized review
+into independently supported choices. Never drop dependencies to bypass
+the bound.
+
+To withdraw a root durably, submit the signed `Invalidate` action from
+[governed memory](../governed-memory.md#review-captured-experience).
+Read back the root and its descendants. Descendants can retain a historical
+`Validated` state while `eligible` is false and both `lesson` and
+`lesson_reference` are absent. Cached and restored turns must consult again
+before an edit. Withdrawals preserve the source and decisions. A replacement
+requires newly verified evidence and a new signed review. Review dependent
+choices against the replacement explicitly. Old signed references continue
+to point to the withdrawn root.
+
 ## Consult before editing B
 
 In the private admission set `sessions.experience_review.recall` to
@@ -67,9 +99,15 @@ run the following focused checks.
 
 ```sh
 cargo build --locked -p gateway-daemon --bin cg-local --bin cg-mcp --bin cg-edit
-python3 -B tests/scripts/cognitive-test-host.py cargo test --locked -p gateway-daemon --lib postgres_development_review_conflict_restart_and_supersession
+python3 -B tests/scripts/cognitive-test-host.py cargo test --locked -p gateway-daemon --lib -- postgres_development_review_conflict_restart_and_supersession postgres_development_lesson_dependencies_survive_restart bounded_dependencies
 CG_EDIT_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug" python3 -B tests/scripts/test_edit_consultation.py
 ```
+
+For [#581](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/581)
+the PostgreSQL fixture checks a three-lesson chain and an independent
+control across changed generation, simulated root expiry, access loss,
+withdrawal, restart and replay. The edit test restores an old turn on disk
+for both clients before repeating the withdrawn lookup.
 
 The PostgreSQL fixture uses synthetic GitHub responses. The bridge suite
 substitutes the operator response and supplies synthetic decisions.
