@@ -4,8 +4,34 @@ use std::{env, path::Path, process::ExitCode};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let (Some(path), None) = (args.next(), args.next()) else {
-        eprintln!("usage: cg-verify-development ABSOLUTE_PRIVATE_PROFILE");
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--status")) {
+        let Some(profile) = args.next() else {
+            eprintln!(
+                "usage: cg-verify-development --status ABSOLUTE_PRIVATE_PROFILE [WINDOW_SECONDS]"
+            );
+            return ExitCode::from(2);
+        };
+        let window = args.next().and_then(|s| s.to_str()?.parse().ok());
+        if args.next().is_some() {
+            return ExitCode::from(2);
+        }
+        return match gateway_daemon::development::status_profile(Path::new(&profile), window) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!(
+                    "{}: check private profile and capture admission",
+                    error.code()
+                );
+                ExitCode::from(2)
+            }
+        };
+    }
+    let (Some(path), None) = (first, args.next()) else {
+        eprintln!("usage: cg-verify-development [--status] ABSOLUTE_PRIVATE_PROFILE");
         return ExitCode::from(2);
     };
     match gateway_daemon::development::verify_profile(Path::new(&path)) {
