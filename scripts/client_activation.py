@@ -14,6 +14,10 @@ import sys
 import tempfile
 import threading
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import workspace_discovery as discovery
+
 
 VERSIONS = {"codex": "0.180.0", "pi": "1.10.0"}
 HOOKS = ("UserPromptSubmit", "PreToolUse")
@@ -100,11 +104,13 @@ def workspace(row):
     scope = row["scope"]
     require(scope == "project" or (scope == "session" and row["kind"] == "advisory"))
     require(set(row) == {"path", "kind", "scope", "trusted", "enabled"})
-    # Only an exact admitted root and its immediate Git marker are observed.
     marker = root / ".git"
     if scope == "project":
         require(marker.is_dir() or marker.is_file(), "missing_project")
-        return dict(row, identity=identity(root), marker=identity(marker))
+        stamp = identity(marker)
+        if sys.platform == "linux" and row["trusted"] and row["enabled"]:
+            stamp.append(discovery.pin(root))
+        return dict(row, identity=identity(root), marker=stamp)
     require(not os.path.lexists(marker), "project_changed")
     return dict(row, identity=identity(root))
 
@@ -281,6 +287,8 @@ class Session:
     session: str
     binding: str | None
     command: tuple[str, ...]
+    project: dict | str | None
+    cwd: Path
     workspace: Path
     root: Path
     policy: str
@@ -290,7 +298,8 @@ class Session:
         data = read_manifest(self.root)
         require(hashlib.sha256(encode(data)).hexdigest() == self.policy, "policy_changed")
         verify_files(self.root, data)
-        row, = [r for r in data["workspaces"] if Path(r["path"]) == self.workspace]
+        row = discovery.select(data["workspaces"], canonical(self.cwd))
+        require(row and Path(row["path"]) == self.workspace, "workspace_changed")
         require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
                 "workspace_changed")
 
@@ -304,12 +313,16 @@ def activate(home, client, cwd):
     root = installation(home, client)
     data = read(root, client)
     cwd = canonical(cwd)
-    rows = [r for r in data["workspaces"] if Path(r["path"]) == cwd]
-    if not rows or not rows[0]["trusted"] or not rows[0]["enabled"]:
-        raise Drift("disabled")
-    row, = rows
-    require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
-            "workspace_changed")
+    row = discovery.select(data["workspaces"], cwd)
+    require(row is not None, "disabled")
+
+    def validate():
+        require(read(root, client) == data, "policy_changed")
+        require(discovery.select(data["workspaces"], canonical(cwd)) == row, "workspace_changed")
+        require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
+                "workspace_changed")
+
+    validate()
     verify_files(root, data)
     paths = data["paths"]
     require(data["version"] == VERSIONS[client] and data["pins"] == pins(client, paths),
@@ -344,15 +357,18 @@ def activate(home, client, cwd):
         mode = json.loads(policy.stdout)["Ok"]
         require(mode in ("mandatory", "advisory"), "policy_failed")
         binding = hashlib.sha256(encode(row)).hexdigest() if row["scope"] == "project" else None
+        project = discovery.discover(home, row, binding, validate) if binding else None
+        validate()
         yield Session(client, paths["client"], profile, work, env, mode, row["scope"],
-                      secrets.token_hex(16), binding, args, cwd, root, hashlib.sha256(encode(data)).hexdigest(),
-                      paths.get("turn_engine"))
+                      secrets.token_hex(16), binding, args, project, cwd, Path(row["path"]), root,
+                      hashlib.sha256(encode(data)).hexdigest(), paths.get("turn_engine"))
 
 
 def preflight(home, client, cwd):
     try:
         with activate(home, client, cwd) as session:
-            return dict(status="registered", mode=session.mode, scope=session.scope, assisted=False)
+            return dict(status="registered", mode=session.mode, scope=session.scope, assisted=False,
+                        project=session.project)
     except Drift as error:
         if str(error) == "disabled":
             return dict(status="disabled", assisted=False)
