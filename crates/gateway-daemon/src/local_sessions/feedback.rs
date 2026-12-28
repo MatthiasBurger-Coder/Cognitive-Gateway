@@ -115,6 +115,14 @@ fn kind(owner: &OwnerBinding, purpose: Purpose) -> String {
     format!("feedback-v1-{}", digest(&json!([owner, purpose])))
 }
 
+pub(super) fn tombstone() -> FeedbackResult<String> {
+    serde_json::to_string(&Entry::default()).map_err(invalid_input)
+}
+
+pub(super) fn kinds(owner: &OwnerBinding) -> [String; 2] {
+    [Purpose::Preference, Purpose::Correction].map(|purpose| kind(owner, purpose))
+}
+
 // #485 reads only counts, in the same repeatable-read transaction as the funnel.
 pub(crate) fn status(
     tx: &mut postgres::Transaction<'_>,
@@ -348,6 +356,7 @@ pub fn operate(admission: &str, request: &str) -> FeedbackResult<Value> {
         .filter(|s| s.enabled && s.issuers.contains(&owner.principal))
         .ok_or(DENIED)?;
     let policy = config.experience_review.as_ref().ok_or(DENIED)?;
+    let _guard = erasure::guard(&config.store_file, binding.canonical_scope.as_str(), &owner)?;
     let rules = policy.feedback.as_ref().ok_or(DENIED)?;
     if policy.reviewer == owner.principal
         || rules.user_key == policy.public_key

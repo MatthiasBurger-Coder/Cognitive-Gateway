@@ -673,17 +673,26 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
 #[cfg(unix)]
 #[test]
 fn postgres_development_review_conflict_restart_and_supersession() {
-    review_fixture(false)
+    review_fixture(false, false)
 }
 
 #[cfg(unix)]
 #[test]
 fn postgres_development_lesson_dependencies_survive_restart() {
-    review_fixture(true)
+    review_fixture(true, false)
 }
 
 #[cfg(unix)]
-fn review_fixture(chain: bool) {
+#[test]
+fn postgres_development_learning_erasure() {
+    // Requires the separately installed operator and publication binaries.
+    if std::env::var("CG_TEST_ERASURE").as_deref() == Ok("1") {
+        review_fixture(true, true);
+    }
+}
+
+#[cfg(unix)]
+fn review_fixture(chain: bool, erase: bool) {
     use crate::{
         codex_workspace::admit_local, local_sessions::development_capture::Capture, trusted_file,
     };
@@ -924,6 +933,87 @@ print('200',end='')
         sign(&mut config, 3, "Validate", Value::Null);
         apply(3).unwrap();
         assert!(installed(2)["lesson"].is_object());
+        if erase {
+            let other = repository().unwrap();
+            let control = named_task(&other, "first");
+            let mut unrelated = config.clone();
+            unrelated["mappings"][0]["canonical_scope"] = json!(control.scope);
+            let second = root.join("other");
+            trusted_file::create_private(&second, unrelated.to_string().as_bytes()).unwrap();
+            let other_capture = Capture {
+                admission: &second,
+                ..capture
+            };
+            other
+                .verify_and_capture(&control, &Source(3), |r, t| {
+                    other_capture.record(r, t, now_seconds)
+                })
+                .unwrap();
+            let phase = |name: &str| {
+                let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/scripts/learning_erasure.py");
+                assert!(
+                    Command::new("python3")
+                        .arg("-IB")
+                        .arg(script)
+                        .arg(&path)
+                        .arg(crate::local_sessions::qualification_bin_dir())
+                        .arg(name)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            let mut client = repo.database().get().unwrap();
+            let tables = ["cg_memory_entries", "cg_verified_executions"];
+            let backup = |client: &mut postgres::Client, scope: &str| {
+                tables.map(|table| {
+                    let sql = format!(
+                        "SELECT coalesce(json_agg(t ORDER BY row_to_json(t)::text)::text,'[]')
+                         FROM {table} t WHERE scope=$1"
+                    );
+                    client
+                        .query_one(&sql, &[&scope])
+                        .unwrap()
+                        .get::<_, String>(0)
+                })
+            };
+            let before = backup(&mut client, task.scope.as_str());
+            let retained = backup(&mut client, control.scope.as_str());
+            assert_ne!(retained[0], "[]");
+            phase("interrupt");
+            let denied = || {
+                assert!(run(1, "inspect-experience").is_err());
+                assert!(apply(1).is_err());
+                assert!(
+                    repo.verify_and_capture(task, &Source(3), |r, t| capture.record(
+                        r,
+                        t,
+                        now_seconds
+                    ))
+                    .is_err()
+                );
+            };
+            denied();
+            assert_eq!(backup(&mut client, task.scope.as_str()), before);
+            phase("resume");
+            assert_eq!(backup(&mut client, task.scope.as_str()), ["[]", "[]"]);
+            for (table, data) in tables.into_iter().zip(&before) {
+                let sql = format!(
+                    "INSERT INTO {table} SELECT * FROM
+                    json_populate_recordset(NULL::{table},$1::text::json)"
+                );
+                client.execute(&sql, &[data]).unwrap();
+            }
+            assert_eq!(backup(&mut client, task.scope.as_str()), before);
+            denied();
+            phase("restore");
+            denied();
+            assert_eq!(backup(&mut client, task.scope.as_str()), ["[]", "[]"]);
+            assert_eq!(backup(&mut client, control.scope.as_str()), retained);
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
         recall(true);
         let previous = root.join("previous");
         trusted_file::create_private(&previous, config.to_string().as_bytes()).unwrap();
