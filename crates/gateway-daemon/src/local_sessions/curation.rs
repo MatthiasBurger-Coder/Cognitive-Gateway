@@ -27,6 +27,7 @@ pub(super) struct Policy {
     pub(super) policy: ReferenceId,
     pub(super) reviewer: PrincipalId,
     pub(super) public_key: Vec<u8>,
+    pub(super) lifecycle: Option<super::erasure::Rules>,
     pub(super) feedback: Option<super::feedback::Rules>,
     #[serde(default)]
     reviews: Vec<Signed>,
@@ -111,6 +112,31 @@ pub(super) fn digest(value: &Value) -> String {
 }
 
 impl Policy {
+    pub(super) fn lessons(&self, owner: &OwnerBinding, scope: &str, id: &str) -> Vec<Value> {
+        let identity = digest(&json!(owner));
+        self.reviews
+            .iter()
+            .filter(|row| {
+                let target = &row.statement.target;
+                target["scope"] == scope
+                    && target["id"] == id
+                    && target["owner"] == identity
+                    && row.statement.lesson.is_some()
+                    && self.authenticate(owner, row).is_ok()
+            })
+            .map(|row| {
+                let s = &row.statement;
+                let warning = s.prevention.as_ref().map(|pair| &pair.risk);
+                let parents = s
+                    .depends_on
+                    .iter()
+                    .map(|d| digest(&json!(d)))
+                    .collect::<Vec<_>>();
+                json!({"lesson":s.lesson,"warning":warning,"parents":parents})
+            })
+            .collect()
+    }
+
     fn authenticate(&self, owner: &OwnerBinding, signed: &Signed) -> Result<ReferenceId> {
         let bytes = json!(signed.statement).to_string();
         if self.reviewer == owner.principal || self.public_key.len() != 32 {
@@ -541,6 +567,8 @@ pub(super) fn operate(
         .sessions
         .ok_or(SessionError::AuthorityDenied)?;
     let checkpoint = repo.load(owner, session)?.checkpoint;
+    let _guard =
+        super::erasure::guard(&config.store_file, checkpoint.goal.scope().as_str(), owner)?;
     let key = format!("review-denied-{}", digest(&json!([owner, session])));
     let mut store = PostgresMemoryStore::from_pool(repo.database())
         .map_err(|_| SessionError::StorageUnavailable)?;

@@ -8,6 +8,7 @@ mod boundary_tests;
 mod curation;
 mod definition_json;
 pub(crate) mod development_capture;
+pub mod erasure;
 mod experience;
 pub mod feedback;
 mod observed_goal;
