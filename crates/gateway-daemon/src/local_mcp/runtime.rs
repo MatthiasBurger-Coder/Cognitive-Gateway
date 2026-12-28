@@ -191,7 +191,9 @@ impl Server {
         };
         self.metrics.completed += 1;
         self.metrics.failed += u64::from(class != FailureClass::None);
-        eprintln!(
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
             "{}",
             json!({"event":"local_call_finished","correlation_id":correlation,
             "delivery":if delivery.is_ok() { "accepted" } else { "unknown" },
@@ -253,7 +255,7 @@ impl Server {
                             })))
             });
             if !application_call {
-                if let Some(response) = self.handle(&frame) {
+                if let Some(response) = self.logged_handle(&frame, &correlation) {
                     self.emit(transport, response, write_timeout, &correlation, started)?;
                 }
                 continue;
@@ -271,9 +273,10 @@ impl Server {
             self.metrics = worker.metrics.clone();
             worker.context = Some(context.clone());
             let (tx, rx) = mpsc::sync_channel(1);
+            let worker_correlation = correlation.clone();
             std::thread::Builder::new()
                 .spawn(move || {
-                    let response = worker.handle(&frame);
+                    let response = worker.logged_handle(&frame, &worker_correlation);
                     worker.context = None;
                     let _ = tx.send((worker, response));
                 })
@@ -516,6 +519,40 @@ mod tests {
     fn serve(server: &mut Server, wire: &mut Wire) -> Result<(), TransportError> {
         server.serve(wire, Duration::from_secs(1), Duration::from_secs(1))
     }
+    #[cfg(unix)]
+    #[test]
+    fn worker_spans_share_the_response_correlation() {
+        let path = std::env::temp_dir().join(format!(
+            "cg-worker-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (server, mut wire) = setup(5, false, vec![]);
+        let mut server = server.with_method_logging(Some(&path));
+        serve(&mut server, &mut wire).unwrap();
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let correlation = wire.output[0]["result"]["_meta"]["cg/correlation_id"]
+            .as_str()
+            .unwrap();
+        let events: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 4);
+        assert!(
+            events
+                .iter()
+                .all(|row| row["correlation_id"] == correlation)
+        );
+        assert_eq!(events[0]["target"], "Server::handle");
+        assert_eq!(events[1]["target"], "Server::call");
+        assert!(!log.contains("cg_registry_inspect_v1"));
+    }
+
     #[test]
     fn active_cancel_disconnect_errors_and_deadline_are_bounded() {
         for fault in [

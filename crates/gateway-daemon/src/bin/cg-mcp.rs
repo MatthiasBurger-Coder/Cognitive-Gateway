@@ -13,7 +13,7 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         eprintln!(
-            "cg-mcp --client-name NAME --client-version VERSION --principal ID --workspace ID --project ID --binding ID\nPrivate stdio MCP; trusted launcher arguments required. No provider credentials. Optional --runtime-limits FILE (bounded JSON); --diagnostics prints default limits. Optional admission: --admission FILE --cwd ABSOLUTE_PATH --repository ABSOLUTE_PATH --session ID."
+            "cg-mcp --client-name NAME --client-version VERSION --principal ID --workspace ID --project ID --binding ID\nPrivate stdio MCP; trusted launcher arguments required. No provider credentials. Optional --runtime-limits FILE (bounded JSON); --diagnostics prints default limits. Optional --method-log stderr or --method-log ABSOLUTE_NEW_FILE (also mirrors stderr method events). Optional admission: --admission FILE --cwd ABSOLUTE_PATH --repository ABSOLUTE_PATH --session ID."
         );
         return;
     }
@@ -45,6 +45,18 @@ fn main() {
         eprintln!("Local MCP credential environment denied; launch with a clean environment.");
         std::process::exit(2);
     }
+    let method_log = args
+        .chunks_exact(2)
+        .position(|pair| pair[0] == "--method-log")
+        .map(|pair| {
+            let index = pair * 2;
+            let target = args.remove(index + 1);
+            args.remove(index);
+            if target != "stderr" && !std::path::Path::new(&target).is_absolute() {
+                fail();
+            }
+            target
+        });
     let keys = [
         "--client-name",
         "--client-version",
@@ -99,6 +111,10 @@ fn main() {
     let read_timeout = Duration::from_millis(limits.idle_timeout_ms);
     let write_timeout = Duration::from_millis(limits.write_timeout_ms);
     server = server.with_limits(limits).unwrap_or_else(|_| fail());
+    if let Some(target) = method_log {
+        server =
+            server.with_method_logging((target != "stderr").then(|| std::path::Path::new(&target)));
+    }
     if server
         .serve(&mut transport, read_timeout, write_timeout)
         .is_err()
