@@ -1,6 +1,7 @@
 //! The host supplies a private decision, never client claims or raw traces.
 use super::*;
 use gateway_application::forensics::RepairDecision;
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +41,7 @@ impl ChangeVerifier for Verifier<'_> {
         self.source.observe(task)
     }
 
-    fn repair(&self, task: &Assignment) -> Result<Option<RepairLink>> {
+    fn repair(&self, task: &Assignment, checks: &Checks) -> Result<Option<RepairLink>> {
         let Some(path) = self.grant else {
             return Ok(None);
         };
@@ -50,8 +51,50 @@ impl ChangeVerifier for Verifier<'_> {
         if time.is_none() || !link.matches(task, &receipt) {
             return Err(SessionError::InvalidState);
         }
+        for checkout in [&self.source.checkout, &self.source.workspace] {
+            checkout.read(&[
+                "merge-base",
+                "--is-ancestor",
+                &grant.failed.head,
+                &task.head,
+            ])?;
+        }
+        let api = repository_api(&self.source.github, task)?;
+        let prior = receipt.checks().ok_or(SessionError::InvalidState)?;
+        for (assignment, id, result) in [
+            (&grant.failed, prior.ids[0], "failure"),
+            (task, checks.ids[0], "success"),
+        ] {
+            let job = api(format!("actions/jobs/{id}"))?;
+            verify_step(&job, assignment, id, result, grant.decision.regression())?;
+        }
         Ok(Some(link))
     }
+}
+
+/// A green job can hide a skipped test. Require one dedicated pinned step
+/// with the same result as its independently verified job on each revision.
+fn verify_step(job: &Value, task: &Assignment, id: u64, result: &str, pin: &str) -> Result<()> {
+    if job["id"] != id
+        || job["run_id"] != task.ci_run
+        || job["run_attempt"] != task.attempt
+        || job["head_sha"] != task.head
+        || job["name"] != task.jobs[0]
+        || job["status"] != "completed"
+        || job["conclusion"] != result
+    {
+        return Err(STALE);
+    }
+    let mut matching = job["steps"].as_array().ok_or(STALE)?.iter().filter(|step| {
+        step["name"].as_str().is_some_and(|name| {
+            !name.trim().is_empty() && format!("{:x}", Sha256::digest(name.as_bytes())) == pin
+        })
+    });
+    let step = matching.next().ok_or(STALE)?;
+    if matching.next().is_some() || step["status"] != "completed" || step["conclusion"] != result {
+        return Err(STALE);
+    }
+    Ok(())
 }
 
 impl Verifier<'_> {
@@ -93,6 +136,29 @@ mod tests {
                 results: [self.0, Outcome::Failed, Outcome::Failed],
                 workflow: Outcome::Failed,
             })
+        }
+    }
+
+    #[test]
+    fn a_green_job_cannot_cover_a_skipped_duplicate_or_unrelated_step() {
+        use serde_json::json;
+        let task = assignment();
+        let step = json!({"name":"pinned","status":"completed","conclusion":"success"});
+        let job = json!({"id":8,"run_id":task.ci_run,"run_attempt":task.attempt,"name":task.jobs[0],
+            "head_sha":task.head,"status":"completed","conclusion":"success","steps":[step]});
+        let pin = format!("{:x}", Sha256::digest("pinned"));
+        let check = |row| verify_step(row, &task, 8, "success", &pin);
+        check(&job).unwrap();
+        for (path, value) in [
+            ("/steps/0/conclusion", json!("skipped")),
+            ("/head_sha", json!(task.base)),
+            ("/steps/0/name", json!("other")),
+            ("/steps", json!([step, step])),
+            ("/run_attempt", json!(0)),
+        ] {
+            let mut denied = job.clone();
+            *denied.pointer_mut(path).unwrap() = value;
+            assert_eq!(check(&denied), Err(STALE));
         }
     }
 

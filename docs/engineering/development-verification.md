@@ -95,9 +95,14 @@ For [#528](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/528)
 first journal the failing test job with the normal verifier while its PR head
 is current. Keep the same terminal session, run, repository, issue, PR,
 policy and workflow for the fix. Pin a different head, tree, CI run and
-check suite. Use the same first job for the regression. The operator must
-independently confirm the specific failing test and its successful rerun
-against the two revisions. A job conclusion alone cannot identify the test.
+check suite. The failed commit must be an ancestor of the fix in both
+checkouts. Reproduce the failure on the new lineage after a history rewrite.
+Use the same first job with a dedicated step running just the regression.
+Set `decision.regression` to the lowercase SHA-256 of that exact UTF-8 step
+name. Independently review its workflow definition. The verifier fetches both
+Actions jobs by their receipt IDs and requires one matching completed step,
+first with `failure`, then with `success`. A skipped, renamed or duplicated
+step cannot qualify. Keep job and step output out of the evidence files.
 
 Before the first verification of the fix, set optional `repair_grant` in
 both the capture profile and the verification-only curation profile to the

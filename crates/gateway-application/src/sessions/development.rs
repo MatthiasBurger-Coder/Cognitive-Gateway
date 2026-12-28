@@ -147,7 +147,7 @@ pub trait ChangeVerifier {
     fn observe(&self, assignment: &Assignment) -> Result<Checks>;
 
     /// Optional host evidence. Never supplied by a development client.
-    fn repair(&self, _task: &Assignment) -> Result<Option<RepairLink>> {
+    fn repair(&self, _task: &Assignment, _checks: &Checks) -> Result<Option<RepairLink>> {
         Ok(None)
     }
 }
@@ -274,13 +274,13 @@ pub fn assess(
     let receipt = Receipt {
         key: task.key()?,
         assignment: task.clone(),
-        checks,
         outcome,
         repair: if outcome == Outcome::Verified {
-            source.repair(task)?
+            source.repair(task, checks.as_ref().ok_or(SessionError::InvalidState)?)?
         } else {
             None
         },
+        checks,
     };
     receipt.validate(state)?;
     Ok(receipt)

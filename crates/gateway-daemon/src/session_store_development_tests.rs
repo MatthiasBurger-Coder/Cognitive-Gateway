@@ -750,10 +750,21 @@ fn capture_repair(repo: &PostgresSessionStore, fixed: &Assignment, root: &std::p
     }
 
     let mut failed = fixed.clone();
-    failed.head = "9".repeat(40);
-    failed.tree = "8".repeat(40);
+    use crate::development::tests::run_git;
+    let workspace = root.join("workspace");
+    failed.head = run_git(&workspace, &["rev-parse", "HEAD^"]);
+    failed.tree = run_git(&workspace, &["rev-parse", "HEAD^^{tree}"]);
     failed.ci_run += 1;
     failed.check_suite += 1;
+    let responses = root.join("responses");
+    let mut api: Value = serde_json::from_slice(&fs::read(&responses).unwrap()).unwrap();
+    let step = "regression test";
+    for (task, id, result) in [(&failed, 7, "failure"), (fixed, 1, "success")] {
+        api[format!("actions/jobs/{id}")] = json!({"id":id,"run_id":task.ci_run,"run_attempt":task.attempt,
+            "head_sha":task.head,"name":task.jobs[0],"status":"completed","conclusion":result,
+            "steps":[{"name":step,"status":"completed","conclusion":result}]});
+    }
+    fs::write(&responses, api.to_string()).unwrap();
     let binding = ObservationContext::binding(&failed, Client::Pi).unwrap();
     let mut event = json!({"context":{"binding":binding,"instance":1,"request":1,"attempt":failed.attempt},
         "span":1,"operation":"delivery","sequence":1});
@@ -781,7 +792,7 @@ fn capture_repair(repo: &PostgresSessionStore, fixed: &Assignment, root: &std::p
         "decision":{"version":1,"client":"pi","trace_sha256":digest,"case_ref":case,
         "product":{"reviewer":1,"evidence":id(1)},"engineering":{"reviewer":2,"evidence":id(2)},
         "qa":{"reviewer":3,"evidence":id(3)},"hypotheses":[id(4),id(5)],"counterevidence":id(6),
-        "regression":id(7),"rca":id(8),"repair":id(9),"confirmed":true,"approved":true}});
+        "regression":format!("{:x}",Sha256::digest(step)),"rca":id(8),"repair":id(9),"confirmed":true,"approved":true}});
     create_private(&grant, value.to_string().as_bytes()).unwrap();
     let review = root.join("first.json");
     let mut profile: Value = serde_json::from_slice(&fs::read(&review).unwrap()).unwrap();
@@ -822,6 +833,16 @@ fn review_fixture(chain: bool, erase: bool) {
     let checkout = root.join("checkout");
     let (mut git, _) = crate::development::tests::git_fixture(&workspace);
     git.jobs[0] = "quality (application)".into();
+    if chain && !erase {
+        use crate::development::tests::run_git;
+        let regression = || std::fs::read_to_string(workspace.join("file")).unwrap() == "fixed";
+        assert!(!regression());
+        std::fs::write(workspace.join("file"), "fixed").unwrap();
+        run_git(&workspace, &["commit", "-am", "fix regression"]);
+        assert!(regression());
+        git.head = run_git(&workspace, &["rev-parse", "HEAD"]);
+        git.tree = run_git(&workspace, &["rev-parse", "HEAD^{tree}"]);
+    }
     assert!(
         Command::new("git")
             .args(["clone", "--quiet"])
