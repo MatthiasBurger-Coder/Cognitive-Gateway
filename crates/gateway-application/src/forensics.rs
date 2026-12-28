@@ -48,6 +48,11 @@ fn case_id(assignment: &Assignment, client: Client, trace: &str) -> Option<Strin
 }
 
 impl RepairDecision {
+    /// SHA-256 of the dedicated regression step name pinned by the reviewer.
+    pub fn regression(&self) -> &str {
+        &self.regression
+    }
+
     /// References only, never permission to apply or accept the repair.
     pub fn references(&self, assignment: &Assignment) -> Option<[String; 2]> {
         let reviewers = [
