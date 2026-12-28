@@ -15,6 +15,9 @@ pub(crate) use development_evidence::now_seconds;
 mod retention;
 use retention::Lookup;
 
+#[path = "session_store_attempts.rs"]
+mod repair_attempts;
+
 const MAX_SESSIONS: usize = 64;
 const MAX_ENTRIES: usize = 4096;
 
