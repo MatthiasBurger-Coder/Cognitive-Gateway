@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from client_activation import Drift, activate, install
+from client_activation import Drift, Launch, activate, install, pins
 from turn_supervisor import evidence, supervise
 
 
@@ -32,13 +32,15 @@ class Turns(unittest.TestCase):
         self.change("first")
         binary = Path(os.environ["CG_EDIT_BIN"])
         suffix = ".exe" if os.name == "nt" else ""
-        spec = dict(client=str(Path(os.environ["CG_CODEX_CLI"]).resolve()),
-                    engine=str(binary / ("cg-edit" + suffix)), turn_engine=str(binary / ("cg-turn" + suffix)),
-                    workspaces=[dict(path=str(self.project), scope="project", kind="gateway",
+        paths = dict(python=str(Path(sys.executable).resolve()),
+                     client=str(Path(os.environ["CG_CODEX_CLI"]).resolve()),
+                     engine=str(binary / ("cg-edit" + suffix)), turn_engine=str(binary / ("cg-turn" + suffix)))
+        spec = dict(workspaces=[dict(path=str(self.project), scope="project", kind="gateway",
                                      enabled=True, trusted=True),
                                 dict(path=str(self.outside), scope="session", kind="advisory",
                                      enabled=True, trusted=True)])
-        install(self.home, self.client, spec)
+        self.launch = Launch(paths, pins(self.client, paths))
+        install(self.home, self.client, spec, launch=self.launch)
         self.sequence = []
         self.reply = "hit"
 
@@ -59,7 +61,10 @@ class Turns(unittest.TestCase):
         return "Done"
 
     def test_questions_and_failures(self):
-        with activate(self.home, self.client, self.project) as session, supervise(
+        with self.assertRaises(Drift):
+            install(self.home, self.client, dict(workspaces=[], turn_engine=str(self.project / "cg-turn")),
+                    launch=self.launch)
+        with activate(self.home, self.client, self.project, launch=self.launch) as session, supervise(
                 session, git=self.git, lookup=self.lookup) as owner:
             question = "Which revision?"
             one = owner.submit(question, self.solve)
@@ -104,7 +109,7 @@ class Turns(unittest.TestCase):
             self.assertIsNone(owner.launcher_exit)
 
     def test_session_and_visible_loss(self):
-        with activate(self.home, self.client, self.outside) as session, supervise(
+        with activate(self.home, self.client, self.outside, launch=self.launch) as session, supervise(
                 session, lookup=self.lookup, notify=lambda: self.sequence.append("warning")) as owner:
             hit = owner.submit("Where am I?", self.solve)
             self.assertEqual(hit["binding"]["scope"], {"scope": "session"})

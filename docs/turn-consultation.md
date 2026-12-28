@@ -45,8 +45,10 @@ ordering and absence detection still require installed observations.
 ## Codex question pilot
 
 Use the [managed registration](client-activation.md) for a disposable
-profile. Add `turn_engine` to the installation specification with the
-resolved path of [cg-turn](../crates/gateway-daemon/src/bin/cg-turn.rs).
+profile. Deploy [cg-turn](../crates/gateway-daemon/src/bin/cg-turn.rs)
+beside cg-edit. Include its digest as `turn_engine` in the trusted release
+file. Embedded hosts supply its canonical path and independent digest in
+`Launch`. Keep executable selection outside the workspace specification.
 On Windows repair earlier pilot registrations after reviewing the
 PowerShell invocation. Use the same reviewed release for the launcher,
 helper and private Rust engine. Keep credentials and live settings out
