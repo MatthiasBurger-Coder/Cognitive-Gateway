@@ -83,7 +83,7 @@ impl Profile {
                     database: &self.database,
                 };
                 repository.verify_and_capture(&self.assignment, &source, |receipt, observed| {
-                    source.recheck(receipt)?;
+                    source.recheck(receipt.assignment(), receipt.repair())?;
                     capture.record(receipt, observed, crate::session_store::now_seconds)
                 })
             }

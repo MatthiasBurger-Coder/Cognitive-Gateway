@@ -68,6 +68,9 @@ impl ChangeVerifier for Verifier<'_> {
             let job = api(format!("actions/jobs/{id}"))?;
             verify_step(&job, assignment, id, result, grant.decision.regression())?;
         }
+        // The network reads may outlive either grant. Reopen both before
+        // returning evidence to the curation and recall paths.
+        self.recheck(task, Some(&link))?;
         Ok(Some(link))
     }
 }
@@ -98,11 +101,11 @@ fn verify_step(job: &Value, task: &Assignment, id: u64, result: &str, pin: &str)
 }
 
 impl Verifier<'_> {
-    pub(super) fn recheck(&self, receipt: &Receipt) -> Result<()> {
+    pub(super) fn recheck(&self, task: &Assignment, expected: Option<&RepairLink>) -> Result<()> {
         if let Some(path) = self.grant {
             let grant: Grant = read_private(path)?;
-            let link = grant.link(receipt.assignment(), crate::session_store::now_seconds()?)?;
-            if receipt.repair() != Some(&link) {
+            let link = grant.link(task, crate::session_store::now_seconds()?)?;
+            if expected != Some(&link) {
                 return Err(SessionError::AuthorityDenied);
             }
         }
