@@ -8,6 +8,7 @@ use std::io::{BufRead, Write};
 
 mod http;
 mod normalization;
+pub mod refresh;
 pub use http::CurlReader;
 pub use normalization::GitHubResultNormalizer;
 
