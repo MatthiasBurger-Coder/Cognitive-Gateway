@@ -781,6 +781,10 @@ print('200',end='')
             .unwrap();
     }
     repair_attempts::bind_repair(&repo, &tasks[1]);
+    let pair = json!({"worktree":format!("{:064x}",10),"failed":format!("{:064x}",1),
+        "repaired":format!("{:064x}",2),"risk":"missing_validation"});
+    config["mappings"][0]["sessions"]["experience_review"]["current_repairs"] =
+        json!({"second":pair});
     let invoke = |path: &std::path::Path, index: usize, decision: &str| {
         let root = workspace.to_str().unwrap();
         let (_, app) = admit_local(
@@ -862,6 +866,9 @@ print('200',end='')
             } else {
                 format!("{:x}", Sha256::digest(br#"["No push"]"#))
             };
+            if i == 1 {
+                statement["prevention"] = pair.clone();
+            }
             statement["lesson"] = json!({"module":"file","constraints_digest":constraints,
                 "test":tasks[i].jobs[0],"checks":[1,2,3]});
         }
@@ -909,7 +916,9 @@ print('200',end='')
             vec![original.clone()],
         );
         apply(1).unwrap();
-        let middle = installed(1)["lesson_reference"].clone();
+        let second = installed(1);
+        assert_eq!(second["lesson"]["risk"], "missing_validation");
+        let middle = second["lesson_reference"].clone();
         review(&mut config, 2, "Validate", Value::Null, vec![middle]);
         apply(2).unwrap();
         sign(&mut config, 3, "Validate", Value::Null);
@@ -1030,6 +1039,14 @@ print('200',end='')
         if i == 1 {
             let single = installed(i);
             assert_eq!(single["lesson"]["run"], "run-second");
+            assert_eq!(single["lesson"]["risk"], "missing_validation");
+            let mut revoked = config.clone();
+            revoked["mappings"][0]["sessions"]["experience_review"]["current_repairs"] = json!({});
+            std::fs::write(&path, revoked.to_string()).unwrap();
+            let suppressed = installed(i);
+            assert!(suppressed["lesson"].get("risk").is_none());
+            assert_eq!(suppressed["lesson"]["run"], "run-second");
+            std::fs::write(&path, config.to_string()).unwrap();
             assert_eq!(single["lesson"]["add_test"]["checks"], json!([1, 2, 3]));
             recall(true);
             let mut disabled = config.clone();

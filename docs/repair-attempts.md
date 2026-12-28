@@ -95,3 +95,44 @@ The shared-service checks above also exercise the lower time boundary, tied
 delivery requests, replay after reopening the database, changed conditions,
 clock regression, revoked references and verified reset. They use recorded
 outcomes and never schedule a third repair.
+
+## Warning before a risky edit (#584)
+
+For an approved local #483 test recommendation, the independent reviewer can
+also sign a `prevention` object on the validation statement. It contains the
+`worktree`, `failed` and `repaired` digest references from the repair journal
+and one bounded `risk` code. Supported codes are `compatibility`,
+`incorrect_result`, `missing_validation` and `data_loss`. The current private
+`experience_review.current_repairs` mapping must authorize the identical
+object under that source session ID. Remove the mapping when the source
+grant lapses. Old statements remain valid without a prevention claim.
+
+The daemon checks the ordered failed and independently verified attempts,
+their current #480 receipts, matching nontransient check, target and
+applicability, the retention window and the exact reviewed repair assignment.
+Only the risk code accompanies an eligible lesson. Missing authorization or
+an unavailable pair suppresses the warning. No failed attempt becomes
+cross-task advice or an example. This route uses local evidence only.
+
+Set `warning_directory` on both [consultation profiles](edit-consultation.md)
+to the same absolute private Linux directory (0700) outside the checkout.
+The proposed edit must match the one reviewed module, scope, repository,
+constraints and policy. On a freshly revalidated edit the shared
+[warning adapter](../scripts/regression_warning.py) claims one display per
+scope, risk and evidence generation by exclusive file creation. Pi and Codex
+share the claim. A new approved lesson revision can produce a new warning.
+The advisory changes neither the consultation decision nor effect authority.
+Storage failure suppresses optional display. Remove `warning_directory` to
+disable it.
+
+A `warning-<id>` claim begins with unknown impact. A crash can prevent actual
+display after a claim. Only the operator may supply an independent observation
+through `observe(directory, id, effect, evidence)`, with a nonzero SHA-256
+reference and either `dismissed` or `changed_decision`. The first
+`effect-<id>` is immutable. Neither record establishes a verified repair or a
+prevented failure. Keep the two records together for #539.
+
+Run the shared-service tests with filter `session_store::tests::development`
+after building `cg-local`. For both client contracts, build `cg-edit` and
+`cg-mcp`, set `CG_EDIT_BIN` to their absolute directory and run
+`python3 -B tests/scripts/check-edit-consultation.py`.

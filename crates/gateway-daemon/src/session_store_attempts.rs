@@ -290,3 +290,77 @@ impl RepairAdvisories for PostgresSessionStore {
         })
     }
 }
+
+// Pre-edit advice uses only the signed and currently admitted pair. Reading
+// does not create a journal or infer an attempt from a successful receipt.
+impl PostgresSessionStore {
+    pub(crate) fn confirmed_repair(
+        &self,
+        assignment: &gateway_application::sessions::development::Assignment,
+        worktree: &AttemptRef,
+        failed: &AttemptRef,
+        repaired: &AttemptRef,
+    ) -> Result<bool> {
+        let a = assignment;
+        let task = RepairTask {
+            owner: a.owner.clone(),
+            worktree: worktree.clone(),
+            scope: a.scope.clone(),
+            session: a.session.clone(),
+            run: a.run.clone(),
+            repository: a.repository,
+            issue: a.issue,
+        };
+        let snapshot = self.load(&a.owner, &a.session)?.checkpoint.snapshot;
+        let kind = journal_key(&task)?;
+        let mut connection = self
+            .database()
+            .get()
+            .map_err(|_| SessionError::StorageUnavailable)?;
+        let mut tx = connection
+            .transaction()
+            .map_err(|_| SessionError::StorageUnavailable)?;
+        let row=tx.query_opt("SELECT payload,digest FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR SHARE",
+            &[&task.scope.as_str(),&kind]).map_err(|_|SessionError::StorageUnavailable)?
+            .ok_or(SessionError::Unavailable)?;
+        let slots: Vec<Slot> = serde_json::from_str(verified_payload(&row)?.0)
+            .map_err(|_| SessionError::StorageUnavailable)?;
+        let find = |id: &AttemptRef| {
+            slots
+                .iter()
+                .position(|slot| slot.id == *id)
+                .ok_or(SessionError::Unavailable)
+        };
+        let (before, after) = (find(failed)?, find(repaired)?);
+        if slots.len() > MAX_ATTEMPTS || before >= after {
+            return Ok(false);
+        }
+        let failure = &slots[before];
+        let repair = &slots[after];
+        let (Some(first), Some(last)) = (&failure.evidence, &repair.evidence) else {
+            return Ok(false);
+        };
+        if first.transient
+            || first.check != last.check
+            || first.target != last.target
+            || first.applicability != last.applicability
+        {
+            return Ok(false);
+        }
+        let (original, first_digest) =
+            locked_receipt(&mut tx, &task, &snapshot, &first.development_key)?;
+        let (fixed, last_digest) =
+            locked_receipt(&mut tx, &task, &snapshot, &last.development_key)?;
+        let now = database_time(&mut tx)?;
+        Ok(failure.receipt_digest == first_digest
+            && repair.receipt_digest == last_digest
+            && failure.outcome == Outcome::Failed
+            && original.outcome() == Outcome::Failed
+            && repair.outcome == Outcome::Verified
+            && fixed.outcome() == Outcome::Verified
+            && fixed.assignment() == assignment
+            && failure.received_ms <= repair.received_ms
+            && repair.received_ms <= now
+            && !failure.expired(now))
+    }
+}
