@@ -131,7 +131,7 @@ impl Timeline {
             || !self
                 .requests
                 .iter()
-                .any(|r| r.first_failure.is_some() && !r.conflict)
+                .any(|r| r.first_failure.is_some() && !r.incomplete)
         {
             return Err(Gap::Unresolved);
         }

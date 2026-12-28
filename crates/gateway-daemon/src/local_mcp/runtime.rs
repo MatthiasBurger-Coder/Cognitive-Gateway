@@ -420,7 +420,11 @@ impl Server {
                                 let busy =
                                     NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 let busy_correlation = format!("{correlation}-busy-{busy}");
-                                let rejected = self.method_log.request(busy);
+                                let rejected = if method_observation_allowed(&value) {
+                                    self.method_log.request(busy)
+                                } else {
+                                    method_log::Trace::default().enter(Operation::Delivery)
+                                };
                                 self.emit(
                                     transport,
                                     diagnostic(

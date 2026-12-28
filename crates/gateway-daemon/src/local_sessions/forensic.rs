@@ -254,6 +254,16 @@ mod tests {
         assert_eq!(assess(&record), Err(Gap::Unresolved));
         record["approved"] = json!(true);
         assert_eq!(assess(&record).unwrap()[0], timeline.case_ref);
+        // Even a matching attestation cannot promote an orphan terminal.
+        let orphan = &events[2..3];
+        let partial = render(orphan);
+        let mut incomplete = record.clone();
+        incomplete["case_ref"] = json!(partial.case_ref);
+        incomplete["trace_sha256"] = json!(hash(&bytes(orphan)));
+        assert_eq!(
+            partial.decision(&assignment(), &serde_json::from_value(incomplete).unwrap()),
+            Err(Gap::Unresolved)
+        );
         record["qa"]["reviewer"] = json!(1);
         assert_eq!(assess(&record), Err(Gap::Unresolved));
     }
