@@ -353,7 +353,7 @@ impl Server {
                 }
                 result(id, json!({"resourceTemplates":templates}))
             }
-            "tools/call" => trace.observe(Operation::Tool, || self.call(id, &params)),
+            "tools/call" => self.call(id, &params, trace),
             "resources/read" => trace.observe(Operation::Dispatch, || self.read(id, &params)),
             "tools/list" | "resources/list" | "resources/templates/list" => {
                 rpc_error(id, -32602, "Invalid params")
@@ -400,7 +400,11 @@ impl Server {
         )
     }
 
-    fn call(&self, id: Value, params: &Value) -> Value {
+    fn call(&self, id: Value, params: &Value, trace: &method_log::Trace) -> Value {
+        trace.observe(Operation::Tool, || self.execute_tool(id, params))
+    }
+
+    fn execute_tool(&self, id: Value, params: &Value) -> Value {
         if !params_object(
             params,
             &["name", "arguments", "_meta"],

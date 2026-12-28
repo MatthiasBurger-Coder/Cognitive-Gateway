@@ -46,7 +46,9 @@ fn main() {
         std::process::exit(2);
     }
     let method_log = args
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .position(|pair| pair[0] == "--method-log")
         .map(|pair| {
             let index = pair * 2;
@@ -58,7 +60,9 @@ fn main() {
             target
         });
     let assignment = args
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .position(|pair| pair[0] == "--method-assignment")
         .map(|pair| {
             let index = pair * 2;
