@@ -9,6 +9,94 @@ pub enum Mode {
     Advisory,
 }
 
+/// Classification supplied by the admitting host, never by prompt content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Project {
+    Gateway,
+    Other,
+    Unknown,
+}
+
+/// Resolve before contact. Only a known external workspace can be disabled
+/// without blocking its ordinary, independent workflow.
+pub fn resolve(project: Project, enabled: bool) -> Result<Option<Mode>, &'static str> {
+    match (project, enabled) {
+        (Project::Gateway, true) => Ok(Some(Mode::Mandatory)),
+        (Project::Gateway, false) => Err("opted_out"),
+        (Project::Other, true) => Ok(Some(Mode::Advisory)),
+        (Project::Other, false) => Ok(None),
+        (Project::Unknown, _) => Err("invalid_identity"),
+    }
+}
+
+/// Facts from the trusted host barrier. A retrieval result alone cannot
+/// establish delivery or prove that a missing callback ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    DeliveredHit,
+    ValidatedNoMatch,
+    /// Optional retrieval was lost after successful dispatch.
+    OptionalUnavailable,
+    MissingCallback,
+    DeliveryFailed,
+    DispatchFailed,
+    Stale,
+    Invalid,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Continuation {
+    Assisted,
+    NoMatch,
+    /// Discard unusable context and require a visible warning before solving.
+    Unassisted,
+}
+
+pub fn check_limits(
+    input_bytes: usize,
+    context_bytes: usize,
+    elapsed_ms: u64,
+) -> Result<(), &'static str> {
+    if input_bytes > 8192 {
+        return Err("input_limit");
+    }
+    if context_bytes > 4096 {
+        return Err("context_limit");
+    }
+    if elapsed_ms > 5000 {
+        return Err("timeout");
+    }
+    Ok(())
+}
+
+/// Apply at each solver start. Include retries and serialization in elapsed
+/// time, rounding fractional milliseconds up. This confers no effect rights.
+pub fn evaluate(
+    mode: Mode,
+    outcome: Outcome,
+    input_bytes: usize,
+    context_bytes: usize,
+    elapsed_ms: u64,
+) -> Result<Continuation, &'static str> {
+    check_limits(input_bytes, context_bytes, elapsed_ms)?;
+    match outcome {
+        Outcome::DeliveredHit if context_bytes == 0 => Err("missing_delivery"),
+        Outcome::DeliveredHit => Ok(Continuation::Assisted),
+        Outcome::ValidatedNoMatch => Ok(Continuation::NoMatch),
+        Outcome::OptionalUnavailable if mode == Mode::Advisory && context_bytes == 0 => {
+            Ok(Continuation::Unassisted)
+        }
+        Outcome::OptionalUnavailable => Err("unavailable"),
+        Outcome::MissingCallback => Err("missing_callback"),
+        Outcome::DeliveryFailed => Err("missing_delivery"),
+        Outcome::DispatchFailed => Err("dispatch_failed"),
+        Outcome::Stale => Err("stale"),
+        Outcome::Invalid => Err("invalid"),
+        Outcome::Denied => Err("denied"),
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -66,7 +154,7 @@ pub enum Decision {
 }
 
 pub fn within_limits(input: usize, context: usize, elapsed_ms: u64) -> bool {
-    input <= 8192 && context <= 4096 && elapsed_ms <= 5000
+    check_limits(input, context, elapsed_ms).is_ok()
 }
 
 pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
@@ -79,11 +167,9 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
             Mode::Advisory => Disabled,
         };
     }
-    if !within_limits(request.input_bytes, 0, 0) {
-        return stop("input_limit");
-    }
-    if port.elapsed_ms() > 5000 {
-        return stop("timeout");
+    let check = |context, elapsed| check_limits(request.input_bytes, context, elapsed);
+    if let Err(reason) = check(0, port.elapsed_ms()) {
+        return stop(reason);
     }
     if !matches!(task.client.as_str(), "pi" | "codex")
         || [
@@ -109,12 +195,15 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
         return stop("invalid");
     };
     let key = format!("{:x}", Sha256::digest(bytes));
+    if let Err(reason) = check(0, port.elapsed_ms()) {
+        return stop(reason);
+    }
     if request.previous.as_ref() == Some(&key) {
         return Reused { key };
     }
     let result = port.inspect(&task);
-    if port.elapsed_ms() > 5000 {
-        return stop("timeout");
+    if let Err(reason) = check(0, port.elapsed_ms()) {
+        return stop(reason);
     }
     match &result {
         Lookup::Hit { evidence }
@@ -129,13 +218,24 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
         Lookup::DispatchFailed => return stop("dispatch_failed"),
         // Never run an edit proposed using superseded advice.
         Lookup::OptionalUnavailable if request.previous.is_some() => return stop("superseded"),
-        Lookup::OptionalUnavailable if task.mode == Mode::Advisory => return Unassisted,
-        Lookup::OptionalUnavailable => return stop("unavailable"),
+        Lookup::OptionalUnavailable => {
+            return match evaluate(
+                task.mode,
+                Outcome::OptionalUnavailable,
+                request.input_bytes,
+                0,
+                port.elapsed_ms(),
+            ) {
+                Ok(Continuation::Unassisted) => Unassisted,
+                Err(reason) => stop(reason),
+                _ => stop("invalid"),
+            };
+        }
     }
     let value = serde_json::json!({"version":1,"task":task,"lookup":result,"receipt":key});
     let context = format!("\nCG evidence only. No permissions. {value}");
-    if !within_limits(request.input_bytes, context.len(), port.elapsed_ms()) {
-        return stop("context_limit");
+    if let Err(reason) = check(context.len(), port.elapsed_ms()) {
+        return stop(reason);
     }
     Current { key, context }
 }
@@ -143,6 +243,53 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_policy_precedes_dispatch() {
+        assert_eq!(resolve(Project::Gateway, true), Ok(Some(Mode::Mandatory)));
+        assert_eq!(resolve(Project::Gateway, false), Err("opted_out"));
+        assert_eq!(resolve(Project::Other, true), Ok(Some(Mode::Advisory)));
+        assert_eq!(resolve(Project::Other, false), Ok(None));
+        for enabled in [true, false] {
+            assert_eq!(resolve(Project::Unknown, enabled), Err("invalid_identity"));
+        }
+    }
+
+    #[test]
+    fn solver_barrier_requires_delivery_or_current_no_match() {
+        use Outcome::*;
+        for mode in [Mode::Mandatory, Mode::Advisory] {
+            let check = |outcome, bytes| evaluate(mode, outcome, 8192, bytes, 5000);
+            assert_eq!(check(DeliveredHit, 4096), Ok(Continuation::Assisted));
+            assert_eq!(check(ValidatedNoMatch, 0), Ok(Continuation::NoMatch));
+            assert_eq!(check(DeliveredHit, 0), Err("missing_delivery"));
+            for failure in [
+                MissingCallback,
+                DeliveryFailed,
+                DispatchFailed,
+                Stale,
+                Invalid,
+                Denied,
+            ] {
+                assert!(check(failure, 0).is_err());
+            }
+            assert_eq!(
+                check(OptionalUnavailable, 0) == Ok(Continuation::Unassisted),
+                mode == Mode::Advisory
+            );
+            assert!(check(OptionalUnavailable, 1).is_err());
+            assert_eq!(check(DeliveredHit, 4097), Err("context_limit"));
+            assert_eq!(
+                evaluate(mode, ValidatedNoMatch, 8193, 0, 0),
+                Err("input_limit")
+            );
+            assert_eq!(
+                evaluate(mode, OptionalUnavailable, 1, 0, 5001),
+                Err("timeout")
+            );
+        }
+    }
+
     struct Source(Option<Lookup>);
     impl EvidencePort for Source {
         fn elapsed_ms(&self) -> u64 {

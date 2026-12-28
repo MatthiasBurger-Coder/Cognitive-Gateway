@@ -227,6 +227,19 @@ def decide(binary, root, request, lookup):
         return json.loads(answer)
 
 
+def policy(profile, flag, **facts):
+    """Local Rust decision only. No project lookup or client-controlled fields."""
+    binary = profile["engine"]
+    require(Path(binary).is_absolute(), "invalid_identity")
+    child = subprocess.run([binary, flag], cwd=profile["repository"], env={},
+                           input=canonical(facts) + b"\n", capture_output=True, timeout=1)
+    require(child.returncode == 0, "dispatch_failed")
+    answer = json.loads(child.stdout)
+    if "Err" in answer:
+        raise Stop(answer["Err"])
+    return answer["Ok"]
+
+
 def file_targets(event):
     tool = event["tool_name"]
     data = event["tool_input"]
@@ -249,12 +262,24 @@ def file_targets(event):
     raise Stop("unverified_target")
 
 
-def consult(profile_path, client, event):
+def encode(result, raw_decision, start):
+    if raw_decision:
+        return 0, json.dumps(result)
+    if result["status"] == "unassisted":
+        return 0, json.dumps(dict(systemMessage="CG unavailable. Continuing unassisted."))
+    if result["status"] == "current":
+        if not start:
+            # Deliver new context to the solver before it retries the proposed edit.
+            return 2, result["context"]
+        return 0, json.dumps(dict(hookSpecificOutput=dict(hookEventName="UserPromptSubmit",
+                                                        additionalContext=result["context"])))
+    return 0, ""
+
+
+def consult(profile_path, client, event, raw_decision):
     raw = read_admission(profile_path)
     profile = json.loads(raw)
     root = Path(profile["repository"])
-    require(profile["kind"] in ("gateway", "advisory") and type(profile["enabled"]) is bool)
-    mode = "mandatory" if profile["kind"] == "gateway" else "advisory"
     for field in ("session_id", "turn_id"):
         require(isinstance(event[field], str) and event[field])
     start = event["hook_event_name"] == "UserPromptSubmit"
@@ -273,11 +298,13 @@ def consult(profile_path, client, event):
             require(not TRIGGER.match(event["prompt"]), "inspection")
         else:
             require(previous.get("turn") == turn, "missing_turn")
-        if not profile["enabled"]:
-            require(mode != "mandatory", "opted_out")
+        require(type(profile.get("enabled")) is bool, "invalid_identity")
+        mode = policy(profile, "--resolve", kind=profile.get("kind", ""), enabled=profile["enabled"])
+        if mode is None:
             require(start or previous.get("disabled"), "superseded")
             write_candidate(row, json.dumps(dict(turn=turn, disabled=True)))
-            return {"status": "disabled"}
+            return encode({"status": "disabled"}, raw_decision, start)
+        require(mode in ("mandatory", "advisory"), "invalid_identity")
         require(start or not previous.get("disabled"), "superseded")
         size = len(event["prompt"].encode()) if start else previous["size"]
         require(size <= 8192, "input_limit")
@@ -337,6 +364,7 @@ def consult(profile_path, client, event):
                 metrics["reuse"] += 1
             context = previous["context"]
             require(context and digest(context) == previous["checksum"], "invalid")
+            require(len(context.encode()) <= 4096, "context_limit")
             if start:
                 decision.update(status="current", context=context)
         if decision["status"] == "unassisted":
@@ -346,11 +374,16 @@ def consult(profile_path, client, event):
                 notify(state)
             except OSError as error:
                 raise Stop("notice_unavailable") from error
-        require(time.monotonic() - START <= 5, "timeout")
-        write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,
-                                             key=decision.get("key"), metrics=metrics, lesson=lesson_id,
-                                             context=context, checksum=digest(context))))
-        return decision
+        response = encode(decision, raw_decision, start)
+        try:
+            write_candidate(row, json.dumps(dict(turn=turn, size=size, prompt_id=prompt_id,
+                                                 key=decision.get("key"), metrics=metrics, lesson=lesson_id,
+                                                 context=context, checksum=digest(context))))
+            require(time.monotonic() - START <= 5, "timeout")
+            return response
+        except Stop:
+            row.unlink(missing_ok=True)
+            raise
 
 
 @contextmanager
@@ -376,21 +409,10 @@ def main():
     data = sys.stdin.buffer.read(1048577)
     require(len(data) <= 1048576, "input_limit")
     event = json.loads(data)
-    result = consult(Path(profile).absolute(), client, event)
-    if client == "pi" or options:
-        print(json.dumps(result))
-    else:
-        status = result["status"]
-        if status == "unassisted":
-            print(json.dumps(dict(systemMessage="CG unavailable. Continuing unassisted.")))
-        elif status == "current":
-            if event["hook_event_name"] == "PreToolUse":
-                # Deliver new context to the solver before it retries the proposed edit.
-                print(result["context"], file=sys.stderr)
-                return 2
-            print(json.dumps(dict(hookSpecificOutput=dict(hookEventName="UserPromptSubmit",
-                                                         additionalContext=result["context"]))))
-    return 0
+    status, output = consult(Path(profile).absolute(), client, event, client == "pi" or bool(options))
+    if output:
+        print(output, file=sys.stderr if status else sys.stdout, flush=True)
+    return status
 
 
 if __name__ == "__main__":
