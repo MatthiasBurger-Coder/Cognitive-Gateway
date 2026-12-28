@@ -3,6 +3,11 @@ use super::{OwnerBinding, Revision, RunId, SessionError, SessionId, development:
 use gateway_domain::ContextScopeId;
 use serde::{Deserialize, Serialize};
 
+#[path = "recurrence.rs"]
+pub mod recurrence;
+
+pub const MAX_ATTEMPTS: usize = 256;
+
 /// Canonical digest of a versioned, redacted reference supplied by the host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -73,6 +78,7 @@ pub trait AttemptSource {
 /// Point-in-time readback only. Reopen the journal before each use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    pub task_digest: AttemptRef,
     pub id: AttemptRef,
     pub ordinal: u64,
     pub received_ms: i64,
