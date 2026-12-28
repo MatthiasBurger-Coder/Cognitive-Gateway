@@ -487,6 +487,72 @@ fn postgres_development_capture_is_pending_and_replay_safe() {
         "reuse":2,"lessons_presented":1})
     );
     let mut unrelated = metrics.clone();
+    let record = root.join("decision");
+    let grants = root.join("grants");
+    let receipt = "b".repeat(64);
+    let decision = "c".repeat(64);
+    let item = json!({"recommendation":"d".repeat(64),"source":"e".repeat(64),"revision":"f".repeat(64),"presentation":"1".repeat(64)});
+    let record_value = json!({"task":task.key().unwrap(),"decision":decision,"receipt":receipt,"client":"pi",
+        "observations":[item,item,{"recommendation":"2".repeat(64),"source":"e".repeat(64),"revision":"f".repeat(64),"presentation":"3".repeat(64)}],
+        "changes":[{"decision":decision,"presentation":"1".repeat(64),"evidence":"4".repeat(64),"applied":true}]});
+    let mut permission = json!({"task":task.key().unwrap(),"decision":decision,"expires_at":now_seconds().unwrap()+1000,
+        "display":true,"export":true,"references":(["d","e","f","1","2","3","4"].map(|v|v.repeat(64)))});
+    trusted_file::create_private(&record, record_value.to_string().as_bytes()).unwrap();
+    trusted_file::create_private(&grants, permission.to_string().as_bytes()).unwrap();
+    let mut selected = config.clone();
+    selected["decision_record"] = json!(record);
+    selected["decision_grants"] = json!(grants);
+    fs::write(&profile, selected.to_string()).unwrap();
+    fs::write(
+        &turn,
+        json!({"metrics":metrics,"key":receipt,"context":"private prompt"}).to_string(),
+    )
+    .unwrap();
+    let read_decision = |export| crate::development::decision_profile(&profile, export);
+    let view = read_decision(false).unwrap();
+    assert_eq!(view["presented"], 2);
+    assert_eq!(view["contributions"][0]["influence"], "unknown");
+    assert_eq!(view["contributions"][1]["influence"], "applied");
+    assert!(!view.to_string().contains("private"));
+    if let Some(binary) = std::env::var_os("CG_485_STATUS_BIN") {
+        for flag in ["--explain", "--export-decision"] {
+            let out = std::process::Command::new(&binary)
+                .arg(flag)
+                .arg(&profile)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+                view
+            );
+        }
+    }
+    let mut rejected = record_value.clone();
+    rejected["client"] = json!("codex");
+    rejected["changes"][0]["applied"] = json!(false);
+    fs::write(&record, rejected.to_string()).unwrap();
+    assert_eq!(
+        read_decision(false).unwrap()["contributions"][1]["influence"],
+        "rejected"
+    );
+    let mut no_match = metrics.clone();
+    no_match["hit"] = json!(false);
+    no_match["lesson"] = json!(false);
+    fs::write(&turn, json!({"metrics":no_match,"key":receipt}).to_string()).unwrap();
+    assert_eq!(read_decision(false).unwrap()["lookup"], "no_match");
+    fs::write(&turn, "{}").unwrap();
+    assert_eq!(read_decision(false).unwrap()["lookup"], "unavailable");
+    fs::write(&turn, json!({"metrics":metrics,"key":receipt}).to_string()).unwrap();
+    permission["references"] = json!([]);
+    fs::write(&grants, permission.to_string()).unwrap();
+    let redacted = read_decision(true).unwrap();
+    assert_eq!(redacted["contributions"], json!([]));
+    assert!(!redacted.to_string().contains(&"e".repeat(64)));
+    permission["export"] = json!(false);
+    fs::write(&grants, permission.to_string()).unwrap();
+    assert_eq!(read_decision(true), Err(SessionError::AuthorityDenied));
+    fs::write(&profile, config.to_string()).unwrap();
     unrelated["owner"]["project"] = json!("foreign");
     fs::write(&turn, json!({"metrics":unrelated}).to_string()).unwrap();
     assert!(probe()["lookup"].is_null());
