@@ -83,7 +83,7 @@ def command(python, helper):
     args = [str(python), "-IB", str(helper)]
     if os.name == "nt":
         require(all(re.fullmatch(r"[a-zA-Z0-9 ._:()\\/-]+", arg) for arg in args), "unsafe_path")
-        return subprocess.list2cmdline(args)
+        return f'& "{Path(python).as_posix()}" -IB "{helper.as_posix()}"'
     return shlex.join(args)
 
 
@@ -167,6 +167,8 @@ def release(client):
         paths["client"] = str(root / "bin/pi/dist/bundle/cli.js")
         paths["node"] = str(root / "bin" / ("node" + suffix))
     expected = json.loads(canonical(root / "activation-release.json").read_bytes())[client]
+    if "turn_engine" in expected:
+        paths["turn_engine"] = str(root / "bin" / ("cg-turn" + suffix))
     return Launch(paths, expected)
 
 
@@ -175,6 +177,8 @@ def verified_paths(client, launch):
     required = {"client", "engine", "python"}
     if client == "pi":
         required.add("node")
+    if "turn_engine" in launch.pins:
+        required.add("turn_engine")
     require(set(paths) == required
             and paths["python"] == str(Path(sys.executable).resolve())
             and pins(client, paths) == launch.pins, "executable_changed")
@@ -208,7 +212,7 @@ def install(home, client, spec, *, repair=False, launch=None):
 
 
 def read(root, client):
-    data = json.loads(canonical(private(root) / "activation.json").read_bytes())
+    data = read_manifest(private(root))
     require(data["format"] == "cg.activation.1" and data["client"] == client)
     return data
 
@@ -235,6 +239,9 @@ def environment(home):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home),
                PATH=os.path.join(os.environ["SystemRoot"], "System32") if os.name == "nt" else "/usr/bin:/bin")
+    if os.name == "nt":
+        env.update(PATHEXT=".COM;.EXE;.BAT;.CMD", ComSpec=str(Path(env["PATH"]) / "cmd.exe"),
+                   TEMP=str(home), TMP=str(home))
     return env
 
 
@@ -312,6 +319,24 @@ class Session:
     binding: str | None
     command: tuple[str, ...]
     project: dict | str | None
+    cwd: Path
+    workspace: Path
+    root: Path
+    policy: str
+    turn_engine: str | None
+
+    def current(self):
+        data = read_manifest(self.root)
+        require(hashlib.sha256(encode(data)).hexdigest() == self.policy, "policy_changed")
+        verify_files(self.root, data)
+        row = discovery.select(data["workspaces"], canonical(self.cwd))
+        require(row and Path(row["path"]) == self.workspace, "workspace_changed")
+        require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
+                "workspace_changed")
+
+
+def read_manifest(root):
+    return json.loads(canonical(root / "activation.json").read_bytes())
 
 
 @contextmanager
@@ -367,7 +392,8 @@ def activate(home, client, cwd, *, launch=None):
         project = discovery.discover(home, row, binding, validate) if binding else None
         validate()
         yield Session(client, paths["client"], profile, work, env, mode, row["scope"],
-                      secrets.token_hex(16), binding, args, project)
+                      secrets.token_hex(16), binding, args, project, cwd, Path(row["path"]), root,
+                      hashlib.sha256(encode(data)).hexdigest(), paths.get("turn_engine"))
 
 
 def preflight(home, client, cwd, *, launch=None):
