@@ -59,6 +59,7 @@ pub mod runtime_adapters;
 pub mod semantic_planning;
 pub mod sessions;
 pub mod situation_application;
+pub mod turn_consultation;
 
 pub use external_context::{
     CacheCapabilities, CacheEntry, CacheRetention, ContextBoundaryError, ContextScope,

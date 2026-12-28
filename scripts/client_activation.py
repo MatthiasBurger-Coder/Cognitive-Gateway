@@ -120,13 +120,43 @@ def replace(path, data):
     os.replace(out.name, path)
 
 
-def install(home, client, spec, *, repair=False):
+@dataclass(frozen=True)
+class Launch:
+    """Independent host authority. Registration data never selects a program."""
+    paths: dict
+    pins: dict
+
+
+def pins(client, paths):
+    return {key: sha(path) for key, path in paths.items()}
+
+
+def release(client):
+    # Deploy the release together. The sidecar contains digests only.
+    root = Path(__file__).resolve().parent
+    suffix = ".exe" if os.name == "nt" else ""
+    paths = {"client": str(root / "bin" / ("codex" + suffix)),
+             "engine": str(root / "bin" / ("cg-edit" + suffix)),
+             "python": str(Path(sys.executable).resolve())}
+    expected = json.loads(canonical(root / "activation-release.json").read_bytes())[client]
+    return Launch(paths, expected)
+
+
+def verified_paths(client, launch):
+    paths = dict(launch.paths)
+    require(set(paths) == {"client", "engine", "python"}
+            and paths["python"] == str(Path(sys.executable).resolve())
+            and pins(client, paths) == launch.pins, "executable_changed")
+    return paths
+
+
+def install(home, client, spec, *, repair=False, launch=None):
     root = installation(home, client)
-    require(set(spec) == {"client", "engine", "workspaces"})
+    require(set(spec) == {"workspaces"})
+    launch = release(client) if launch is None else launch
+    paths = verified_paths(client, launch)
     entries = [workspace(row) for row in spec["workspaces"]]
     require(len({tuple(row["identity"]) for row in entries}) == len(entries), "duplicate_workspace")
-    paths = dict(client=str(canonical(spec["client"])), engine=str(canonical(spec["engine"])),
-                 python=str(Path(sys.executable).resolve()))
     require(all(not Path(path).is_relative_to(Path(row["path"]))
                 for path in paths.values() for row in entries if row["scope"] == "project"),
             "workspace_executable")
@@ -135,7 +165,7 @@ def install(home, client, spec, *, repair=False):
     launcher = command(paths["python"], root / "activation_hook.py")
     files = {"hooks.json": hooks(launcher), "activation_hook.py": HELPER.read_bytes()}
     manifest = dict(format="cg.activation.1", client=client, version=VERSIONS[client],
-                    paths=paths, pins={k: sha(v) for k, v in paths.items()}, workspaces=entries)
+                    paths=paths, pins=launch.pins, workspaces=entries)
     if root.exists():
         old = read(root, client)
         if not repair:
@@ -165,7 +195,7 @@ def uninstall(home, client):
 
 
 def verify_files(root, data):
-    cmd = command(data["paths"]["python"], root / "activation_hook.py")
+    cmd = command(Path(sys.executable).resolve(), root / "activation_hook.py")
     for name, expected in (("hooks.json", hooks(cmd)), ("activation_hook.py", HELPER.read_bytes())):
         path = root / name
         require(path.is_file() and canonical(path).read_bytes() == expected, "registration_drift")
@@ -237,7 +267,7 @@ class Session:
 
 
 @contextmanager
-def activate(home, client, cwd):
+def activate(home, client, cwd, *, launch=None):
     root = installation(home, client)
     data = read(root, client)
     cwd = canonical(cwd)
@@ -248,8 +278,9 @@ def activate(home, client, cwd):
     require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
             "workspace_changed")
     cmd = verify_files(root, data)
-    paths = data["paths"]
-    require(data["version"] == VERSIONS[client] and data["pins"] == {k: sha(v) for k, v in paths.items()},
+    launch = release(client) if launch is None else launch
+    paths = verified_paths(client, launch)
+    require(data["version"] == VERSIONS[client] and data["paths"] == paths and data["pins"] == launch.pins,
             "executable_changed")
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         base = Path(tmp)
@@ -277,9 +308,9 @@ def activate(home, client, cwd):
         yield Session(client, paths["client"], profile, work, env, mode, row["scope"], secrets.token_hex(16), binding)
 
 
-def preflight(home, client, cwd):
+def preflight(home, client, cwd, *, launch=None):
     try:
-        with activate(home, client, cwd) as session:
+        with activate(home, client, cwd, launch=launch) as session:
             return dict(status="registered", mode=session.mode, scope=session.scope, assisted=False)
     except Drift as error:
         if str(error) == "disabled":
@@ -299,7 +330,6 @@ if __name__ == "__main__":
     parser.add_argument("client", choices=VERSIONS)
     parser.add_argument("home", type=Path)
     parser.add_argument("action", choices=("install", "repair", "status", "uninstall"))
-    parser.add_argument("spec", nargs="?", type=Path)
     args = parser.parse_args()
     if args.action == "status":
         result = preflight(args.home, args.client, Path.cwd())
@@ -308,4 +338,6 @@ if __name__ == "__main__":
     if args.action == "uninstall":
         uninstall(args.home, args.client)
     else:
-        install(args.home, args.client, json.loads(args.spec.read_bytes()), repair=args.action == "repair")
+        raw = sys.stdin.buffer.read(65537)
+        require(len(raw) <= 65536, "spec_too_large")
+        install(args.home, args.client, json.loads(raw), repair=args.action == "repair")
