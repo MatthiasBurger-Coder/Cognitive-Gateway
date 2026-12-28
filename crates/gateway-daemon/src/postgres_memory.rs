@@ -71,7 +71,7 @@ fn number(value: u64) -> Result<i64, MemoryError> {
     i64::try_from(value).map_err(|_| MemoryError::InvalidRecord)
 }
 
-fn decode(row: Row) -> Result<MemoryEntry, MemoryError> {
+pub(crate) fn decode(row: Row) -> Result<MemoryEntry, MemoryError> {
     let state = parse_state(row.get::<_, &str>(4))?;
     let raw: String = row.get(6);
     let mut value: serde_json::Value =
@@ -150,7 +150,7 @@ fn encode(entry: &MemoryEntry) -> Result<String, MemoryError> {
     }
 }
 
-const SELECT: &str = "SELECT scope, id, revision, eligibility_version, state, source_snapshot, record_json, superseded_by, payload_forgotten FROM cg_memory_entries";
+pub(crate) const SELECT: &str = "SELECT scope, id, revision, eligibility_version, state, source_snapshot, record_json, superseded_by, payload_forgotten FROM cg_memory_entries";
 
 impl MemoryStore for PostgresMemoryStore {
     fn allows_reuse(&self, entry: &MemoryEntry) -> bool {

@@ -89,6 +89,72 @@ For [independent review](../governed-memory.md#review-captured-experience),
 provide a verification-only profile for each reviewable session. Keep
 `capture_admission` absent in those profiles.
 
+## Learning status and bounded recovery
+
+Use the same operator profile and binary for [#485](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/485).
+The example below sets a 120-second window. Choose a positive number of seconds
+within the retention period. Keep the profile outside the repository.
+
+```sh
+cg-verify-development --status "$PRIVATE_PROFILE" 120
+```
+
+The [report](../../crates/gateway-daemon/src/learning_status.rs) covers one
+assignment and CI attempt per invocation. It reads a consistent PostgreSQL
+snapshot with the runtime role. It performs no writes, Git operations, remote
+checks, replay or notification. A successful status command returns JSON even
+for an outage. Check `status`, `action` and `alert`. A rejected profile or
+admission exits 2 with a diagnostic code. Use the table below to correct it.
+
+| Status | Operator response |
+| --- | --- |
+| `idle` | No verification receipt exists for this assignment. Confirm the selected task and attempt. |
+| `capture_disabled` | The profile omits `capture_admission`. Restore it only when ready to resume. |
+| `wrong_schema`, `store_unavailable`, `writes_denied` | Check migration and runtime role, connection and trust, or primary and write grants respectively. Read-only diagnostics check grants without attempting a write. |
+| `zero_eligible` | The receipt records failure or cancellation. Inspect verification before expecting capture. |
+| `unknown`, `disputed` | Check the window, observation time, clock, journal and evidence binding. Preserve all records. |
+| `awaiting_capture`, `capture_failed`, `capture_stalled` | Compare elapsed time to the window. Inspect the consumer, admission and store. Recover once as described below. |
+| `capture_expired` | Investigate the missed handoff. Do not extend retention to force a replay. |
+| `acknowledgement_unconfirmed` | Admission already committed. Check for interruption after commit or a legacy capture without counters. Reverify once only if current. |
+| `pending_review`, `reviewed` | Capture succeeded. Follow [curation](../governed-memory.md#review-captured-experience) and check current eligibility separately. |
+
+Compare `counts.verified` with `counts.captured`. A capture requires both
+the matching memory row and its first admission decision. Pending review
+counts as captured even after a lost response. `reference` points to the
+scoped verification journal. `last_verified_revision` identifies the terminal
+session revision and `memory_revision` the current curation checkpoint.
+`observed_at` and `last_progress` are Unix seconds for verification and
+the latest verified or captured step. The capture alert starts when elapsed
+time reaches the window without durable admission. Missing or zero windows
+and undated receipts cannot trigger it. Deduplicate polls by `alert.id`.
+The same incident stays active until capture or a change in evidence.
+An outage or missing telemetry leaves counts unknown. Always retain the
+last known incident until an authoritative read confirms recovery.
+
+The existing journal stores `capture-progress-v1-<attempt key>` separately
+from the immutable verification receipt. It counts failed handoff attempts,
+including the bounded retry, and records successful acknowledgement. A null
+failure count means no counter was observed. A crash or failed journal commit
+can leave an attempt uncounted. No learning event triggers verification.
+
+For optional lookup metrics set `consultation_receipt` to the absolute path
+of the current private `turn-*` row in the [edit bridge](../../scripts/edit_consultation.py)
+profile directory. Use only the authorized turn for this issue. Select the same
+workspace, canonical scope and owner. Inaccessible, mismatched and older rows
+yield `lookup: null`. A row covers one lookup. `lookup_ms` measures recall
+and consultation through freshness checks. `hits` and `hit_rate` are 0 or 1.
+For multiple assignments divide summed hits by summed lookups over distinct
+receipts. `reuse` counts cached pre-edit uses and `lessons_presented` counts
+advice shown. Proving a changed decision requires independent evidence under
+[#483](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/483).
+The report omits profile paths, prompts, credentials, source and test content.
+
+To pause, remove `capture_admission` while retaining the original assignment
+and all journal rows. After restart restore admission, inspect status, then
+run `cg-verify-development "$PRIVATE_PROFILE"` once for a current missed
+handoff. Read status again. Require one capture, no active alert and no extra
+admission decision. Stop for reconciliation on conflicts or persistent errors.
+
 ## Recovery
 
 Exit 0 prints a verified receipt key and outcome. Exit 1 indicates a recorded
@@ -124,7 +190,10 @@ invoking the command and retain the independent rows.
 Use a disposable migrated PostgreSQL instance and set
 `CG_COGNITIVE_TEST_DATABASE` to its runtime connection before
 `cargo test --locked -p gateway-daemon --lib development`. Database tests
-return early without that variable. Tests exercise real Git edits, simulated
+return early without that variable. Set `CG_485_STATUS_BIN` to the absolute
+path of the built `cg-verify-development` to compare process output with the
+operator API before interruption, after restart and after recovery.
+Tests exercise real Git edits, simulated
 GitHub responses, transaction replay, archive lookup, concurrent capture, denied admission,
 expiry boundaries and process exit after memory commit.
 Installed Codex, actual PR checks and independent SYSTEM evidence remain
