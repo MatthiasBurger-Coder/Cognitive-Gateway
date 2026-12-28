@@ -19,7 +19,7 @@ pub struct Checkout {
 }
 
 impl Checkout {
-    fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+    pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
         if !self.root.is_absolute() || !self.git.is_absolute() {
             return Err(SessionError::InvalidInput);
         }

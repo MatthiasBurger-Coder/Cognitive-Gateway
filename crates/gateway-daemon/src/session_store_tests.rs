@@ -2,6 +2,8 @@
 use super::*;
 #[path = "session_store_development_tests.rs"]
 mod development;
+#[path = "session_store_handoff_tests.rs"]
+mod handoff_tests;
 use gateway_domain::{ContextScopeId, ExecutionProfile, OperatingMode, PlanStepId};
 use std::time::{SystemTime, UNIX_EPOCH};
 fn owner() -> OwnerBinding {
