@@ -20,16 +20,10 @@ pub(crate) struct Capture<'a> {
 }
 
 impl Capture<'_> {
-    pub(crate) fn record(
+    pub(crate) fn retention(
         &self,
-        receipt: &Receipt,
-        observed: i64,
-        now: impl FnOnce() -> Result<i64, SessionError>,
-    ) -> Result<(), SessionError> {
-        if receipt.outcome() != Outcome::Verified {
-            return Err(SessionError::InvalidState);
-        }
-        let task = receipt.assignment();
+        task: &gateway_application::sessions::development::Assignment,
+    ) -> Result<u32, SessionError> {
         let path = |p: &Path| {
             if !p.is_absolute() {
                 return Err(SessionError::InvalidInput);
@@ -63,6 +57,20 @@ impl Capture<'_> {
         if read(&path(&config.store_file)?, 4096)?.trim() != self.database.trim() {
             return Err(SessionError::ScopeDenied);
         }
+        Ok(retention)
+    }
+
+    pub(crate) fn record(
+        &self,
+        receipt: &Receipt,
+        observed: i64,
+        now: impl FnOnce() -> Result<i64, SessionError>,
+    ) -> Result<(), SessionError> {
+        if receipt.outcome() != Outcome::Verified {
+            return Err(SessionError::InvalidState);
+        }
+        let task = receipt.assignment();
+        let retention = self.retention(task)?;
         let evidence = content_reference(
             &format!("development-v1-{}", receipt.key()),
             &serde_json::to_vec(receipt).map_err(invalid_input)?,

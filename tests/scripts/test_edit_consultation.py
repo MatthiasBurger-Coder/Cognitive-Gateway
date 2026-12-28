@@ -95,6 +95,11 @@ class Consultation(unittest.TestCase):
         self.assertIn("crates/gateway-mini/tests", hit["context"])
         self.assertEqual(self.invoke(), hit)
         self.assertEqual(self.tool(), dict(status="reused", key=hit["key"]))
+        metrics = json.loads(next(self.base.glob("turn-*")).read_bytes())["metrics"]
+        self.assertTrue(metrics["hit"])
+        self.assertEqual(metrics["reuse"], 1)
+        self.assertTrue(0 <= metrics["lookup_ms"] <= 5000)
+        self.assertNotIn("private prompt", str(metrics))
         git(self.root, "switch", "-qc", "another")
         self.assertNotEqual(self.tool()["key"], hit["key"])
         self.assertIn("missing_turn", self.tool(2, turn_id="foreign"))
