@@ -89,6 +89,40 @@ For [independent review](../governed-memory.md#review-captured-experience),
 provide a verification-only profile for each reviewable session. Keep
 `capture_admission` absent in those profiles.
 
+## Link a reviewed repair
+
+For [#528](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/528)
+first journal the failing test job with the normal verifier while its PR head
+is current. Keep the same terminal session, run, repository, issue, PR,
+policy and workflow for the fix. Pin a different head, tree, CI run and
+check suite. Use the same first job for the regression. The operator must
+independently confirm the specific failing test and its successful rerun
+against the two revisions. A job conclusion alone cannot identify the test.
+
+Before the first verification of the fix, set optional `repair_grant` in
+both the capture profile and the verification-only curation profile to the
+absolute path of the same private [grant](../../crates/gateway-daemon/src/development/operator/repair.rs).
+The grant contains the complete `failed` and `fixed` assignments,
+`expires_at` in Unix seconds, the absolute `trace_profile` path for the
+[failed snapshot](../../crates/gateway-daemon/src/local_sessions/forensic.rs)
+and a [decision](../../crates/gateway-application/src/forensics.rs) from the
+independent review owner. Keep grants and traces outside both checkouts.
+Never derive approval from the trace or the editing client.
+
+The verifier checks the authorized snapshot, failed journal and current
+verification. Capture rechecks the grant while holding both receipt locks.
+Only the failed receipt key, case digest and decision digest join the
+existing receipt. Its content digest binds the pending experience and signed
+review. Retries reuse one scoped entry. Existing receipts without this link
+keep their original encoding. Do not retrofit a link to a completed attempt.
+
+Use `--status` with the capture profile. A `linked` repair reports matching
+references only. Curation and recall still require fresh admission, independent
+validation and current evidence. Missing or revoked evidence withholds the
+lesson. Unknown counts or `missing_or_denied` require operator investigation.
+Remove the grant file to stop reuse, preserve both journal rows and leave the
+optional advisory pilot running independently.
+
 ## Learning status and bounded recovery
 
 Use the same operator profile and binary for [#485](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/485).

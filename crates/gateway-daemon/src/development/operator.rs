@@ -4,6 +4,7 @@ use crate::{cognitive_store::CognitiveStore, session_store::PostgresSessionStore
 use serde::Deserialize;
 use std::{io::Read, path::Path};
 mod decision;
+mod repair;
 pub use decision::decision_profile;
 
 #[derive(Deserialize)]
@@ -20,6 +21,7 @@ struct Profile {
     assignment: Assignment,
     capture_admission: Option<PathBuf>,
     consultation_receipt: Option<PathBuf>,
+    repair_grant: Option<PathBuf>,
     decision_record: Option<PathBuf>,
     decision_grants: Option<PathBuf>,
 }
@@ -58,13 +60,22 @@ impl Profile {
             github: CurlReader::new(self.curl, Some(self.token))
                 .map_err(|_| SessionError::InvalidInput)?,
         };
-        if let Some(repository) = selected {
-            return repository.verify_development(&self.assignment, &source);
-        }
-        let store = CognitiveStore::connect(&self.database, self.assignment.scope.clone())?;
-        let repository = PostgresSessionStore::new(store)?;
+        let owned;
+        let repository = match selected {
+            Some(repo) => repo,
+            None => {
+                let store = CognitiveStore::connect(&self.database, self.assignment.scope.clone())?;
+                owned = PostgresSessionStore::new(store)?;
+                &owned
+            }
+        };
+        let source = repair::Verifier {
+            source,
+            repository,
+            grant: self.repair_grant.as_deref(),
+        };
         match self.capture_admission {
-            None => repository.verify_development(&self.assignment, &source),
+            None => repository.assess_development(&self.assignment, &source),
             Some(path) => {
                 let capture = crate::local_sessions::development_capture::Capture {
                     admission: &path,
@@ -72,6 +83,7 @@ impl Profile {
                     database: &self.database,
                 };
                 repository.verify_and_capture(&self.assignment, &source, |receipt, observed| {
+                    source.recheck(receipt)?;
                     capture.record(receipt, observed, crate::session_store::now_seconds)
                 })
             }
@@ -96,6 +108,9 @@ pub(crate) fn review_profile(
         return Err(SessionError::AuthorityDenied);
     }
     let prior = repo.development_history(task)?;
+    if prior.repair().is_some() != profile.repair_grant.is_some() {
+        return Err(SessionError::AuthorityDenied);
+    }
     let receipt = profile.verify(Some(repo))?;
     if prior != receipt || repo.development_history(receipt.assignment())? != receipt {
         return Err(SessionError::StaleRevision);
@@ -186,6 +201,11 @@ fn status(profile: &Profile, window: Option<u64>) -> Result<Value> {
         window,
         session_store::now_seconds()?,
     );
+    if let Some(path) = profile.repair_grant.as_deref() {
+        repair::report(path, task, &mut report);
+    } else if report.get("repair").is_some_and(|v| !v.is_null()) {
+        report = serde_json::json!({"status":"unknown","action":"Restore repair admission","repair":"missing_or_denied","counts":null,"alert":null});
+    }
     report["lookup"] = lookup(profile).unwrap_or(Value::Null);
     Ok(report)
 }
