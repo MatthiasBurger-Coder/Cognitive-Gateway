@@ -53,6 +53,20 @@ impl Entry {
     }
 }
 
+/// Validate the exact #480 journal under the caller's transaction lock.
+pub(super) fn linked_receipt(
+    raw: &str,
+    state: SessionState,
+) -> Result<(Receipt, Option<i64>), SessionError> {
+    let entry: Entry = serde_json::from_str(raw).map_err(|_| SessionError::StorageUnavailable)?;
+    let receipt = entry.receipt.ok_or(SessionError::Unavailable)?;
+    receipt.validate(state)?;
+    if entry.quarantined {
+        return Err(SessionError::StaleRevision);
+    }
+    Ok((receipt, entry.observed_at))
+}
+
 fn binding(task: &Assignment, current: &FencedSession) -> Result<SessionState, SessionError> {
     let cp = &current.checkpoint;
     let snapshot = &cp.snapshot;
@@ -200,14 +214,12 @@ impl PostgresSessionStore {
         let state = binding(task, &current)?;
         let kind = format!("development-v1-{}", task.key()?);
         self.store.inspect(&kind, |row| {
-            let entry: Entry = serde_json::from_str(row.ok_or(SessionError::Unavailable)?.0)
-                .map_err(|_| SessionError::StorageUnavailable)?;
-            let receipt = entry.receipt.ok_or(SessionError::Unavailable)?;
-            receipt.validate(state)?;
-            if entry.quarantined || receipt.assignment() != task {
+            let (receipt, observed_at) =
+                linked_receipt(row.ok_or(SessionError::Unavailable)?.0, state)?;
+            if receipt.assignment() != task {
                 return Err(SessionError::StaleRevision);
             }
-            Ok((receipt, entry.observed_at))
+            Ok((receipt, observed_at))
         })
     }
 }

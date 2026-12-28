@@ -3,6 +3,7 @@
 //! Transport adapters supply authenticated ownership separately from commands.
 //! The coordinator owns lifecycle; trusted ports supply current authority and storage.
 mod admission;
+pub mod attempts;
 mod authority;
 pub mod boundary;
 mod contracts;

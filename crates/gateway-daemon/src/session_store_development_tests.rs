@@ -2,6 +2,9 @@ use super::*;
 use crate::development::tests::assignment;
 use gateway_application::sessions::development::*;
 
+#[path = "session_store_attempt_tests.rs"]
+mod repair_attempts;
+
 struct Source(u64);
 impl ChangeVerifier for Source {
     fn observe(&self, _: &Assignment) -> Result<Checks, SessionError> {
@@ -711,6 +714,7 @@ print('200',end='')
         repo.verify_and_capture(task, &Source(3), |r, t| capture.record(r, t, now_seconds))
             .unwrap();
     }
+    repair_attempts::bind_repair(&repo, &tasks[1]);
     let invoke = |path: &std::path::Path, index: usize, decision: &str| {
         let root = workspace.to_str().unwrap();
         let (_, app) = admit_local(
