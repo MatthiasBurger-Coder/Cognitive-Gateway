@@ -147,7 +147,7 @@ mod tests {
         let job = json!({"id":8,"run_id":task.ci_run,"run_attempt":task.attempt,"name":task.jobs[0],
             "head_sha":task.head,"status":"completed","conclusion":"success","steps":[step]});
         let pin = format!("{:x}", Sha256::digest("pinned"));
-        let check = |row| verify_step(row, &task, 8, "success", &pin);
+        let check = |row: &Value| verify_step(row, &task, 8, "success", &pin);
         check(&job).unwrap();
         for (path, value) in [
             ("/steps/0/conclusion", json!("skipped")),
