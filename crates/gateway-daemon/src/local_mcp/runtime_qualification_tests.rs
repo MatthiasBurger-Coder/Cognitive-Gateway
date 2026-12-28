@@ -107,7 +107,7 @@ fn lost_success_response_counts_as_one_transport_failure() {
             response,
             Duration::from_secs(1),
             "lost-response",
-            (Instant::now(),method_log::MethodLog::default().request(1)),
+            (Instant::now(), method_log::MethodLog::default().request(1)),
         ),
         Err(TransportError::Io)
     );
