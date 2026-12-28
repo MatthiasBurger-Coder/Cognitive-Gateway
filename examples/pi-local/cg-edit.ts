@@ -15,7 +15,7 @@ export default function cgEdit(pi: ExtensionAPI) {
       throw new Error("Missing CG adapter configuration");
     }
     const result = spawnSync("/usr/bin/python3", ["-I", "-B", bridge, "pi", profile], {
-      cwd, env: { PATH: "/usr/bin:/bin" }, timeout: 5000, killSignal: "SIGKILL",
+      cwd, env: { PATH: "/usr/bin:/bin" }, timeout: 6000, killSignal: "SIGKILL",
       input: JSON.stringify({ cwd, session_id: session, turn_id: turn, ...event }),
       encoding: "utf8", maxBuffer: 32768,
     });

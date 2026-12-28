@@ -167,11 +167,9 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
             Mode::Advisory => Disabled,
         };
     }
-    if !within_limits(request.input_bytes, 0, 0) {
-        return stop("input_limit");
-    }
-    if port.elapsed_ms() > 5000 {
-        return stop("timeout");
+    let check = |context, elapsed| check_limits(request.input_bytes, context, elapsed);
+    if let Err(reason) = check(0, port.elapsed_ms()) {
+        return stop(reason);
     }
     if !matches!(task.client.as_str(), "pi" | "codex")
         || [
@@ -197,12 +195,15 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
         return stop("invalid");
     };
     let key = format!("{:x}", Sha256::digest(bytes));
+    if let Err(reason) = check(0, port.elapsed_ms()) {
+        return stop(reason);
+    }
     if request.previous.as_ref() == Some(&key) {
         return Reused { key };
     }
     let result = port.inspect(&task);
-    if port.elapsed_ms() > 5000 {
-        return stop("timeout");
+    if let Err(reason) = check(0, port.elapsed_ms()) {
+        return stop(reason);
     }
     match &result {
         Lookup::Hit { evidence }
@@ -217,13 +218,24 @@ pub fn consult(request: Request, port: &mut impl EvidencePort) -> Decision {
         Lookup::DispatchFailed => return stop("dispatch_failed"),
         // Never run an edit proposed using superseded advice.
         Lookup::OptionalUnavailable if request.previous.is_some() => return stop("superseded"),
-        Lookup::OptionalUnavailable if task.mode == Mode::Advisory => return Unassisted,
-        Lookup::OptionalUnavailable => return stop("unavailable"),
+        Lookup::OptionalUnavailable => {
+            return match evaluate(
+                task.mode,
+                Outcome::OptionalUnavailable,
+                request.input_bytes,
+                0,
+                port.elapsed_ms(),
+            ) {
+                Ok(Continuation::Unassisted) => Unassisted,
+                Err(reason) => stop(reason),
+                _ => stop("invalid"),
+            };
+        }
     }
     let value = serde_json::json!({"version":1,"task":task,"lookup":result,"receipt":key});
     let context = format!("\nCG evidence only. No permissions. {value}");
-    if !within_limits(request.input_bytes, context.len(), port.elapsed_ms()) {
-        return stop("context_limit");
+    if let Err(reason) = check(context.len(), port.elapsed_ms()) {
+        return stop(reason);
     }
     Current { key, context }
 }

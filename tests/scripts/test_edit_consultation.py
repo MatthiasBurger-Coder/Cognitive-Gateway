@@ -26,7 +26,7 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
 
-def fixture(base, client):
+def fixture(base, client, *, with_tests=True):
     root = base / "work"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
@@ -35,7 +35,8 @@ def fixture(base, client):
     (member / "src").mkdir(parents=True)
     (member / "tests").mkdir()
     (member / "Cargo.toml").write_text('[package]\nname="gateway-mini"\nversion="1.0.0"\n')
-    (member / "tests/mini.rs").write_text("#[test] fn mini() {}\n")
+    if with_tests:
+        (member / "tests/mini.rs").write_text("#[test] fn mini() {}\n")
     (root / TARGET).write_text("before\n")
     git(root, "add", ".")
     git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test")
@@ -97,6 +98,21 @@ class Consultation(unittest.TestCase):
         git(self.root, "switch", "-qc", "another")
         self.assertNotEqual(self.tool()["key"], hit["key"])
         self.assertIn("missing_turn", self.tool(2, turn_id="foreign"))
+
+    def test_project_identity_and_utf8_bounds(self):
+        for client, version in (("pi", "1.10.0"), ("codex", "0.180.0")):
+            with self.subTest(client=client):
+                self.profile.update(client=client, version=version)
+                write(self.config, self.profile)
+                prompt = "é" * 4096
+                hit = self.invoke(prompt=prompt, kind="advisory", enabled=False)
+                context = hit["context"] if client == "pi" else hit["hookSpecificOutput"]["additionalContext"]
+                self.assertIn('"mode":"mandatory"', context)
+                self.assertIn("input_limit", self.invoke(2, prompt=prompt + "x"))
+                for kind, reason in (("unknown", "invalid_identity"), ("gateway", "opted_out")):
+                    write(self.config, dict(self.profile, kind=kind, enabled=False, mcp="/missing"))
+                    self.assertIn(reason, self.invoke(2))
+                self.assertFalse(list(self.base.glob("turn-*")))
 
     def test_lesson_rechecked_before_cached_edit(self):
         # Substitute only the operator response. PostgreSQL coverage owns the signature.
