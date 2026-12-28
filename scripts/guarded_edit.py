@@ -17,7 +17,8 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from edit_consultation import Stop, current, require
+from edit_consultation import Stop, current, policy, require
+from edit_notice import WARNING
 from local_admission import read_admission
 from project_snapshot import digest, git
 
@@ -85,9 +86,11 @@ def delivered(client, body, prompt, context):
         return value if isinstance(value, str) else "\n".join(item.get("text", "") for item in value)
     messages = body["messages" if client == "pi" else "input"]
     role = "system" if client == "pi" else "developer"
-    count = sum(content(msg).count(context) for msg in messages if msg.get("role") == role)
+    evidence = [content(msg) for msg in messages if msg.get("role") == role]
     users = [content(msg) for msg in messages if msg.get("role") == "user"]
-    return count == 1 and users and users[-1] == prompt
+    expected = (sum(text.count(context) for text in evidence) == 1 if context
+                else all("CG evidence only." not in text for text in evidence))
+    return expected and users and users[-1] == prompt
 
 
 def parse_solver(client, wire):
@@ -150,9 +153,12 @@ class Supervisor:
         require(self.client in ("pi", "codex") and p["enabled"] is True, "disabled")
         require(type(p["port"]) is int and 1 <= p["port"] <= 65535
                 and re.fullmatch(r"[a-zA-Z0-9_.:/-]{1,128}", p["model"]), "provider")
-        require(p["kind"] == "gateway" and 0 < len(prompt.encode()) <= 8192, "mandatory_only")
+        require(0 < len(prompt.encode()) <= 8192, "input_limit")
         self.root = Path(p["repository"])
         require(self.root == Path.cwd() and not path.is_relative_to(self.root), "foreign_workspace")
+        self.consultation_mode = policy(p, "--resolve", kind=p.get("kind", ""), enabled=p["enabled"])
+        require(self.consultation_mode in ("mandatory", "advisory"), "invalid_identity")
+        self.admission = read_admission(Path(p["admission"]))
         require(0 < len(p["targets"]) <= 16, "targets")
         for name in p["targets"]:
             require(re.fullmatch(r"crates/gateway-[a-z0-9-]+/src/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.rs", name),
@@ -186,9 +192,12 @@ class Supervisor:
         self.pending = None
         self.finished = False
         self.calls = 0
+        self.started = None
 
     def verify(self):
-        require(read_admission(self.path) == self.raw and current(self.root, self.profile) == self.identity
+        require(read_admission(self.path) == self.raw
+                and read_admission(Path(self.profile["admission"])) == self.admission
+                and current(self.root, self.profile) == self.identity
                 and read_tree(self.root, self.base, drvfs=self.drvfs) == self.base, "base_changed")
         names = {p.relative_to(self.work).as_posix() for p in self.work.rglob("*")
                  if p.is_symlink() or not p.is_dir()}
@@ -203,17 +212,25 @@ class Supervisor:
             data.update(hook_event_name="PreToolUse", tool_name=tool, tool_input=args)
         result = subprocess.run([sys.executable, "-IB", HERE / "edit_consultation.py",
                                  self.client, self.path, "--decision"],
-                                input=json.dumps(data).encode(), cwd=self.root, capture_output=True, timeout=5)
-        require(result.returncode == 0, "consultation_failed")
+                                input=json.dumps(data).encode(), cwd=self.root, capture_output=True, timeout=6)
+        if result.returncode:
+            reason = re.fullmatch(rb"CG consultation stopped: ([a-z_]+)\n", result.stderr)
+            raise Stop(reason[1].decode() if reason else "consultation_failed")
         decision = json.loads(result.stdout)
-        if tool:
+        if decision["status"] == "unassisted":
+            # The bridge waits for acknowledgement from the operator terminal.
+            require(self.consultation_mode == "advisory" and self.context in (None, "")
+                    and "context" not in decision, "superseded")
+        elif tool:
             require(decision["status"] == "reused", "superseded")
         else:
-            require(decision["status"] == "current" and
+            require(decision["status"] == "current" and isinstance(decision.get("context"), str)
+                    and decision["context"].strip() and
                     (self.context is None or decision["context"] == self.context), "superseded")
         return decision
 
     def hook(self, event):
+        started = time.monotonic_ns()
         require(event["cwd"] == "/work" and not self.finished, "foreign_callback")
         ids = event["session_id"], event["turn_id"]
         require(all(isinstance(i, str) and i for i in ids), "missing_identity")
@@ -221,11 +238,13 @@ class Supervisor:
         if event["hook_event_name"] == "UserPromptSubmit":
             require(self.client_ids is None and event["prompt"] == self.prompt, "duplicate_submission")
             self.client_ids = ids
+            self.started = started
             result = self.decide()
-            self.context = result["context"]
+            self.context = result.get("context", "")
             if self.client == "codex":
-                result = dict(hookSpecificOutput=dict(hookEventName="UserPromptSubmit",
-                                                      additionalContext=self.context))
+                result = (dict(hookSpecificOutput=dict(hookEventName="UserPromptSubmit",
+                                                       additionalContext=self.context))
+                          if self.context else dict(systemMessage=WARNING))
         else:
             require(event["hook_event_name"] == "PreToolUse" and self.pending and self.client_ids == ids,
                     "missing_operation")
@@ -239,15 +258,34 @@ class Supervisor:
             self.pending = None
             if self.client == "codex":
                 result = {}
-        return json.dumps(result).encode()
+        wire = json.dumps(result).encode()
+        require(time.monotonic_ns() - started <= 5_000_000_000, "timeout")
+        return wire
 
     def solve(self, data):
-        require(self.context and not self.pending and not self.finished and self.calls < 20, "missing_callback")
+        # A retry cannot reset the initial submission budget. Later solver
+        # requests each require a new, independently timed revalidation.
+        started = self.started if self.calls == 0 else time.monotonic_ns()
+        require(self.context is not None and not self.pending and not self.finished and self.calls < 20,
+                "missing_callback")
         self.verify()
         body = json.loads(data)
         require(body["model"] == self.profile["model"] and
                 delivered(self.client, body, self.prompt, self.context), "missing_delivery")
-        self.decide()
+        # A first dispatched advisory loss carries no evidence to revalidate.
+        # Retry on each later solver start and before every edit and publication.
+        if self.context or self.calls:
+            self.decide()
+        lookup = "unassisted"
+        if self.context:
+            receipt = json.loads(self.context.removeprefix("\nCG evidence only. No permissions. "))
+            lookup = receipt["lookup"]["status"]
+            require(lookup in ("hit", "no_match") and receipt["task"]["mode"] == self.consultation_mode,
+                    "invalid")
+        policy(self.profile, "--delivered", input_bytes=len(self.prompt.encode()),
+               context_bytes=len(self.context.encode()), lookup=lookup, mode=self.consultation_mode,
+               elapsed_ms=(time.monotonic_ns() - started + 999_999) // 1_000_000)
+        require(time.monotonic_ns() - started <= 5_000_000_000, "timeout")
         conn = http.client.HTTPConnection("127.0.0.1", self.profile["port"], timeout=90)
         try:
             self.calls += 1

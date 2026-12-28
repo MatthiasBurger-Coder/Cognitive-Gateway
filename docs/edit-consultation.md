@@ -197,13 +197,32 @@ operator terminal, using the directory of the private profile. The
 and acknowledges it over a private Unix socket before the hook can return
 unassisted. No task data travels over the socket. Missing acknowledgement
 stops the hook and invalidates the turn. Stop the listener with Ctrl+C.
-The installed guarded command remains mandatory-only and needs no listener.
+For the same guarded pilot outside CG development, use a trusted private
+profile with `"kind": "advisory"` and `"enabled": true` only after
+explicit operator opt-in. The same supported repository layout, target
+restrictions, admission and review still apply. Start the listener above
+to allow visible unassisted work after a dispatched optional timeout.
+The host verifies the warning path and absence of CG evidence before
+forwarding the first unassisted request. It rechecks before each later
+request, edit and publication. A changed consultation result stops the
+submission. Mandatory profiles need no listener. Keep CG work on
+`"kind": "gateway"`. A disabled guarded profile never launches the client.
 
-The shared limits are 8192 UTF-8 prompt bytes, 4096 bytes of injected
-context and 5000 ms per consultation. The bridge also bounds waiting for
-the optional MCP reply to two seconds. Rust tests cover exact limits and
-overflow. Runtime watchdogs are additional safeguards. Host scheduling
-and final delivery at the exact deadline still require qualification.
+The [mode and failure table](engineering/advisory-receipts.md#consultation-policy-593)
+sets inclusive limits of 8192 UTF-8 prompt bytes, 4096 serialized context
+bytes and 5000 ms per consultation. The bridge calls the local Rust
+policy before lookup and bounds waiting for the optional MCP reply to
+two seconds. The supervisor measures the first consultation from callback
+entry through delivery and revalidation, including serialization. Each
+later solver request gets a fresh timed revalidation. Six-second child
+watchdogs leave room to report the five-second failure. Rebuild cg-edit
+and update the bridge together. An old binary fails closed.
+
+The installed `test_solver_policy` cases above use both isolated CLIs,
+their actual UTF-8 inputs and serialized receipts, and a controlled
+supervisor clock for exactly 5000 ms and 5001 ms. The provider counter
+must remain zero for each excess. Native scheduling at the exact
+deadline and other client entry points still require qualification.
 
 ## Remaining boundaries
 
