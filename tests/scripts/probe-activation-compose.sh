@@ -4,11 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export ACT_ROOT="$PWD"
 : "${CG_ACTIVATION_IMAGE:?set a reviewed desktop image ID}"
-: "${CG_CODEX_CLI:?set the pinned native Linux executable}"
 : "${CG_EDIT_BIN:?set the directory of cg-edit}"
+export CG_ACTIVATION_CLIENT="${CG_ACTIVATION_CLIENT:-codex}"
+client_mount=()
+case "$CG_ACTIVATION_CLIENT" in
+    codex) client_mount=(-v "${CG_CODEX_CLI:?set the pinned native Linux executable}:/opt/codex:ro") ;;
+    pi) ;; # Use the Pi bundle and Node installation in the reviewed image.
+    *) exit 2 ;;
+esac
 [[ "$CG_ACTIVATION_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
 project="cg-activation-$(cat /proc/sys/kernel/random/uuid)"
-docker compose --env-file /dev/null -p "$project" -f - run --rm --no-deps -T probe <<'YAML'
+docker compose --env-file /dev/null -p "$project" -f - run --rm --no-deps -T "${client_mount[@]}" probe <<'YAML'
 services:
   probe:
     image: ${CG_ACTIVATION_IMAGE}
@@ -20,12 +26,15 @@ services:
       HOME: /tmp
       CG_EDIT_BIN: /opt
       CG_CODEX_CLI: /opt/codex
+      CG_ACTIVATION_CLIENT: ${CG_ACTIVATION_CLIENT}
+      CG_NODE: /usr/local/bin/node
+      CG_PI_CLI: /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
     volumes:
       - ${ACT_ROOT}/scripts/client_activation.py:/probe/scripts/client_activation.py:ro
       - ${ACT_ROOT}/scripts/activation_hook.py:/probe/scripts/activation_hook.py:ro
+      - ${ACT_ROOT}/scripts/activation_pi.ts:/probe/scripts/activation_pi.ts:ro
       - ${ACT_ROOT}/tests/scripts/test_client_activation.py:/probe/tests/scripts/test_client_activation.py:ro
       - ${ACT_ROOT}/.codex/hooks.json:/probe/.codex/hooks.json:ro
       - ${CG_EDIT_BIN}/cg-edit:/opt/cg-edit:ro
-      - ${CG_CODEX_CLI}:/opt/codex:ro
     entrypoint: ["python3", "-IB", "/probe/tests/scripts/test_client_activation.py", "-v"]
 YAML

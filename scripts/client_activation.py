@@ -15,10 +15,10 @@ import tempfile
 import threading
 
 
-VERSIONS = {"codex": "0.180.0"}
+VERSIONS = {"codex": "0.180.0", "pi": "1.10.0"}
 HOOKS = ("UserPromptSubmit", "PreToolUse")
 HELPER = Path(__file__).with_name("activation_hook.py")
-MANAGED = ("activation.json", "hooks.json", "activation_hook.py")
+PI_EXTENSION = Path(__file__).with_name("activation_pi.ts")
 
 
 class Drift(Exception):
@@ -120,22 +120,46 @@ def replace(path, data):
     os.replace(out.name, path)
 
 
+def registrations(root, client, python):
+    files = {"activation_hook.py": HELPER.read_bytes()}
+    if client == "pi":
+        files["activation_pi.ts"] = PI_EXTENSION.read_bytes()
+        files["extensions.json"] = encode([str(root / "activation_pi.ts")])
+    else:
+        files["hooks.json"] = hooks(command(python, root / "activation_hook.py"))
+    return files
+
+
+def pins(client, paths):
+    result = {k: sha(v) for k, v in paths.items()}
+    if client == "pi":
+        entry = canonical(paths["client"])
+        require(entry.parts[-3:] == ("dist", "bundle", "cli.js"), "invalid_pi_entry")
+        # cli.js only loads cli-runtime.js. Pin its executable bundle as well.
+        chunks = canonical(entry.parent / "chunks")
+        result["runtime"] = sha(entry.with_name("cli-runtime.js"))
+        result["chunks"] = {p.name: sha(p) for p in chunks.glob("*.js")}
+        require(result["chunks"], "missing_pi_runtime")
+    return result
+
+
 def install(home, client, spec, *, repair=False):
     root = installation(home, client)
-    require(set(spec) == {"client", "engine", "workspaces"})
+    require(set(spec) == {"client", "engine", "workspaces"}.union({"node"} if client == "pi" else set()))
     entries = [workspace(row) for row in spec["workspaces"]]
     require(len({tuple(row["identity"]) for row in entries}) == len(entries), "duplicate_workspace")
     paths = dict(client=str(canonical(spec["client"])), engine=str(canonical(spec["engine"])),
                  python=str(Path(sys.executable).resolve()))
+    if client == "pi":
+        paths["node"] = str(canonical(spec["node"]))
     require(all(not Path(path).is_relative_to(Path(row["path"]))
                 for path in paths.values() for row in entries if row["scope"] == "project"),
             "workspace_executable")
     require(all(not root.is_relative_to(Path(row["path"]))
                 for row in entries if row["scope"] == "project"), "workspace_installation")
-    launcher = command(paths["python"], root / "activation_hook.py")
-    files = {"hooks.json": hooks(launcher), "activation_hook.py": HELPER.read_bytes()}
+    files = registrations(root, client, paths["python"])
     manifest = dict(format="cg.activation.1", client=client, version=VERSIONS[client],
-                    paths=paths, pins={k: sha(v) for k, v in paths.items()}, workspaces=entries)
+                    paths=paths, pins=pins(client, paths), workspaces=entries)
     if root.exists():
         old = read(root, client)
         if not repair:
@@ -157,19 +181,18 @@ def uninstall(home, client):
     root = installation(home, client)
     if not root.exists():
         return
-    read(root, client)
-    require({p.name for p in root.iterdir()} <= set(MANAGED), "unmanaged_files")
-    for name in reversed(MANAGED):
+    data = read(root, client)
+    managed = [*registrations(root, client, data["paths"]["python"]), "activation.json"]
+    require({p.name for p in root.iterdir()} <= set(managed), "unmanaged_files")
+    for name in managed:
         (root / name).unlink(missing_ok=True)
     root.rmdir()
 
 
 def verify_files(root, data):
-    cmd = command(data["paths"]["python"], root / "activation_hook.py")
-    for name, expected in (("hooks.json", hooks(cmd)), ("activation_hook.py", HELPER.read_bytes())):
+    for name, expected in registrations(root, data["client"], data["paths"]["python"]).items():
         path = root / name
         require(path.is_file() and canonical(path).read_bytes() == expected, "registration_drift")
-    return cmd
 
 
 def environment(home):
@@ -223,6 +246,23 @@ def codex_profile(root, exe, home, work, env, cmd):
                     print(f'trusted_hash = {json.dumps(item["currentHash"])}\nenabled = true', file=out)
 
 
+def pi_profile(root, paths, home, work, env):
+    extension, = json.loads((root / "extensions.json").read_bytes())
+    env.update(PI_OFFLINE="1", PI_CODING_AGENT_DIR=str(home), CG_ACTIVATION_PYTHON=paths["python"],
+               CG_ACTIVATION_HELPER=str(root / "activation_hook.py"))
+    args = (paths["node"], paths["client"], "--no-session", "--no-extensions", "--no-mcp",
+            "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "-e", extension)
+    marker = work / "observed"
+    response = subprocess.run([*args, "--mode", "rpc", "--no-tools"], cwd=work,
+                              env=dict(env, CG_ACTIVATION_MARKER=str(marker)),
+                              input=b'{"id":"probe","type":"get_state"}\n', capture_output=True, timeout=15)
+    replies = [r for r in map(json.loads, response.stdout.splitlines()) if r.get("id") == "probe"]
+    require(not response.returncode and len(replies) == 1 and replies[0]["success"]
+            and marker.is_file() and marker.read_bytes() == b"session_start\n", "extension_drift")
+    marker.unlink()
+    return args
+
+
 @dataclass(frozen=True)
 class Session:
     client: str
@@ -234,6 +274,7 @@ class Session:
     scope: str
     session: str
     binding: str | None
+    command: tuple[str, ...]
 
 
 @contextmanager
@@ -247,9 +288,9 @@ def activate(home, client, cwd):
     row, = rows
     require(workspace({k: v for k, v in row.items() if k not in ("identity", "marker")}) == row,
             "workspace_changed")
-    cmd = verify_files(root, data)
+    verify_files(root, data)
     paths = data["paths"]
-    require(data["version"] == VERSIONS[client] and data["pins"] == {k: sha(v) for k, v in paths.items()},
+    require(data["version"] == VERSIONS[client] and data["pins"] == pins(client, paths),
             "executable_changed")
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         base = Path(tmp)
@@ -257,10 +298,17 @@ def activate(home, client, cwd):
         profile.mkdir()
         work.mkdir()
         env = environment(profile)
-        result = subprocess.run([paths["client"], "--version"], env=env, cwd=work, capture_output=True, timeout=10)
-        require(not result.returncode and result.stdout.decode().strip() == "codex-cli " + data["version"],
+        args = (paths["client"],) if client == "codex" else (paths["node"], paths["client"])
+        env["PI_OFFLINE"] = "1"
+        result = subprocess.run([*args, "--version"], env=env, cwd=work, capture_output=True, timeout=10)
+        expected = ("codex-cli " if client == "codex" else "") + data["version"]
+        require(not result.returncode and result.stdout.decode().strip() == expected,
                 "client_version")
-        codex_profile(root, paths["client"], profile, work, env, cmd)
+        if client == "pi":
+            args = pi_profile(root, paths, profile, work, env)
+        else:
+            cmd = command(paths["python"], root / "activation_hook.py")
+            codex_profile(root, paths["client"], profile, work, env, cmd)
         for event in HOOKS:
             probe = subprocess.run([paths["python"], "-IB", root / "activation_hook.py"],
                                    cwd=work, env=dict(env, CG_ACTIVATION_PROBE="1"),
@@ -274,7 +322,8 @@ def activate(home, client, cwd):
         mode = json.loads(policy.stdout)["Ok"]
         require(mode in ("mandatory", "advisory"), "policy_failed")
         binding = hashlib.sha256(encode(row)).hexdigest() if row["scope"] == "project" else None
-        yield Session(client, paths["client"], profile, work, env, mode, row["scope"], secrets.token_hex(16), binding)
+        yield Session(client, paths["client"], profile, work, env, mode, row["scope"],
+                      secrets.token_hex(16), binding, args)
 
 
 def preflight(home, client, cwd):

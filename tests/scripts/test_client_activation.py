@@ -14,7 +14,7 @@ import client_activation as activation
 
 
 class Activation(unittest.TestCase):
-    client = "codex"
+    client = os.environ.get("CG_ACTIVATION_CLIENT", "codex")
 
     def setUp(self):
         trial = tempfile.TemporaryDirectory()
@@ -22,7 +22,7 @@ class Activation(unittest.TestCase):
         base = Path(trial.name).resolve()
         self.home = base / "private"
         self.home.mkdir(mode=0o700)
-        self.unrelated = self.home / "hooks.json"
+        self.unrelated = self.home / ("settings.json" if self.client == "pi" else "hooks.json")
         self.unrelated.write_bytes(b'{"unrelated":true}\n')
         self.projects = [base / "one", base / "two"]
         rows = []
@@ -39,6 +39,8 @@ class Activation(unittest.TestCase):
         binary = Path(os.environ["CG_" + self.client.upper() + "_CLI"]).resolve()
         engine = Path(os.environ["CG_EDIT_BIN"]) / ("cg-edit.exe" if os.name == "nt" else "cg-edit")
         self.spec = dict(client=str(binary), engine=str(engine.resolve()), workspaces=rows)
+        if self.client == "pi":
+            self.spec["node"] = str(Path(os.environ["CG_NODE"]).resolve())
         self.root = activation.installation(self.home, self.client)
         self.install()
 
@@ -55,6 +57,9 @@ class Activation(unittest.TestCase):
         for folder, mode in zip([*self.projects, self.session], ["mandatory", "advisory", "advisory"]):
             with activation.activate(self.home, self.client, folder) as session:
                 self.assertEqual(session.mode, mode)
+                if self.client == "pi":
+                    self.assertEqual(session.command.count("-e"), 1)
+                    self.assertIn("--no-extensions", session.command)
                 self.assertNotEqual(session.work, folder)
                 self.assertFalse((folder / "unexpected").exists())
                 sessions.add(session.session)
@@ -74,7 +79,7 @@ class Activation(unittest.TestCase):
         self.spec["workspaces"][0]["enabled"] = False
         self.spec["workspaces"][1]["trusted"] = False
         self.install()
-        registration = self.root / "hooks.json"
+        registration = self.root / ("activation_pi.ts" if self.client == "pi" else "hooks.json")
         registration.unlink()
         with patch.object(activation.subprocess, "run", wraps=subprocess.run) as calls:
             for path in [*self.projects, self.home]:
@@ -85,7 +90,8 @@ class Activation(unittest.TestCase):
         self.assertNotIn("launcher_exit", missing)
         self.assertFalse(registration.exists())
         self.install(repair=True)
-        registration.write_bytes(registration.read_bytes() * 2)
+        duplicated = self.root / "extensions.json" if self.client == "pi" else registration
+        duplicated.write_bytes(duplicated.read_bytes() * 2)
         self.assertEqual(self.status(self.session)["reason"], "registration_drift")
         self.install(repair=True)
         self.assertEqual(self.status(self.session)["status"], "registered")

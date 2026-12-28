@@ -72,6 +72,25 @@ registration use `uninstall` without a specification. Unknown files in
 the managed directory prevent removal. No command rewrites unrelated
 settings or project hooks.
 
+## Pi activation
+
+The [Pi pilot](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/592)
+uses the same workspace specification with two changes. Set `client` to
+the absolute Pi 1.10.0 JavaScript entry ending in `dist/bundle/cli.js`
+and add `node` with the absolute Node executable. Use the reviewed package
+installation, including its dependencies. The installer records hashes of
+Node, the entry, runtime and JavaScript chunks. Choose `pi` instead of
+`codex` on all installer commands. The two registrations are independent.
+
+Only `cg-managed-pi` belongs to the installer. The launcher checks
+the [extension](../scripts/activation_pi.ts) and single registration
+before invoking Pi. It disables automatic extension discovery, loads the
+one managed extension explicitly, and confirms one session start with
+an offline RPC state query. A missing, changed or duplicated extension
+stops preflight even if MCP is healthy. Repair from the reviewed package
+after verifying the new pins. Print, queued and interactive turn handling
+require the [Pi barrier](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/590).
+
 ## Reproduce the checks
 
 Set `CG_CODEX_CLI` to the native executable and `CG_EDIT_BIN` to the
@@ -83,3 +102,8 @@ For a network-isolated Compose profile on WSL or Linux, also set
 `bash tests/scripts/probe-activation-compose.sh`. This checks a clean
 container home and mounted binaries independently of running services.
 It does not qualify the production Compose transport.
+
+For Pi set `CG_ACTIVATION_CLIENT=pi`, `CG_PI_CLI` to the JavaScript
+entry and `CG_NODE` to the runtime. Repeat the same Python test command.
+For Compose select the reviewed desktop Pi image ID. This test uses
+the image's Node and Pi binaries and a fresh home without host credentials.
