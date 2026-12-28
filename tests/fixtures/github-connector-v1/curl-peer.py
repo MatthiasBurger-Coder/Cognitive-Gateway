@@ -11,6 +11,16 @@ assert 'unit-secret' not in ' '.join(args)
 assert config in ('', 'header = "Authorization: Bearer unit-secret"\n')
 url = args[args.index('--url') + 1]
 assert url.startswith('https://api.github.com/')
+if url.startswith('https://api.github.com/repos/owner/refresh/'):
+    # The system test copies this peer into its private scenario directory.
+    case = json.loads(Path(__file__).with_name('refresh.json').read_text())
+    resource = url.split('/owner/refresh/', 1)[1]
+    result = case[resource]
+    if isinstance(result, int):
+        sys.stdout.write('{}\n' + str(result))
+    else:
+        sys.stdout.write(json.dumps(result) + '\n200')
+    sys.exit(0)
 if url.endswith('/failure'):
     sys.exit(1)
 if url.endswith('/oversized'):
