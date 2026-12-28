@@ -105,7 +105,7 @@
   },
   {
     "name": "CG-03 registry CLI coverage gate",
-    "command": "python3 tests/scripts/cognitive-test-host.py -- tests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-daemon --all-targets --fail-under-lines 95 --json --output-path \"$EVIDENCE_DIR/cg11-coverage.json\" -- --include-ignored --skip live_adapter_profile --skip database::tests::verified_pool_lifecycle --skip database::tests::runtime_rechecks_schema_and_rejects_migration_login --skip natural_language::transport::qualification::registration"
+    "command": "CG_TEST_DEVELOPMENT_CLI=1 python3 tests/scripts/cognitive-test-host.py -- tests/scripts/with-coverage-env.sh cargo llvm-cov -p gateway-daemon --all-targets --fail-under-lines 95 --json --output-path \"$EVIDENCE_DIR/cg11-coverage.json\" -- --include-ignored --skip live_adapter_profile --skip database::tests::verified_pool_lifecycle --skip database::tests::runtime_rechecks_schema_and_rejects_migration_login --skip natural_language::transport::qualification::registration"
   },
   {
     "name": "Install declarative CLI",

@@ -144,4 +144,9 @@ class Feedback(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if os.environ.get("CG_TEST_DEVELOPMENT_CLI") == "1":
+        result = unittest.main(exit=False).result
+        if result.testsRun < 2 or result.skipped or not result.wasSuccessful():
+            raise SystemExit("Both feedback workflows must run and pass")
+    else:
+        unittest.main()
