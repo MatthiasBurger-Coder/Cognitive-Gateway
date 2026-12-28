@@ -7,6 +7,7 @@ use crate::{
 use gateway_application::{
     experience_patterns::VerifiedExecution,
     memory::{MemoryAction, MemoryApplication, MemoryChange, MemoryStore},
+    sessions::attempts::AttemptRef,
 };
 use gateway_domain::{
     EvidenceId, FactId, ReferenceId, UnixTimestamp,
@@ -29,6 +30,8 @@ pub(super) struct Policy {
     development_profiles: std::collections::BTreeMap<String, PathBuf>,
     #[serde(default)]
     recall: bool,
+    #[serde(default)]
+    current_repairs: std::collections::BTreeMap<String, Prevention>,
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -49,6 +52,26 @@ struct Statement {
     // Omit absent lessons to preserve the bytes of pre-recall signatures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lesson: Option<Lesson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prevention: Option<Prevention>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Prevention {
+    worktree: AttemptRef,
+    failed: AttemptRef,
+    repaired: AttemptRef,
+    risk: Risk,
+}
+
+#[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Risk {
+    Compatibility,
+    IncorrectResult,
+    MissingValidation,
+    DataLoss,
 }
 
 #[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
@@ -153,7 +176,7 @@ impl Service<'_> {
         })
     }
 
-    fn fresh(&self, c: &Candidate, statement: &Statement) -> Result<VerifiedExecution> {
+    fn fresh(&self, c: &Candidate, statement: &Statement) -> Result<(VerifiedExecution, bool)> {
         let r = &c.entry.record;
         let now = self.current()?;
         if now >= r.expires_at
@@ -203,19 +226,31 @@ impl Service<'_> {
             if stored != receipt || checked != c.entry {
                 return Err(SessionError::StaleRevision);
             }
-            return Ok(VerifiedExecution {
-                memory_id: r.id.clone(),
-                runtime: reference("development-session")?,
-                trace: r.source_snapshot.clone(),
-                evaluation: r.source_snapshot.clone(),
-                validation: reference("independent-development-verification")?,
-                label_basis: reference("verified-development-checks")?,
-                evidence: vec![EvidenceId::new(evidence.id().as_str()).map_err(invalid_input)?],
-                signals: vec![FingerprintSignal::Fact(
-                    FactId::new(expected).map_err(invalid_input)?,
-                )],
-                semantic_hint: None,
+            // The signed pair also needs current operator admission. Failure to
+            // confirm it withholds only the optional preventive warning.
+            let prevention = statement.prevention.as_ref().is_some_and(|pair| {
+                self.policy.current_repairs.get(c.session.as_str()) == Some(pair)
+                    && self
+                        .repo
+                        .confirmed_repair(task, &pair.worktree, &pair.failed, &pair.repaired)
+                        .unwrap_or(false)
             });
+            return Ok((
+                VerifiedExecution {
+                    memory_id: r.id.clone(),
+                    runtime: reference("development-session")?,
+                    trace: r.source_snapshot.clone(),
+                    evaluation: r.source_snapshot.clone(),
+                    validation: reference("independent-development-verification")?,
+                    label_basis: reference("verified-development-checks")?,
+                    evidence: vec![EvidenceId::new(evidence.id().as_str()).map_err(invalid_input)?],
+                    signals: vec![FingerprintSignal::Fact(
+                        FactId::new(expected).map_err(invalid_input)?,
+                    )],
+                    semantic_hint: None,
+                },
+                prevention,
+            ));
         }
         if statement.lesson.is_some() {
             return Err(SessionError::AuthorityDenied);
@@ -230,7 +265,7 @@ impl Service<'_> {
         )?;
         let evidence =
             serde_json::from_value(handoff["evidence"].clone()).map_err(invalid_input)?;
-        execution(&c.entry, &receipt, &evidence)
+        execution(&c.entry, &receipt, &evidence).map(|e| (e, false))
     }
 
     fn history(&self, c: &Candidate) -> Result<Vec<gateway_application::memory::CurationDecision>> {
@@ -288,7 +323,9 @@ impl Service<'_> {
             .ok_or(SessionError::AuthorityDenied)?;
         let reason = self.policy.authenticate(self.owner, signed)?;
         let s = &signed.statement;
-        if s.lesson.is_some() && s.action != MemoryAction::Validate {
+        if (s.lesson.is_some() && s.action != MemoryAction::Validate)
+            || (s.prevention.is_some() && s.lesson.is_none())
+        {
             return Err(SessionError::InvalidInput);
         }
         let replay = self.history(c)?.last().is_some_and(|d| {
@@ -305,7 +342,7 @@ impl Service<'_> {
         let mut execution = None;
         match s.action {
             MemoryAction::Validate if c.entry.state == CurationState::Pending || replay => {
-                execution = Some(self.fresh(c, s)?);
+                execution = Some(self.fresh(c, s)?.0);
             }
             MemoryAction::Reject | MemoryAction::Invalidate => {}
             MemoryAction::Supersede if !replay => {
@@ -320,7 +357,7 @@ impl Service<'_> {
                     || s.task != prior.task
                     || prior.alternative != s.alternative
                     || prior.alternative == other.alternative
-                    || !self.registered(&peer, self.fresh(&peer, other)?)?
+                    || !self.registered(&peer, self.fresh(&peer, other)?.0)?
                 {
                     return Err(SessionError::AuthorityDenied);
                 }
@@ -385,7 +422,7 @@ impl Service<'_> {
         let Ok(approval) = self.approved(c) else {
             return Ok(result);
         };
-        let Ok(execution) = self.fresh(c, approval) else {
+        let Ok((execution, prevention)) = self.fresh(c, approval) else {
             return Ok(result);
         };
         let scope = &c.entry.record.scope;
@@ -449,6 +486,9 @@ impl Service<'_> {
                 "validation": c.entry.record.validation, "evidence": c.entry.record.source_snapshot,
                 "add_test": lesson
             });
+            if prevention && let Some(pair) = &approval.prevention {
+                result["lesson"]["risk"] = json!(pair.risk);
+            }
         }
         Ok(result)
     }
