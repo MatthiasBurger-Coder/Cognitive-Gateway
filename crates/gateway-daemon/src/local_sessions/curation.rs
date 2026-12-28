@@ -27,6 +27,8 @@ pub(super) struct Policy {
     reviews: Vec<Signed>,
     #[serde(default)]
     development_profiles: std::collections::BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    recall: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -44,6 +46,35 @@ struct Statement {
     alternative: ReferenceId,
     action: MemoryAction,
     successor: Option<Value>,
+    // Omit absent lessons to preserve the bytes of pre-recall signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lesson: Option<Lesson>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Lesson {
+    module: String,
+    constraints_digest: String,
+    test: String,
+    checks: [u64; 3],
+}
+
+impl Lesson {
+    fn matches(&self, receipt: &development::Receipt) -> bool {
+        let task = receipt.assignment();
+        task.paths.contains(&self.module)
+            && self.constraints_digest.len() == 64
+            && self
+                .constraints_digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            // Assignment validation already bounds job names and rejects controls.
+            && self.test == task.jobs[0]
+            && receipt
+                .checks()
+                .is_some_and(|checks| checks.ids == self.checks)
+    }
 }
 
 fn digest(value: &Value) -> String {
@@ -144,6 +175,10 @@ impl Service<'_> {
             if receipt.outcome() != development::Outcome::Verified
                 || statement.task.as_str() != expected
                 || task.policy != self.policy.policy.as_str()
+                || statement
+                    .lesson
+                    .as_ref()
+                    .is_some_and(|l| !l.matches(&receipt))
             {
                 return Err(SessionError::StaleRevision);
             }
@@ -181,6 +216,9 @@ impl Service<'_> {
                 )],
                 semantic_hint: None,
             });
+        }
+        if statement.lesson.is_some() {
+            return Err(SessionError::AuthorityDenied);
         }
         let (handoff, receipt) = record(
             self.host,
@@ -250,6 +288,9 @@ impl Service<'_> {
             .ok_or(SessionError::AuthorityDenied)?;
         let reason = self.policy.authenticate(self.owner, signed)?;
         let s = &signed.statement;
+        if s.lesson.is_some() && s.action != MemoryAction::Validate {
+            return Err(SessionError::InvalidInput);
+        }
         let replay = self.history(c)?.last().is_some_and(|d| {
             d.reason == reason && d.output_revision == c.entry.revision && d.action == s.action
         });
@@ -350,6 +391,7 @@ impl Service<'_> {
         let scope = &c.entry.record.scope;
         let entries = self.memory.store().list(scope).map_err(memory_error)?;
         let mut conflicts = vec![];
+        let mut ambiguous = false;
         let now = self.current()?;
         for entry in &entries {
             if entry.record.id == c.entry.record.id
@@ -373,6 +415,13 @@ impl Service<'_> {
                 return Err(SessionError::StaleRevision);
             }
             let other = self.approved(&peer)?;
+            // Different source issues may still give competing advice for B.
+            if let (Some(a), Some(b)) = (&approval.lesson, &other.lesson)
+                && a.module == b.module
+                && a.constraints_digest == b.constraints_digest
+            {
+                ambiguous = true;
+            }
             if approval.task == other.task && approval.alternative != other.alternative {
                 let fresh = self.fresh(&peer, other).is_ok();
                 conflicts.push(json!({"peer_verified":fresh,"task":approval.task,"policy":self.policy.policy,"alternatives":[approval.alternative,other.alternative],"evidence":[c.target,peer.target]}));
@@ -387,6 +436,20 @@ impl Service<'_> {
         }
         result["conflicts"] = json!(conflicts);
         result["eligible"] = json!(eligible);
+        if self.policy.recall
+            && eligible
+            && !ambiguous
+            && let Some(lesson) = &approval.lesson
+        {
+            result["lesson"] = json!({
+                "id": format!("lesson-{}", digest(&json!(approval))),
+                "source": approval.task, "revision": c.entry.revision,
+                "run": c.entry.record.id.as_str().strip_prefix("experience-"),
+                "policy": self.policy.policy, "scope": scope,
+                "validation": c.entry.record.validation, "evidence": c.entry.record.source_snapshot,
+                "add_test": lesson
+            });
+        }
         Ok(result)
     }
 }

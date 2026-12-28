@@ -465,7 +465,8 @@ fn postgres_development_review_conflict_restart_and_supersession() {
     trusted_file::create_directory(&root).unwrap();
     let workspace = root.join("workspace");
     let checkout = root.join("checkout");
-    let (git, _) = crate::development::tests::git_fixture(&workspace);
+    let (mut git, _) = crate::development::tests::git_fixture(&workspace);
+    git.jobs[0] = "quality (application)".into();
     assert!(
         Command::new("git")
             .args(["clone", "--quiet"])
@@ -501,6 +502,7 @@ print('200',end='')
         t.head=git.head.clone();
         t.tree=git.tree.clone();
         t.workflow_blob=git.workflow_blob.clone();
+        t.jobs=git.jobs.clone();
         let profile=root.join(format!("{name}.json"));
         let value=json!({"assignment":t,"database":database,"git":"/usr/bin/git","curl":curl,"account":t.reader_account,
             "token":"test-only","verifier_app":t.verifier_app,"workspace":workspace,"checkout":checkout});
@@ -535,7 +537,7 @@ print('200',end='')
         "sessions":{"enabled":true,"issuers":["operator"],"store_file":db,"intent":cp.goal.intent(),
         "execution":cp.execution,"max_actions":3,"max_retries":1,"ttl_ms":60000,"consent_required":true,
         "experience_retention_seconds":600,"experience_review":{"policy":task.policy,"reviewer":"curator",
-        "public_key":public_key,"reviews":[],"development_profiles":profiles}}}]});
+        "public_key":public_key,"reviews":[],"development_profiles":profiles,"recall":true}}}]});
     let path = root.join("admission");
     trusted_file::create_private(&path, config.to_string().as_bytes()).unwrap();
     let capture = Capture {
@@ -596,10 +598,29 @@ print('200',end='')
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
     };
     let run = |i, decision: &str| invoke(&path, i, decision);
+    let recall = |expected: bool| {
+        let probe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/scripts/lesson_reuse.py");
+        let status = Command::new("python3")
+            .args(["-IB"])
+            .arg(probe)
+            .arg(&path)
+            .arg(crate::local_sessions::qualification_bin_dir())
+            .arg(expected.to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
     let inspect = |i| run(i, "inspect-experience").unwrap();
     let apply = |i| run(i, "curate-experience");
     let sign = |config: &mut Value, i: usize, action: &str, next: Value| {
-        let statement = json!({"target":inspect(i)["target"],"task":"github-11-480","alternative":tasks[i].session,"action":action,"successor":next});
+        let mut statement = json!({"target":inspect(i)["target"],"task":"github-11-480","alternative":tasks[i].session,"action":action,"successor":next});
+        if i == 1 && action == "Validate" {
+            use sha2::{Digest, Sha256};
+            let constraints = format!("{:x}", Sha256::digest(br#"["No push"]"#));
+            statement["lesson"] = json!({"module":"file","constraints_digest":constraints,
+                "test":tasks[i].jobs[0],"checks":[1,2,3]});
+        }
         let input = root.join("statement.json");
         std::fs::write(&input, statement.to_string()).unwrap();
         let signature = Command::new("openssl")
@@ -635,20 +656,37 @@ print('200',end='')
     sign(&mut config, 2, "Reject", Value::Null);
     assert_eq!(apply(2).unwrap()["state"], "Rejected");
     assert_eq!(inspect(2)["eligible"], false);
-    for i in [0, 1] {
+    assert!(installed(1).get("lesson").is_none());
+    recall(false);
+    for i in [1, 0] {
         sign(&mut config, i, "Validate", Value::Null);
         apply(i).unwrap();
         apply(i).unwrap();
+        if i == 1 {
+            let single = installed(i);
+            assert_eq!(single["lesson"]["run"], "run-second");
+            assert_eq!(single["lesson"]["add_test"]["checks"], json!([1, 2, 3]));
+            recall(true);
+            let mut disabled = config.clone();
+            disabled["mappings"][0]["sessions"]["experience_review"]["recall"] = json!(false);
+            std::fs::write(&path, disabled.to_string()).unwrap();
+            assert!(installed(i).get("lesson").is_none());
+            std::fs::write(&path, config.to_string()).unwrap();
+        }
     }
     for i in [0, 1] {
         let report = installed(i);
+        assert!(report.get("lesson").is_none());
         assert_eq!(report["eligible"], false);
         assert_eq!(report["conflicts"][0]["peer_verified"], true, "{report}");
     }
+    recall(false);
     sign(&mut config, 0, "Supersede", inspect(1)["target"].clone());
     apply(0).unwrap();
     assert_eq!(inspect(0)["eligible"], false);
     assert_eq!(installed(1)["eligible"], true);
+    assert_eq!(installed(1)["lesson"]["revision"], 2);
+    recall(true);
     let count = |table: &str| {
         repo.database()
             .get()
@@ -670,8 +708,8 @@ print('200',end='')
     std::fs::write(&path, changed.to_string()).unwrap();
     assert_eq!(inspect(1)["eligible"], false);
     let mut changed = config.clone();
-    changed["mappings"][0]["sessions"]["experience_review"]["reviews"][2]["statement"]["alternative"] =
-        json!("changed");
+    changed["mappings"][0]["sessions"]["experience_review"]["reviews"][1]["statement"]["lesson"]
+        ["test"] = json!("changed");
     std::fs::write(&path, changed.to_string()).unwrap();
     assert_eq!(apply(1), Err(SessionError::AuthorityDenied));
     std::fs::write(&path, config.to_string()).unwrap();
@@ -686,11 +724,14 @@ print('200',end='')
     });
     assert!(invoke(&approval, 1, "curate-experience").is_err());
     assert_eq!(inspect(1)["state"], "Invalidated");
+    assert!(installed(1).get("lesson").is_none());
+    recall(false);
     assert_eq!(count("cg_memory_decisions"), 9);
     assert_eq!(count("cg_verified_executions"), 2);
     sign(&mut config, 3, "Validate", Value::Null);
     apply(3).unwrap();
     assert_eq!(inspect(3)["eligible"], true);
+    assert!(installed(3).get("lesson").is_none());
     assert_eq!(
         repo.assess_development(&tasks[3], &Source(1)),
         Err(SessionError::StaleRevision)
