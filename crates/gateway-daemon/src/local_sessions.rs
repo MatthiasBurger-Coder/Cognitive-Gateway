@@ -1144,3 +1144,4 @@ fn malformed_evidence_coordinates_never_disclose_which_component_failed() {
         ));
     }
 }
+pub mod forensic;

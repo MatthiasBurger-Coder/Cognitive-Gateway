@@ -120,8 +120,11 @@ impl ChangeVerifier for IndependentVerifier {
 #[cfg(test)]
 pub(crate) mod tests;
 
-fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
-    let get = |path: String| -> Result<Value> {
+fn repository_api<'a>(
+    reader: &'a impl GitHubReader,
+    t: &Assignment,
+) -> Result<impl Fn(String) -> Result<Value> + 'a> {
+    let get = move |path: String| -> Result<Value> {
         let raw = reader
             .get(&format!("https://api.github.com/{path}"))
             .map_err(|_| SessionError::Unavailable)?;
@@ -143,7 +146,12 @@ fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
     {
         return Err(STALE);
     }
-    let api = |suffix: String| get(format!("repos/{name}/{suffix}"));
+    let name = name.to_owned();
+    Ok(move |suffix: String| get(format!("repos/{name}/{suffix}")))
+}
+
+fn github_checks(reader: &impl GitHubReader, t: &Assignment) -> Result<Checks> {
+    let api = repository_api(reader, t)?;
     let issue = api(format!("issues/{}", t.issue))?;
     let pr = api(format!("pulls/{}", t.pull))?;
     if issue["number"] != t.issue

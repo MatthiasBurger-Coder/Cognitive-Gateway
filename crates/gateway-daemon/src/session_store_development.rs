@@ -91,7 +91,7 @@ impl PostgresSessionStore {
         self.assess_development(task, source)
     }
 
-    pub(super) fn assess_development(
+    pub(crate) fn assess_development(
         &self,
         task: &Assignment,
         source: &impl ChangeVerifier,
@@ -180,6 +180,16 @@ impl PostgresSessionStore {
                         .map_err(|_| SessionError::StorageUnavailable)?;
                     if entry.quarantined || entry.receipt.as_ref() != Some(&receipt) {
                         return Err(SessionError::StaleRevision);
+                    }
+                    if let Some(link)=receipt.repair() {
+                        let prior=tx.query_one(
+                            "SELECT payload,digest FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR SHARE",
+                            &[&task.scope.as_str(), &format!("development-v1-{}",link.failed_receipt)],
+                        ).map_err(|_| SessionError::StorageUnavailable)?;
+                        let (failed,time)=linked_receipt(verified_payload(&prior)?.0,SessionState::Completed)?;
+                        if time.is_none() || !link.matches(task,&failed) {
+                            return Err(SessionError::StaleRevision);
+                        }
                     }
                     // Capture commits independently. A crash here can lose this
                     // acknowledgement, never the durable admission decision.
