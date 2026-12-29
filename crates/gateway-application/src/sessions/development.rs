@@ -145,6 +145,59 @@ impl Checks {
 /// Git, repository, PR and workflow identity with current independent facts.
 pub trait ChangeVerifier {
     fn observe(&self, assignment: &Assignment) -> Result<Checks>;
+
+    /// Optional host evidence. Never supplied by a development client.
+    fn repair(&self, _task: &Assignment, _checks: &Checks) -> Result<Option<RepairLink>> {
+        Ok(None)
+    }
+}
+
+/// Only opaque references cross into the existing receipt and its content digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairLink {
+    pub failed_receipt: String,
+    pub case: String,
+    pub decision: String,
+}
+
+/// The operator pins the same test job in the same workflow and repair run.
+pub fn same_regression(before: &Assignment, after: &Assignment) -> bool {
+    before.owner == after.owner
+        && before.scope == after.scope
+        && before.session == after.session
+        && before.run == after.run
+        && before.revision == after.revision
+        && before.policy == after.policy
+        && before.repository == after.repository
+        && before.issue == after.issue
+        && before.pull == after.pull
+        && before.head != after.head
+        && before.tree != after.tree
+        && before.ci_run != after.ci_run
+        && before.check_suite != after.check_suite
+        && before.verifier_app == after.verifier_app
+        && before.workflow == after.workflow
+        && before.workflow_path == after.workflow_path
+        && before.workflow_blob == after.workflow_blob
+        && before.jobs[0] == after.jobs[0]
+}
+
+impl RepairLink {
+    pub fn matches(&self, fixed: &Assignment, failed: &Receipt) -> bool {
+        self.failed_receipt == failed.key()
+            && same_regression(failed.assignment(), fixed)
+            && failed.validate(SessionState::Completed).is_ok()
+            && failed
+                .checks()
+                .is_some_and(|c| c.results[0] == Outcome::Failed && c.workflow == Outcome::Failed)
+    }
+
+    fn valid(&self, current: &str) -> bool {
+        let ids = [&self.failed_receipt, &self.case, &self.decision];
+        ids.iter().all(|id| hex(id, 64) && id.as_str() != current)
+            && ids.into_iter().collect::<BTreeSet<_>>().len() == 3
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +207,8 @@ pub struct Receipt {
     assignment: Assignment,
     checks: Option<Checks>,
     outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair: Option<RepairLink>,
 }
 
 impl Receipt {
@@ -170,6 +225,10 @@ impl Receipt {
         self.checks.as_ref()
     }
 
+    pub fn repair(&self) -> Option<&RepairLink> {
+        self.repair.as_ref()
+    }
+
     pub fn validate(&self, state: SessionState) -> Result<()> {
         self.assignment.validate()?;
         let expected = match (state, &self.checks) {
@@ -178,7 +237,13 @@ impl Receipt {
             (SessionState::Completed, Some(c)) if c.valid() => c.outcome(),
             _ => return Err(SessionError::InvalidState),
         };
-        if self.key != self.assignment.key()? || self.outcome != expected {
+        if self.key != self.assignment.key()?
+            || self.outcome != expected
+            || self
+                .repair
+                .as_ref()
+                .is_some_and(|link| expected != Outcome::Verified || !link.valid(&self.key))
+        {
             return Err(SessionError::InvalidInput);
         }
         Ok(())
@@ -209,8 +274,13 @@ pub fn assess(
     let receipt = Receipt {
         key: task.key()?,
         assignment: task.clone(),
-        checks,
         outcome,
+        repair: if outcome == Outcome::Verified {
+            source.repair(task, checks.as_ref().ok_or(SessionError::InvalidState)?)?
+        } else {
+            None
+        },
+        checks,
     };
     receipt.validate(state)?;
     Ok(receipt)

@@ -236,6 +236,38 @@ the 25-second prompt limit. Failed dispatch discards partial output and
 returns exit 2. Optional lookup failures inside a working guest retain
 their ordinary fallback.
 
+### Diagnosing startup failures (#540)
+
+The [shell launcher](../scripts/codex_hook_supervisor.sh) checks interpreter
+availability. The [supervisor](../scripts/codex_hook_supervisor.py) runs the
+dispatcher as a child with a 23 s prompt or 3 s tool deadline inside the
+25 s or 5 s host limit. Only a successful child can return a JSON object
+or an empty response. Review both scripts together with the hook commands.
+
+On failure the host receives exit 2 and one bounded stderr line, even with
+no application sink. For example, a dispatcher with unresolved merge markers
+can report `cg_hook_v1 event=PreToolUse stage=dispatch reason=syntax exit=1 correlation=unavailable evidence=incomplete`.
+The exit belongs to the stage shown. A missing interpreter or unobserved
+exit has `exit=unknown`. An observed exit 124 alone never establishes timeout.
+An exit 2 from the dispatcher may reflect an intentional policy refusal.
+No child stderr, partial reply, path, prompt or event-supplied ID is relayed.
+
+An authorized observer can attach this signal to the current scoped incident
+as incomplete evidence for #526 and #485. The launcher has no trusted task
+reference and writes no history. Keep host observations within the existing
+retention and revocation boundary. A skipped hook, missing shell, external
+kill or absent signal leaves a gap. Neither a gap nor a missing turn marker
+establishes assistance, verification or permission to continue a blocked turn.
+
+Run `python3 -B -m unittest discover -s tests/codex-local -p test_hook_supervisor.py`
+to exercise the registered commands in disposable repositories. The parent
+observes exit, protocol output, rejection and marker creation independently.
+The POSIX interruption case observes the host process group. This fixture
+cannot attest to a running Codex client's handling of protected effects.
+After a failure restore the reviewed dispatcher, supervisor pair and
+`.codex/hooks.json` together from the same trusted revision. Recheck both
+commands and start a fresh turn. Never bypass the guard during recovery.
+
 Check user-level hooks separately. A global prompt hook that excludes this
 checkout should check the workspace path on Windows before starting WSL.
 Review changed project and user commands in `/hooks` before relying on them.

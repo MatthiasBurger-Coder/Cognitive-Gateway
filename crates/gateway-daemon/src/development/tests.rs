@@ -204,7 +204,7 @@ fn rejects_changed_observation_or_duplicate_identity() {
     }
 }
 
-fn run_git(root: &std::path::Path, args: &[&str]) -> String {
+pub(crate) fn run_git(root: &std::path::Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(root)
         .args([
