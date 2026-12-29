@@ -728,6 +728,97 @@ fn postgres_development_learning_erasure() {
 }
 
 #[cfg(unix)]
+fn capture_repair(repo: &PostgresSessionStore, fixed: &Assignment, root: &std::path::Path) {
+    use crate::{
+        development::{status_profile, verify_profile},
+        trusted_file::create_private,
+    };
+    use gateway_application::observation::{Client, ObservationContext};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    struct Failed;
+    impl ChangeVerifier for Failed {
+        fn observe(&self, _: &Assignment) -> Result<Checks, SessionError> {
+            Ok(Checks {
+                ids: [7, 8, 9],
+                results: [Outcome::Failed; 3],
+                workflow: Outcome::Failed,
+            })
+        }
+    }
+
+    let mut failed = fixed.clone();
+    use crate::development::tests::run_git;
+    let workspace = root.join("workspace");
+    failed.head = run_git(&workspace, &["rev-parse", "HEAD^"]);
+    failed.tree = run_git(&workspace, &["rev-parse", "HEAD^^{tree}"]);
+    failed.ci_run += 1;
+    failed.check_suite += 1;
+    let responses = root.join("responses");
+    let mut api: Value = serde_json::from_slice(&fs::read(&responses).unwrap()).unwrap();
+    let step = "regression test";
+    for (task, id, result) in [(&failed, 7, "failure"), (fixed, 1, "success")] {
+        api[format!("actions/jobs/{id}")] = json!({"id":id,"run_id":task.ci_run,"run_attempt":task.attempt,
+            "head_sha":task.head,"name":task.jobs[0],"status":"completed","conclusion":result,
+            "steps":[{"name":step,"status":"completed","conclusion":result}]});
+    }
+    fs::write(&responses, api.to_string()).unwrap();
+    let binding = ObservationContext::binding(&failed, Client::Pi).unwrap();
+    let mut event = json!({"context":{"binding":binding,"instance":1,"request":1,"attempt":failed.attempt},
+        "span":1,"operation":"delivery","sequence":1});
+    let start = event.to_string();
+    event["sequence"] = json!(2);
+    event["elapsed_us"] = json!(10);
+    event["outcome"] = json!("timeout");
+    let bytes = format!("{start}\n{event}\n");
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let case = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&("cg.case.v1", binding, &digest)).unwrap())
+    );
+    let trace = root.join("trace");
+    create_private(&trace, bytes.as_bytes()).unwrap();
+    let trace_profile = root.join("trace-profile");
+    let expires = now_seconds().unwrap() + 600;
+    let admission = root.join("admission");
+    let view = json!({"version":1,"assignment":failed,"client":"pi","admission":admission,
+        "workspace":root.join("workspace"),"trace":trace,"trace_sha256":digest,"expires_at":expires,"revoked":false});
+    create_private(&trace_profile, view.to_string().as_bytes()).unwrap();
+    let id = |i: u32| format!("{i:064x}");
+    let grant = root.join("grant");
+    let mut value = json!({"trace_profile":trace_profile,"failed":failed,"fixed":fixed,"expires_at":expires,
+        "decision":{"version":1,"client":"pi","trace_sha256":digest,"case_ref":case,
+        "product":{"reviewer":1,"evidence":id(1)},"engineering":{"reviewer":2,"evidence":id(2)},
+        "qa":{"reviewer":3,"evidence":id(3)},"hypotheses":[id(4),id(5)],"counterevidence":id(6),
+        "regression":format!("{:x}",Sha256::digest(step)),"rca":id(8),"repair":id(9),"confirmed":true,"approved":true}});
+    create_private(&grant, value.to_string().as_bytes()).unwrap();
+    let review = root.join("first.json");
+    let mut profile: Value = serde_json::from_slice(&fs::read(&review).unwrap()).unwrap();
+    profile["repair_grant"] = json!(grant);
+    fs::write(&review, profile.to_string()).unwrap();
+    profile["capture_admission"] = json!(admission);
+    let path = root.join("verify");
+    create_private(&path, profile.to_string().as_bytes()).unwrap();
+    assert!(verify_profile(&path).is_err());
+    let report = || status_profile(&path, None).unwrap();
+    assert!(report()["counts"].is_null());
+    repo.assess_development(&failed, &Failed).unwrap();
+    let receipt = verify_profile(&path).unwrap();
+    assert_eq!(receipt.repair().unwrap().case, case);
+    assert_eq!(verify_profile(&path).unwrap(), receipt);
+    assert_eq!(report()["counts"]["captured"], 1);
+    assert_eq!(report()["repair"], "linked");
+    let current = value.to_string();
+    value["expires_at"] = json!(0);
+    fs::write(&grant, value.to_string()).unwrap();
+    assert!(report()["counts"].is_null());
+    assert!(verify_profile(&path).is_err());
+    fs::write(&grant, current).unwrap();
+}
+
+#[cfg(unix)]
 fn review_fixture(chain: bool, erase: bool) {
     use crate::{
         codex_workspace::admit_local, local_sessions::development_capture::Capture, trusted_file,
@@ -742,6 +833,16 @@ fn review_fixture(chain: bool, erase: bool) {
     let checkout = root.join("checkout");
     let (mut git, _) = crate::development::tests::git_fixture(&workspace);
     git.jobs[0] = "quality (application)".into();
+    if chain && !erase {
+        use crate::development::tests::run_git;
+        let regression = || std::fs::read_to_string(workspace.join("file")).unwrap() == "fixed";
+        assert!(!regression());
+        std::fs::write(workspace.join("file"), "fixed").unwrap();
+        run_git(&workspace, &["commit", "-am", "fix regression"]);
+        assert!(regression());
+        git.head = run_git(&workspace, &["rev-parse", "HEAD"]);
+        git.tree = run_git(&workspace, &["rev-parse", "HEAD^{tree}"]);
+    }
     assert!(
         Command::new("git")
             .args(["clone", "--quiet"])
@@ -822,6 +923,10 @@ print('200',end='')
         database: &database,
     };
     for task in &tasks {
+        if chain && !erase && task == &tasks[0] {
+            capture_repair(&repo, task, &root);
+            continue;
+        }
         repo.verify_and_capture(task, &Source(3), |r, t| capture.record(r, t, now_seconds))
             .unwrap();
     }
@@ -939,6 +1044,14 @@ print('200',end='')
         sign(&mut config, 0, "Validate", Value::Null);
         apply(0).unwrap();
         let original = installed(0)["lesson_reference"].clone();
+        if !erase {
+            let grant = root.join("grant");
+            let previous = std::fs::read(&grant).unwrap();
+            std::fs::write(&grant, b"{}").unwrap();
+            assert!(installed(0).get("lesson").is_none());
+            std::fs::write(&grant, previous).unwrap();
+            assert!(installed(0)["lesson"].is_object());
+        }
         assert_eq!(original["pin"]["revision"], 2);
         let mut stale = original.clone();
         stale["pin"]["eligibility_version"] = json!(999);

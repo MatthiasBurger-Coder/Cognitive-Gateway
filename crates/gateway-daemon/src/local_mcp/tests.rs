@@ -955,3 +955,31 @@ fn direct_dispatch_enforces_input_limit_before_parsing_and_keeps_phase() {
     assert_eq!(refused["error"]["message"], "Request limit exceeded");
     assert_eq!(server.phase, Phase::New);
 }
+
+#[test]
+fn operator_trace_binding_isolated_across_client_scope_and_attempt() {
+    let mut assignment = crate::development::tests::assignment();
+    let launch = LaunchBinding::new("codex", "1.0", "operator", "w", "p", "b").unwrap();
+    let mut scope = ScopeBinding {
+        scope: launch.scope.clone(),
+        canonical_scope: assignment.scope.clone(),
+        mapping_revision: "1".into(),
+        session: gateway_application::codex::SessionContext {
+            principal: "operator".into(),
+            session_id: "owner".into(),
+            connection_id: "b".into(),
+        },
+    };
+    let mut server = Server::new(launch);
+    let codex = server.assignment(&scope, &assignment).unwrap();
+    server.binding.client_name = "pi".into();
+    let pi = server.assignment(&scope, &assignment).unwrap();
+    assert_ne!(codex, pi);
+    assignment.attempt += 1;
+    assert_ne!(server.assignment(&scope, &assignment).unwrap(), pi);
+    scope.scope["project_id"] = json!("foreign");
+    assert!(server.assignment(&scope, &assignment).is_none());
+    scope.scope = server.binding.scope.clone();
+    server.binding.client_name = "unknown".into();
+    assert!(server.assignment(&scope, &assignment).is_none());
+}

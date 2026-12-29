@@ -24,7 +24,7 @@ pub(crate) fn create_private(_: &Path, _: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::{create_directory, create_private, open};
+pub(crate) use unix::{create_directory, create_private, new_private_file, open};
 
 #[cfg(not(unix))]
 pub(crate) fn create_directory(_: &Path) -> io::Result<()> {
@@ -160,18 +160,77 @@ mod unix {
 
     pub(crate) fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use io::Write;
+        new_private_file(path)?.write_all(bytes)
+    }
+
+    pub(crate) fn new_private_file(path: &Path) -> io::Result<File> {
         let (dir, name) = parent(path)?;
         let flags = COMMON | OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY;
-        let mut file = File::from(openat(dir, name, flags, Mode::RUSR | Mode::WUSR)?);
+        let file = File::from(openat(dir, name, flags, Mode::RUSR | Mode::WUSR)?);
         let metadata = checked_metadata(&file)?;
         if !allowed(metadata.uid(), metadata.mode(), Policy::Private) {
             return Err(denied());
         }
-        file.write_all(bytes)
+        Ok(file)
     }
 
     #[cfg(test)]
     mod tests {
         include!("trusted_file_tests.rs");
+    }
+}
+
+/// A single, create-only segment. Rotation needs a fresh path and explicit restart.
+pub(crate) struct PrivateMirror {
+    #[cfg(unix)]
+    path: std::path::PathBuf,
+    #[cfg(unix)]
+    file: File,
+    #[cfg(unix)]
+    written: u64,
+    #[cfg(unix)]
+    records: u32,
+}
+impl PrivateMirror {
+    #[cfg(unix)]
+    pub(crate) fn new(path: std::path::PathBuf) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let file = new_private_file(&path)?;
+        Ok(Self {
+            path,
+            file,
+            written: 0,
+            records: 0,
+        })
+    }
+    #[cfg(unix)]
+    pub(crate) fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        use std::{io::Write, os::unix::fs::MetadataExt};
+        let current = open(&self.path, Policy::Private)?.metadata()?;
+        let original = self.file.metadata()?;
+        if original.nlink() != 1
+            || original.dev() != current.dev()
+            || original.ino() != current.ino()
+            || original.mode() & 0o7777 != 0o600
+            || original.len() != self.written
+            || self.written.saturating_add(bytes.len() as u64) > 1024 * 1024
+            || self.records >= 4096
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.file.write_all(bytes)?;
+        self.written += bytes.len() as u64;
+        self.records += 1;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    pub(crate) fn new(_: std::path::PathBuf) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    #[cfg(not(unix))]
+    pub(crate) fn append(&mut self, _: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }

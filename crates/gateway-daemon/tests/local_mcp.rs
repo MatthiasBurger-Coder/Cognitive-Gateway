@@ -37,10 +37,14 @@ fn run(args: &[&str], input: &[u8]) -> std::process::Output {
 }
 
 fn run_interactive(frames: &str) -> std::process::Output {
+    interactive_with_args(&BINDING, frames)
+}
+
+fn interactive_with_args(args: &[&str], frames: &str) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cg-mcp"))
         .env_clear()
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
-        .args(BINDING)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -65,6 +69,119 @@ fn run_interactive(frames: &str) -> std::process::Output {
     let mut output = child.wait_with_output().unwrap();
     output.stdout = stdout;
     output
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn trace_options_reject_relative_paths_and_incomplete_bindings() {
+    for options in [
+        &["--method-log", "relative"][..],
+        &["--method-assignment", "/assignment"],
+        &["--method-log", "stderr", "--method-assignment", "relative"],
+        &[
+            "--method-log",
+            "stderr",
+            "--method-assignment",
+            "/assignment",
+        ],
+    ] {
+        let output = run(&[&BINDING[..], options].concat(), b"");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("assignment"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn private_method_trace_requires_matching_assignment_and_admission() {
+    use serde_json::json;
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("cg-log-{}-{nonce}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let save = |name: &str, data: Value| {
+        let path = root.join(name);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        serde_json::to_writer(file, &data).unwrap();
+        path
+    };
+    let admission = save(
+        "admission",
+        json!({"schema_version":1,"mappings":[{
+            "repository":root,"canonical_scope":"scope","principal":"operator",
+            "session_id":"owner","revision":"r1","resources":[],
+            "scope":{"workspace_id":BINDING[7],"project_id":BINDING[9],"binding_id":BINDING[11]}
+        }]}),
+    );
+    let mut task = json!({
+        "owner":{"principal":"operator","workspace":BINDING[7],"project":BINDING[9],
+                 "binding":BINDING[11],"client_owner":"owner"},
+        "scope":"scope","session":"task","run":"run-task","revision":2,
+        "policy":"a".repeat(64),"reader_account":7,"verifier_app":15368,
+        "check_suite":99,"repository":11,"issue":522,"pull":12,
+        "base":"1".repeat(40),"head":"2".repeat(40),"tree":"3".repeat(40),
+        "merge":"6".repeat(40),"paths":["file"],"workflow":14,
+        "workflow_path":".github/workflows/test.yml","workflow_blob":"4".repeat(40),
+        "ci_run":15,"attempt":2,"jobs":["test","architecture","ci"]
+    });
+    let valid = save("valid", task.clone());
+    task["scope"] = json!("foreign");
+    let foreign = save("foreign", task);
+    let frame =
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"private-canary"}}"#;
+    let cwd = root.to_str().unwrap();
+    for (name, assignment, bound) in [
+        ("bound", Some(&valid), true),
+        ("foreign-log", Some(&foreign), false),
+        ("invalid-log", Some(&admission), false),
+        ("unassigned", None, false),
+    ] {
+        let trace = root.join(name);
+        let mut args = BINDING.to_vec();
+        args.extend([
+            "--admission",
+            admission.to_str().unwrap(),
+            "--cwd",
+            cwd,
+            "--repository",
+            cwd,
+            "--session",
+            "owner",
+            "--method-log",
+            trace.to_str().unwrap(),
+        ]);
+        if let Some(path) = assignment {
+            args.extend(["--method-assignment", path.to_str().unwrap()]);
+        }
+        let output = interactive_with_args(&args, frame);
+        assert!(output.status.success(), "{name}: {:?}", output.status);
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(response["error"].is_object());
+        let events = fs::read_to_string(&trace).unwrap();
+        assert!(!events.is_empty() && !events.contains("private-canary"));
+        for line in events.lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(event["context"]["binding"].is_string(), bound, "{name}");
+            assert_eq!(event["context"]["attempt"], if bound { 2 } else { 1 });
+        }
+        fs::remove_file(trace).unwrap();
+    }
+    for path in [valid, foreign, admission] {
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
 }
 
 #[test]

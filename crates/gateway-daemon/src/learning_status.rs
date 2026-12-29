@@ -134,6 +134,20 @@ fn read(
             _ => SessionState::Completed,
         };
         receipt.validate(state).map_err(|_| Problem::Incomplete)?;
+        if let Some(link) = receipt.repair() {
+            let failed: Entry = journal(
+                &mut tx,
+                scope,
+                &format!("development-v1-{}", link.failed_receipt),
+            )?
+            .ok_or(Problem::Incomplete)?;
+            if failed.quarantined
+                || failed.observed_at.is_none()
+                || !link.matches(task, failed.receipt.as_ref().ok_or(Problem::Incomplete)?)
+            {
+                return Err(Problem::Disputed);
+            }
+        }
         verified = receipt.outcome() == Outcome::Verified;
         observed = entry.observed_at;
         if verified {
@@ -208,6 +222,7 @@ fn read(
         ("awaiting_capture", "Check again at the window boundary")
     };
     Ok(json!({
+        "repair":entry.as_ref().and_then(|e|e.receipt.as_ref()?.repair()),
         "status":status,"action":action,"window_seconds":window,"feedback":feedback,
         "alert":stalled.then(|| json!({"stage":"capture","id":format!("capture-{key}")})),
         "reference":entry.as_ref().map(|_| snapshot),
