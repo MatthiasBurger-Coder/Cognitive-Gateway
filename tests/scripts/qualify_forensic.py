@@ -19,7 +19,8 @@ def invoke(*args, data=b""):
     return subprocess.run(args, input=data, capture_output=True, timeout=10, env={})
 
 
-def qualify(binaries, root, client):
+def qualify(binaries, root, launcher):
+    client = "codex" if launcher == "codex-mcp-client" else launcher
     assignment = dict(
         owner=dict(principal="operator", workspace="w", project="p", binding="b",
                    client_owner="owner"),
@@ -36,8 +37,8 @@ def qualify(binaries, root, client):
                    session_id="owner", revision="r1", resources=[], sessions=sessions,
                    scope=dict(workspace_id="w", project_id="p", binding_id="b"))
     admission = save(root / "admission", dict(schema_version=1, mappings=[mapping]))
-    trace = root / client
-    args = [binaries / "cg-mcp", "--client-name", client, "--client-version", "1",
+    trace = root / launcher
+    args = [binaries / "cg-mcp", "--client-name", launcher, "--client-version", "1",
             "--principal", "operator", "--workspace", "w", "--project", "p",
             "--binding", "b", "--admission", admission, "--cwd", root,
             "--repository", root, "--session", "owner", "--method-log", trace,
@@ -77,7 +78,7 @@ def qualify(binaries, root, client):
                    project(trace=str(root / "missing")),
                    project(assignment=assignment | {"scope": "foreign"})]:
         assert denied.returncode == 2 and not denied.stdout
-    print(client, "fixture", len(request["events"]), "events, first failure",
+    print(launcher, "fixture", len(request["events"]), "events, first failure",
           request["first_failure"], "access and missing-trace controls passed")
 
 
@@ -85,5 +86,5 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions required")
     with tempfile.TemporaryDirectory(dir=Path.home()) as private:
-        for name in ("pi", "codex"):
+        for name in ("pi", "codex", "codex-mcp-client"):
             qualify(Path(sys.argv[1]).resolve(), Path(private), name)

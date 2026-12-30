@@ -14,7 +14,11 @@ The ordinary advisory pilot can continue if diagnostics or memory are unavailabl
    `--method-log stderr`. For an incident add
    `--method-log ABSOLUTE_NEW_FILE --method-assignment ABSOLUTE_PRIVATE_ASSIGNMENT_JSON`.
    Supply the operator's [Assignment](development-verification.md) object alone.
-   Use the launcher name `pi` or `codex`. Never derive the assignment from
+   Configure the trusted launcher with the exact installed name and version.
+   For [Codex CLI 0.180.0](qualification.md) use `--client-name codex-mcp-client`
+   and `--client-version 0.180.0`. Use `codex` only for clients that initialize
+   as `codex`. Both names use `codex` in the forensic profile. Pi uses `pi`
+   in both places. Never derive the assignment from
    wire IDs, clientInfo, prompt text or environment secrets.
 2. Start a fresh process for each admitted assignment and attempt. The
    binding digest covers the version, client and entire assignment including
