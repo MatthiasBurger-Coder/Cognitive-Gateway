@@ -228,3 +228,5 @@ pub fn qualify(
         diagnostics,
     }
 }
+
+pub mod solver;
