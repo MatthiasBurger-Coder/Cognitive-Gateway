@@ -2,8 +2,9 @@
 
 The operator command stores configuration in the existing scoped PostgreSQL
 journal. It performs no inference. A configured profile still requires an
-independent qualification and current session authorization. Session dispatch
-is not connected to this command yet.
+independent qualification and current session authorization. The session host reads
+the same journal. The installed Pi and Codex command handlers do not yet
+submit coding proposals through this path.
 
 Build on native Linux with `cargo build --locked -p gateway-daemon --bin cg-solver-profile`.
 Run as the coordinator with the migrated database connection supplied privately
@@ -52,3 +53,67 @@ the original private document.
 
 Run the executable race and restart checks only against a fresh disposable
 database using `python3 tests/scripts/cognitive-test-host.py cargo test --locked -p gateway-daemon --test solver_profiles -- --include-ignored`.
+
+## Check a local Codex executable
+
+On Linux x86-64 use a trusted installation of Codex with a SHA-256 pin
+from the operator. The offline probe requires Bubblewrap, a system binary
+owned by root, immutable parent paths for ordinary users and the system
+libraries under `/usr/lib/x86_64-linux-gnu`.
+
+```sh
+"$profile" probe-codex /snap/codex/current/bin/codex "$EXPECTED_SHA256"
+```
+
+The probe runs only `--version` in a fresh PID and network namespace.
+It has no credentials, project checkout or inherited hooks. The output
+`provider_and_model_unverified` leaves dispatch blocked. A CLI install
+alone supplies no evidence about the provider or actual model.
+
+## Host contract and recovery
+
+The [session host](../crates/gateway-daemon/src/solver_profiles/host.rs)
+requires an existing fenced session, a worktree digest, current limits,
+a trusted runtime and, for inference, a qualified registry. The worktree
+digest is the content digest of the absolute canonical UTF-8 repository
+root. Bind the base to the content digest of the lowercase Git commit ID.
+The [selection contract](../crates/gateway-application/src/model_routing/solver.rs)
+takes one of the following objects per task.
+
+```json
+{"schema":"solver-selection/v1","mode":"auto","preview":true}
+```
+
+```json
+{"schema":"solver-selection/v1","mode":"manual","candidate_id":"local","preview":false}
+```
+
+Preview invokes the CG-26 resolver without preparing or reserving an
+attempt. Execution requires fresh compilation and an acknowledged durable
+reservation. The runtime must check the actual identity under the resource
+claim and revalidate consent immediately before release. It may permit
+fallback only for a rejected proposal with proof of no effect. A successful
+route indicates a proposal. Development verification is a separate step.
+
+The [Linux patch adapter](../crates/gateway-daemon/src/solver_profiles/patch.rs)
+accepts replacements for existing files in an exclusively held checkout.
+It validates the exact paths, base and content hashes before writing.
+Multiple file changes are not atomic. A crash may leave a partial edit.
+Keep the checkout and journal for inspection. A reserved attempt, a pending
+write or a pending readback blocks another delivery. Do not retry by
+creating a different base, clearing the ledger or rotating the session.
+Use the [session recovery rules](issue-276-acceptance.md) and obtain a new
+admission after reconciliation. Automatic recovery of uncertain workspace
+edits is not available.
+
+The [local Qwen transport](../crates/gateway-daemon/src/solver_profiles/qwen.rs)
+requires the admitted loopback model service, a supervisor that observes
+the loaded artifact and capacity, and exact token accounting for the final
+rendered payload. It accepts a single approved source path and no tools.
+A generic Ollama health check cannot supply those observations.
+
+The [operator projection](../crates/gateway-daemon/src/local_sessions/solver_evidence.rs)
+joins retained attempts to an independently admitted forensic timeline.
+A positive lesson additionally requires the corresponding Git readback,
+a fresh independent development verification and current signed curation.
+Use the [offline learning report](learning-report.md) for paired summaries.

@@ -286,13 +286,11 @@ impl PostgresSessionStore {
                     Some(_) => return Err(SessionError::OutcomeUnknown),
                     None => {}
                 }
-                if ledger
-                    .attempts
-                    .last()
-                    .is_none_or(|a| a.outcome != Outcome::Proposal)
-                {
+                let last = ledger.attempts.last().ok_or(SessionError::InvalidState)?;
+                if last.outcome != Outcome::Proposal {
                     return Err(SessionError::InvalidState);
                 }
+                crate::solver_profiles::check_release(tx, self.store.scope().as_str(), last)?;
                 let sql = "SELECT payload,digest,
                          floor(extract(epoch FROM clock_timestamp())*1000)::bigint
                      FROM cg_cognitive_journals

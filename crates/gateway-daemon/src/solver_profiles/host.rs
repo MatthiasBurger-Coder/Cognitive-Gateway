@@ -164,15 +164,26 @@ impl SessionHost<'_> {
         if current.fence != self.work.session.fence || current.checkpoint.snapshot != cp.snapshot {
             return Err(Error::Session(SessionError::StaleRevision));
         }
-        let Some(profile) = super::snapshot(self.store.solver_store(), self.limits, None)
-            .map_err(|e| Error::Session(e.into()))?
-            .map_err(Error::Profile)?
+        let Some(profile) = super::read_snapshot(
+            self.store.solver_store(),
+            self.limits,
+            None,
+            request.deterministic_sufficient,
+        )
+        .map_err(|e| Error::Session(e.into()))?
+        .map_err(Error::Profile)?
         else {
             return Ok(None);
         };
         let mut allowed = BTreeMap::new();
         let mut handlers = BTreeSet::new();
         for c in &snapshot.routes.candidates {
+            if let gateway_application::model_routing::solver::Mode::Manual { candidate_id } =
+                &selection.mode
+                && c.id != candidate_id.as_str()
+            {
+                continue;
+            }
             if c.model.is_none() {
                 if self.runtime.registered(c) {
                     handlers.insert(c.id.clone());
@@ -235,9 +246,14 @@ impl Fenced<'_> {
         c: &RouteCandidate,
     ) -> Result<Ticket, SessionError> {
         let mut host = self.host.borrow_mut();
-        let profile = super::snapshot(host.store.solver_store(), host.limits, Some(&self.profile))?
-            .map_err(|_| SessionError::AuthorityDenied)?
-            .ok_or(SessionError::AuthorityDenied)?;
+        let profile = super::read_snapshot(
+            host.store.solver_store(),
+            host.limits,
+            Some(&self.profile),
+            r.deterministic_sufficient,
+        )?
+        .map_err(|_| SessionError::AuthorityDenied)?
+        .ok_or(SessionError::AuthorityDenied)?;
         let qualification = if c.model.is_some() {
             if !profile.candidates.contains(&c.id) {
                 return Err(SessionError::AuthorityDenied);

@@ -225,7 +225,11 @@ impl Release<'_> {
             None => {}
         }
         let last = history.attempts.last().ok_or(SessionError::InvalidState)?;
+        let root = self.checkout.root.canonicalize().map_err(|_| STALE)?;
+        let worktree = context_content_digest(root.to_str().ok_or(INVALID)?.as_bytes());
         if last.outcome != Outcome::Proposal
+            || root != self.checkout.root
+            || last.trace.as_ref().is_none_or(|t| t.worktree != worktree)
             || report.outcome != RouteAttemptOutcome::Success
             || report.model.is_none()
             || last.observation

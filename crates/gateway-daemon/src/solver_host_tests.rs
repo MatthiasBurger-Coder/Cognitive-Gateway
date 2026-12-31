@@ -88,7 +88,7 @@ fn solver_host_uses_one_fenced_handler_and_no_preview_effect() {
     let runtime = Handler(context_fixture::Fixture::new(), Cell::new(0));
     let limits = Limits {
         origin: Origin::Pi,
-        candidates: ["local".into()].into(),
+        candidates: Default::default(),
         allow_external: false,
         attempts: 1,
         spend_micros: 0,
@@ -164,6 +164,11 @@ fn solver_host_uses_one_fenced_handler_and_no_preview_effect() {
 #[cfg(target_os = "linux")]
 #[test]
 fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
+    patch_case(false);
+    patch_case(true);
+}
+#[cfg(target_os = "linux")]
+fn patch_case(revoke: bool) {
     use crate::{
         development::Checkout,
         session_store::solver::{Budget, Effect, Outcome, Reservation},
@@ -258,11 +263,29 @@ fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
             .is_err()
     );
     let grant = Grant(Cell::new(false));
+    let mut profile = solver_profiles::template(store.solver_store().scope().as_str());
+    profile["enabled"] = true.into();
+    profile["candidates"][0]["id"] = "local-a".into();
+    profile["candidates"][0]["binding"] = serde_json::json!({
+        "kind":"local","family":"qwen3","variant":"1.7b","quantization":"q4",
+        "runtime":"adapter","artifact_sha256":"a".repeat(64),"memory_mib":2048
+    });
+    let bytes = serde_json::to_vec(&profile).unwrap();
+    let active =
+        solver_profiles::manage(store.solver_store(), Operation::Activate(&bytes)).unwrap();
+    assert!(active.accepted);
     let ticket = store
         .reserve_solver(
             &work,
             Reservation {
-                trace: None,
+                trace: Some(crate::session_store::solver::Trace {
+                    client: gateway_application::observation::Client::Pi,
+                    worktree: context_content_digest(root.to_str().unwrap().as_bytes()),
+                    decision: context_content_digest(b"decision"),
+                    profile: ContentDigest::new(active.result["digest"].as_str().unwrap()).unwrap(),
+                    qualification: Some(context_content_digest(b"fixture")),
+                    expires_ms: 0,
+                }),
                 candidate: "local-a",
                 cost: 0,
                 latency_ms: 100,
@@ -303,6 +326,16 @@ fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
         SessionError::AuthorityDenied
     );
     grant.0.set(true);
+    if revoke {
+        solver_profiles::manage(store.solver_store(), Operation::Revoke(1)).unwrap();
+        assert_eq!(
+            release.apply(&raw, &report).unwrap_err(),
+            SessionError::AuthorityDenied
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    }
     fs::write(&path, "other").unwrap();
     assert_eq!(
         release.apply(&raw, &report).unwrap_err(),

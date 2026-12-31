@@ -337,7 +337,7 @@ pub struct Snapshot {
 }
 
 impl Journal {
-    fn narrow(&self, limits: &Limits) -> Result<Option<Snapshot>, Denial> {
+    fn narrow(&self, limits: &Limits, deterministic: bool) -> Result<Option<Snapshot>, Denial> {
         let Some(p) = self.revisions.last() else {
             return Ok(None);
         };
@@ -362,7 +362,7 @@ impl Journal {
             .filter(|c| external || matches!(c.binding, Binding::Local { .. }))
             .map(|c| c.id.clone())
             .collect();
-        if candidates.is_empty() {
+        if candidates.is_empty() && !deterministic {
             return Err(Denial::Candidate);
         }
         let attempts = if candidates.len() == 1 {
@@ -394,6 +394,15 @@ pub fn snapshot(
     limits: &Limits,
     prior: Option<&Snapshot>,
 ) -> Result<Result<Option<Snapshot>, Denial>, StoreError> {
+    read_snapshot(store, limits, prior, false)
+}
+
+fn read_snapshot(
+    store: &CognitiveStore,
+    limits: &Limits,
+    prior: Option<&Snapshot>,
+    deterministic: bool,
+) -> Result<Result<Option<Snapshot>, Denial>, StoreError> {
     store.transact(KIND, &Journal::default(), |j| {
         if j.revisions
             .last()
@@ -401,7 +410,7 @@ pub fn snapshot(
         {
             return Err(StoreError::InvalidJournal);
         }
-        let mut next = j.narrow(limits);
+        let mut next = j.narrow(limits, deterministic);
         if let Some(old) = prior {
             if j.revoked.contains(&old.revision) {
                 return Ok(Err(Denial::Revoked));
@@ -414,7 +423,7 @@ pub fn snapshot(
                     return Ok(Err(Denial::Superseded));
                 }
                 new.candidates.retain(|id| old.candidates.contains(id));
-                if new.candidates.is_empty() {
+                if new.candidates.is_empty() && !deterministic {
                     return Ok(Err(Denial::Candidate));
                 }
                 new.attempts = if new.candidates.len() == 1 {
@@ -428,6 +437,46 @@ pub fn snapshot(
         }
         Ok(next)
     })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_release(
+    tx: &mut postgres::Transaction<'_>,
+    scope: &str,
+    attempt: &crate::session_store::solver::Attempt,
+) -> Result<(), gateway_application::sessions::SessionError> {
+    use gateway_application::sessions::SessionError;
+    use gateway_domain::context_content_digest;
+    let trace = attempt
+        .trace
+        .as_ref()
+        .ok_or(SessionError::AuthorityDenied)?;
+    let row = tx
+        .query_opt(
+            "SELECT payload,digest FROM cg_cognitive_journals WHERE scope=$1 AND kind=$2 FOR SHARE",
+            &[&scope, &KIND],
+        )
+        .map_err(|_| SessionError::StorageUnavailable)?
+        .ok_or(SessionError::AuthorityDenied)?;
+    let journal: Journal = serde_json::from_str(crate::cognitive_store::verified_payload(&row)?.0)
+        .map_err(|_| SessionError::StorageUnavailable)?;
+    let profile = journal
+        .revisions
+        .last()
+        .ok_or(SessionError::AuthorityDenied)?;
+    if !profile.enabled
+        || profile.scope != scope
+        || profile.digest() != trace.profile.as_str()
+        || trace.qualification.is_none()
+        || journal.revoked.contains(&(journal.revisions.len() as u64))
+        || !profile
+            .candidates
+            .iter()
+            .any(|c| context_content_digest(c.id.as_bytes()) == attempt.candidate)
+    {
+        return Err(SessionError::AuthorityDenied);
+    }
+    Ok(())
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
