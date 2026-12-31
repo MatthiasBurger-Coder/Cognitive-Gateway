@@ -31,3 +31,27 @@ Pass [pilot comparisons](transfer-pilot.md) separately in pairs, using
 a unique frozen input ID for each pair. The control never joins the
 learning cohort. Retain unfavorable signed differences. No enrollment,
 disclosure permission or causal conclusion follows from this report.
+
+## Solver comparisons
+
+Use the same offline command with the `solver-comparison/v1` manifest in
+[solver_data](../tests/scripts/test_learning_report.py). Freeze one versioned
+task class per manifest. Use Unix seconds in UTC with an exclusive end time.
+Bind scope, revision, client version, tools, grants, budget, price schedule,
+current profile and the two solver identities before collecting observations.
+Each cohort entry binds a task to its frozen input digest. Only compare runs
+that differ in the solver binding. Retain the identity of each distinct
+attempt through retries and duplicate delivery.
+
+Supply sanitized, authorized observations with independent verification
+references. Report latency in milliseconds and cost in millionths of the
+same currency. Unknown cost or usage must be null. A task includes the
+cost and latency of its failed attempts. Read unmatched and excluded counts
+alongside the paired totals. Missing prices or zero verified tasks leave
+cost per verified task undefined.
+
+The report emits a review proposal only for a complete population of at
+least twenty pairs with strictly lower cost per verified task, no worse
+success or nearest-rank p95 latency and no privacy or budget regression.
+It cannot activate a profile. Independent review and reproduction of the
+frozen report must precede any operator decision.
