@@ -38,6 +38,53 @@ pub enum Error {
     Profile(super::Denial),
 }
 
+/// Only a trusted launcher can supply this plan. A client cannot provide routes,
+/// qualification evidence, a worktree, spending limits or a runtime.
+pub struct Launch {
+    pub step: gateway_domain::PlanStepId,
+    pub base: ContentDigest,
+    pub worktree: ContentDigest,
+    pub trace_expires_ms: u64,
+    pub limits: Limits,
+    pub registry: Option<Registry>,
+    pub runtime: Box<dyn Runtime>,
+    pub request: CognitiveRouteRequest,
+    pub snapshot: InvocationRoutingSnapshot,
+}
+
+pub trait Launcher: Send + Sync {
+    /// Resolve a current, admitted snapshot without dispatching or reserving.
+    fn plan(
+        &self,
+        session: &gateway_application::sessions::FencedSession,
+    ) -> Result<Launch, SessionError>;
+}
+
+impl Launch {
+    pub fn run(
+        mut self,
+        store: &PostgresSessionStore,
+        session: &gateway_application::sessions::FencedSession,
+        selection: Selection,
+    ) -> Result<ResultView, Error> {
+        SessionHost {
+            worktree: self.worktree,
+            trace_expires_ms: self.trace_expires_ms,
+            store,
+            work: Work {
+                session,
+                step: &self.step,
+                base: &self.base,
+            },
+            limits: &self.limits,
+            registry: self.registry.as_mut(),
+            runtime: self.runtime.as_ref(),
+        }
+        .route(self.request, self.snapshot, selection)?
+        .ok_or(Error::Session(SessionError::UnsupportedCapability))
+    }
+}
+
 pub struct SessionHost<'a> {
     pub worktree: ContentDigest,
     /// Earliest expiry across the project, host and optional trace adapter.

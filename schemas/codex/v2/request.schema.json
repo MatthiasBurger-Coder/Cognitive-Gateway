@@ -658,6 +658,55 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
             },
+            "solver_selection": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "schema": {
+                      "const": "solver-selection/v1"
+                    },
+                    "mode": {
+                      "const": "auto"
+                    },
+                    "preview": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "mode",
+                    "preview"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "schema": {
+                      "const": "solver-selection/v1"
+                    },
+                    "mode": {
+                      "const": "manual"
+                    },
+                    "preview": {
+                      "type": "boolean"
+                    },
+                    "candidate_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "mode",
+                    "preview",
+                    "candidate_id"
+                  ]
+                }
+              ]
+            },
             "expected_revision": {
               "type": "integer",
               "minimum": 0,

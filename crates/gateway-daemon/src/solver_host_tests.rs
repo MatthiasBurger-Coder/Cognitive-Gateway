@@ -140,10 +140,25 @@ fn solver_host_uses_one_fenced_handler_and_no_preview_effect() {
             .unwrap()
             .accepted
     );
-    let preview = run(true).unwrap().unwrap().projection();
+    let decision = run(true).unwrap().unwrap();
+    let command = serde_json::json!({"schema_version":"2.0","scope":{"workspace_id":"w","project_id":"p","binding_id":"b"},"operation":"session.continue","correlation":{"request_id":"r"},"execution":{"operating_mode":"DEVELOPMENT","execution_profile":"FULL_PATH"},"input":{"session_id":"host","command_id":"next","expected_revision":1,"solver_selection":decision.selection}});
+    let cp = &session.checkpoint;
+    let reply = boundary::response_with_solver(&command, cp.snapshot.clone(), cp, Some(&decision));
+    assert_eq!(reply["result"]["solver"]["selected"], "built-in", "{reply}");
+    assert_eq!(reply["result"]["solver"]["attempts"], serde_json::json!([]));
+    let preview = decision.projection();
     assert_eq!(preview["selected"], "built-in");
     assert!(store.solver_history(&work()).unwrap().is_none());
-    let actual = run(false).unwrap().unwrap().projection();
+    let actual = run(false).unwrap().unwrap();
+    let mut execute = command.clone();
+    execute["input"]["solver_selection"]["preview"] = false.into();
+    let reply = boundary::response_with_solver(&execute, cp.snapshot.clone(), cp, Some(&actual));
+    let attempts = &reply["result"]["solver"]["attempts"];
+    assert_eq!(attempts[0]["candidate"], "built-in", "{reply}");
+    assert!(attempts[0]["observed"].is_null());
+    let mismatch = boundary::response_with_solver(&command, cp.snapshot.clone(), cp, Some(&actual));
+    assert_eq!(mismatch["status"], "error");
+    let actual = actual.projection();
     assert_eq!(actual["routing"], "SUCCESS");
     assert!(matches!(
         run(false),

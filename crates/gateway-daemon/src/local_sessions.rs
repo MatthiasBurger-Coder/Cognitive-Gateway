@@ -248,6 +248,7 @@ pub struct LocalApplication {
     repository: String,
     enabled: bool,
     text: Option<crate::natural_language::Admission>,
+    solver: Option<Arc<dyn crate::solver_profiles::host::Launcher>>,
 }
 impl LocalApplication {
     pub(crate) fn new(
@@ -267,8 +268,18 @@ impl LocalApplication {
             repository: repository.into(),
             enabled,
             text,
+            solver: None,
         }
     }
+
+    pub fn with_solver(
+        mut self,
+        launcher: Arc<dyn crate::solver_profiles::host::Launcher>,
+    ) -> Self {
+        self.solver = Some(launcher);
+        self
+    }
+
     fn current_text(&self, context: &RequestContext) -> Result<(), FacadeError> {
         context.check()?;
         let (binding, app) = crate::codex_workspace::admit_local(
@@ -346,13 +357,58 @@ impl LocalApplication {
             .as_ref()
             .is_some_and(|session| session.semantic_clarification.is_some());
         let owner = host.owner().map_err(SessionError::code)?;
-        let coordinator = SessionCoordinator::new(
-            host.access
-                .selected_repository(&admitted)
-                .map_err(SessionError::code)?,
-            host,
-        );
+        let store = host
+            .access
+            .selected_repository(&admitted)
+            .map_err(SessionError::code)?;
+        let coordinator = SessionCoordinator::new(store.clone(), host);
         let snapshot = match decoded {
+            boundary::Decoded::Solver(at, selection) => {
+                let checkpoint = coordinator
+                    .details(&owner, &at.session)
+                    .map_err(SessionError::code)?;
+                if checkpoint.execution != boundary::execution(request)? {
+                    return Err("CG_INVALID_INPUT");
+                }
+                let session = store
+                    .load(&owner, &at.session)
+                    .map_err(SessionError::code)?;
+                if session.checkpoint.snapshot != checkpoint.snapshot
+                    || checkpoint.snapshot.revision != at.expected_revision
+                {
+                    return Err(SessionError::StaleRevision.code());
+                }
+                if checkpoint.snapshot.state != SessionState::Runnable {
+                    return Err(SessionError::AuthorityDenied.code());
+                }
+                match store.command_outcome(&CommandKey {
+                    owner: owner.clone(),
+                    command: at.command,
+                }) {
+                    Ok(_) => return Err(SessionError::Duplicate.code()),
+                    Err(SessionError::Unavailable) => {}
+                    Err(error) => return Err(error.code()),
+                }
+                let launcher = self.solver.as_ref().ok_or("CG_UNSUPPORTED_CAPABILITY")?;
+                let plan = launcher.plan(&session).map_err(SessionError::code)?;
+                let view = plan.run(&store, &session, selection).map_err(|error| {
+                    use crate::solver_profiles::host::Error;
+                    match error {
+                        Error::Session(e) => e.code(),
+                        Error::Selection(_) => "CG_UNSUPPORTED_CAPABILITY",
+                        Error::Profile(_) => SessionError::AuthorityDenied.code(),
+                    }
+                })?;
+                let current = coordinator
+                    .details(&owner, &at.session)
+                    .map_err(SessionError::code)?;
+                return Ok(boundary::response_with_solver(
+                    request,
+                    current.snapshot.clone(),
+                    &current,
+                    Some(&view),
+                ));
+            }
             boundary::Decoded::Command(command) => {
                 if let Some(at) = command.mutation() {
                     let existing = coordinator

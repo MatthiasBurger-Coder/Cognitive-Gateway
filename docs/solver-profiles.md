@@ -6,6 +6,30 @@ independent qualification and current session authorization. The session host re
 the same journal. The installed Pi and Codex command handlers do not yet
 submit coding proposals through this path.
 
+## Shared session command
+
+For a single task, Pi and Codex can send `input.solver_selection` on
+`cg_session_continue_v2` alongside the session ID, command ID and expected
+revision. For example, use the following value to preview an explicit pin.
+
+```json
+{"schema":"solver-selection/v1","mode":"manual","candidate_id":"local-a","preview":true}
+```
+
+For automatic selection use `"mode":"auto"` and omit `candidate_id`.
+A preview returns `result.solver.selected` and an empty `attempts` array.
+Execution requires a new request with `preview` set to false. Inspect each
+attempt's `observed` model independently of the selected candidate. A
+successful proposal does not attest that an edit was verified or applied.
+
+A trusted embedding must register a launcher with `LocalApplication::with_solver`.
+It resolves the admitted plan from the session without calling the solver.
+The default installation has no launcher. Explicit selection then returns
+`CG_UNSUPPORTED_CAPABILITY` and cannot advance the ordinary session.
+Omit the field for the existing session workflow.
+
+## Operator profile
+
 Build on native Linux with `cargo build --locked -p gateway-daemon --bin cg-solver-profile`.
 Run as the coordinator with the migrated database connection supplied privately
 in `CG_SOLVER_DATABASE`. Never pass a database password on the command line.

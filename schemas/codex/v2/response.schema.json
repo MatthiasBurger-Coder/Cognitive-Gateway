@@ -651,6 +651,166 @@
                 }
               ]
             },
+            "solver": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "profile": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "selection": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "schema": {
+                          "const": "solver-selection/v1"
+                        },
+                        "mode": {
+                          "const": "auto"
+                        },
+                        "preview": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "schema",
+                        "mode",
+                        "preview"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "schema": {
+                          "const": "solver-selection/v1"
+                        },
+                        "mode": {
+                          "const": "manual"
+                        },
+                        "preview": {
+                          "type": "boolean"
+                        },
+                        "candidate_id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                        }
+                      },
+                      "required": [
+                        "schema",
+                        "mode",
+                        "preview",
+                        "candidate_id"
+                      ]
+                    }
+                  ]
+                },
+                "selected": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                },
+                "routing": {
+                  "enum": [
+                    null,
+                    "SUCCESS",
+                    "NO_COMPATIBLE_ROUTE",
+                    "ATTEMPTS_EXHAUSTED",
+                    "PROCESS_OR_POLICY_DENIED",
+                    "OUTPUT_CONTRACT_MISMATCH",
+                    "INVALID_REPORT",
+                    "BUDGET_EXCEEDED"
+                  ]
+                },
+                "attempts": {
+                  "type": "array",
+                  "maxItems": 2,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "ordinal": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2
+                      },
+                      "candidate": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "observed": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                              },
+                              "version": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                              },
+                              "digest": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              },
+                              "runtime": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                              },
+                              "runtime_version": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                              },
+                              "quantization": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "version",
+                              "digest",
+                              "runtime",
+                              "runtime_version",
+                              "quantization"
+                            ]
+                          }
+                        ]
+                      },
+                      "outcome": {
+                        "enum": [
+                          "SUCCESS",
+                          "UNAVAILABLE",
+                          "MODEL_FAILURE",
+                          "INVALID_OUTPUT"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "ordinal",
+                      "candidate",
+                      "observed",
+                      "outcome"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "profile",
+                "selection",
+                "selected",
+                "routing",
+                "attempts"
+              ]
+            },
             "budget": {
               "type": "object",
               "additionalProperties": false,
