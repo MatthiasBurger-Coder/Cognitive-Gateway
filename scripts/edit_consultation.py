@@ -174,7 +174,7 @@ def project(profile, root, admission, identity):
                 and m["session_id"] == profile["session"]]
     branch, revision = identity
     scope = scope_key(root, mapping)
-    snapshot = reconcile(root, scope, revision, None)
+    snapshot = reconcile(root, scope, revision, None, allow_tsw=profile.get("kind") == "advisory")
     name = "cg-project-tests"
     subject, value, path, details = projected_facts(snapshot)[name]
     evidence = canonical({"source_digest": snapshot["source_digest"], "facts": details}).decode()
@@ -201,6 +201,17 @@ def evidence(profile, mapping, root, resource, details, lesson=None):
         result["evidence"].append(
             "Consider adding the verified CI test job to the plan. Same project, module, constraints and policy. "
             "Current repository rules govern. " + canonical(lesson).decode())
+    if "test_roots" in details:
+        matched = []
+        for directory, count in sorted(details["test_roots"].items()):
+            module = directory.removesuffix("/tests")
+            if any(path in ("pytest.ini", "pyproject.toml") or path.startswith(module + "/")
+                   for path in profile["targets"]):
+                matched.append(f"{count} tracked test files in {directory}")
+        if not matched and not lesson:
+            return {"status": "no_match"}
+        result["evidence"].extend(matched)
+        return result
     members = {member for member in details["affected_members"]
                if any(path.startswith(member + "/") for path in profile["targets"])}
     affected = {m for member in members for m in details["affected_members"][member]}

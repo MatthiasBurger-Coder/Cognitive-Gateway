@@ -208,6 +208,12 @@ request, edit and publication. A changed consultation result stops the
 submission. Mandatory profiles need no listener. Keep CG work on
 `"kind": "gateway"`. A disabled guarded profile never launches the client.
 
+For Tiny Swarm World, the advisory bridge also accepts the
+[pinned Python test inventory](local-project-facts.md#tiny-swarm-world-test-inventory).
+An edit under a configured module receives only that module's test root
+and count. Edits to either root configuration file receive both counts.
+The inventory does not establish that a test ran or a lesson was retrieved.
+
 The [mode and failure table](engineering/advisory-receipts.md#consultation-policy-593)
 sets inclusive limits of 8192 UTF-8 prompt bytes, 4096 serialized context
 bytes and 5000 ms per consultation. The bridge calls the local Rust

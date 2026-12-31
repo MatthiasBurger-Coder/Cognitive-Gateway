@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import configparser
 import hashlib
 import json
 import os
@@ -216,8 +217,64 @@ def reusable(previous, member, files, changed_workspace):
     return all(digest(changed_workspace["dependencies"][k]) == v for k, v in pins.items())
 
 
-def reconcile(repo, scope, head, previous):
+TSW_ROOTS = ("modules/tsw_core/tests", "modules/tsw_native_linux/tests")
+
+
+def tsw_snapshot(repo, scope, head):
+    """Rebuild from the approved committed layout. Never import project code."""
+    files = {}
+    counts = dict.fromkeys(TSW_ROOTS, 0)
+    raw = git(repo, "ls-tree", "-rz", head, "--", "pyproject.toml", "pytest.ini", *TSW_ROOTS)
+    for row in filter(None, raw.split(b"\0")):
+        meta, name = row.split(b"\t", 1)
+        mode, _, oid = meta.split()
+        path = os.fsdecode(name)
+        if path not in ("pyproject.toml", "pytest.ini"):
+            root = path.split("/tests/", 1)[0] + "/tests"
+            if root not in counts or EXCLUDED.search(path):
+                continue
+            relative = path[len(root) + 1:]
+            if not re.fullmatch(r"(?:[a-z][a-z0-9_]{0,79}/){0,12}test_[a-z0-9_]{1,100}\.py", relative):
+                continue
+            if any(part in ("bin", "lib", "venv") for part in relative.split("/")):
+                continue
+            counts[root] += 1
+        if mode not in (b"100644", b"100755") or len(files) >= 4096:
+            raise Unavailable("unknown")
+        files[path] = oid.decode()
+    if not all(counts.values()) or not {"pyproject.toml", "pytest.ini"} <= files.keys():
+        raise Unavailable("unknown")
+    project = manifest(repo, files["pyproject.toml"])
+    try:
+        packages = project["tool"]["setuptools"]["package-dir"]
+        name = project["project"]["name"]
+    except (KeyError, TypeError) as exc:
+        raise Unavailable("unknown") from exc
+    if (name != "tiny-swarm-world" or not isinstance(packages, dict)
+            or packages.get("tsw_core") != "modules/tsw_core"
+            or packages.get("tiny_swarm_world") != "modules/tsw_core/src"):
+        raise Unavailable("unknown")
+    config = configparser.ConfigParser(interpolation=None)
+    if int(git(repo, "cat-file", "-s", files["pytest.ini"])) > 65536:
+        raise Unavailable("unknown")
+    try:
+        config.read_string(git(repo, "cat-file", "blob", files["pytest.ini"]).decode())
+    except configparser.Error as exc:
+        raise Unavailable("unknown") from exc
+    if config.defaults() or config.get("pytest", "testpaths", fallback="").split() != list(TSW_ROOTS):
+        raise Unavailable("unknown")
+    return dict(layout="tsw", scope=scope, revision=head, source_digest=digest(files),
+                files=files, test_roots=counts)
+
+
+def reconcile(repo, scope, head, previous, *, allow_tsw=False):
+    if previous and previous.get("layout") == "tsw":
+        previous = None
     files = inventory(repo, head, previous)
+    if WORKSPACE not in files:
+        if allow_tsw:
+            return tsw_snapshot(repo, scope, head)
+        raise Unavailable("unknown")
     old = previous["files"] if previous else {}
     root_changed = old.get(WORKSPACE) != files[WORKSPACE]
     # Inherited dependency aliases can change without a member blob changing.
@@ -276,6 +333,11 @@ def projected_facts(snapshot):
     def add(name, subject, value, path, details):
         facts["cg-project-" + name] = (subject, value, path, details)
 
+    if snapshot.get("layout") == "tsw":
+        roots = snapshot["test_roots"]
+        add("tests", "workspace.affected_test_count",
+            {"kind": "INTEGER", "value": sum(roots.values())}, "pytest.ini", {"test_roots": roots})
+        return facts
     members, graph, tests = snapshot["members"], snapshot["edges"], snapshot["tests"]
     add("cargo-workspace", "workspace.cargo_member_count",
         {"kind": "INTEGER", "value": len(members)}, WORKSPACE, members)
@@ -297,13 +359,15 @@ def validate_dev_only(app, workspace):
         raise Unavailable("unknown")
 
 
-def task_snapshot(repo, store: ProjectKnowledge, refresh, prepare):
+def task_snapshot(repo, store: ProjectKnowledge, refresh, prepare, *, allow_tsw=False):
     head = clean_head(repo)
     previous = store.previous()
     changed = previous is None or previous["revision"] != head
     if changed and not refresh:
         raise Unavailable("historical" if previous else "unknown")
-    snapshot = reconcile(repo, store.scope, head, previous) if changed else previous
+    snapshot = reconcile(repo, store.scope, head, previous, allow_tsw=allow_tsw) if changed else previous
+    if snapshot.get("layout") == "tsw" and not allow_tsw:
+        raise Unavailable("unknown")
     prepare(snapshot)
     if changed:
         key = store.stage(snapshot)

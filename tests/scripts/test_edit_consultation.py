@@ -89,6 +89,42 @@ class Consultation(unittest.TestCase):
         return self.invoke(code, hook_event_name="PreToolUse", tool_name="edit",
                            tool_input={"path": TARGET}, **changes)
 
+    def test_advisory_tsw_clients_receive_only_the_selected_test_root(self):
+        (self.root / "Cargo.toml").unlink()
+        (self.root / "pyproject.toml").write_text(
+            '[project]\nname="tiny-swarm-world"\n[tool.setuptools.package-dir]\n'
+            'tiny_swarm_world="modules/tsw_core/src"\ntsw_core="modules/tsw_core"\n')
+        roots = ["modules/tsw_core/tests", "modules/tsw_native_linux/tests"]
+        (self.root / "pytest.ini").write_text("[pytest]\ntestpaths = " + " ".join(roots))
+        for directory in roots:
+            path = self.root / directory / "nested"
+            path.mkdir(parents=True)
+            (path / "test_example.py").touch()
+        git(self.root, "add", ".")
+        git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "TSW")
+        task = self.base / "updated.json"
+        subprocess.run([sys.executable, "-B", ROOT / "scripts/publish-local-project-facts.py",
+                        "--refresh", "--repository", self.root, "--admission", self.profile["admission"],
+                        "--session", self.profile["session"], "--store", self.base / "store", "--output", task],
+                       check=True, stdout=subprocess.DEVNULL)
+        self.profile.update(kind="advisory", admission=str(task), targets=["modules/tsw_core/src/upgrade.py"],
+                            tests=["Product release policy"])
+        for client, version in (("pi", "1.10.0"), ("codex", "0.180.0")):
+            self.profile.update(client=client, version=version)
+            write(self.config, self.profile)
+            result = self.invoke(turn_id=client)
+            context = result["context"] if client == "pi" else result["hookSpecificOutput"]["additionalContext"]
+            self.assertIn(roots[0], context)
+            self.assertNotIn(roots[1], context)
+            self.assertNotIn("test_example", context)
+            self.assertLessEqual(len(context.encode()), 4096)
+            write(self.config, dict(self.profile, targets=["modules/tsw_native_linux/tools/upgrade.py"]))
+            native = self.invoke(turn_id=client + "-native")
+            self.assertIn(roots[1], str(native))
+            self.assertNotIn(roots[0], str(native))
+            write(self.config, dict(self.profile, targets=["notes.txt"]))
+            self.assertIn("no_match", str(self.invoke(turn_id=client + "-unrelated")))
+
     def test_scoped_hit_and_reuse(self):
         hit = self.invoke()
         self.assertEqual(hit["status"], "current")
