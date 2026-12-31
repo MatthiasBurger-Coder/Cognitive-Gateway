@@ -220,7 +220,7 @@ impl Release<'_> {
             .solver_history(&self.work)?
             .ok_or(SessionError::Unavailable)?;
         match history.effect {
-            Some(Effect::ReadBack(_)) => return Err(SessionError::Duplicate),
+            Some(Effect::ReadBack(..)) => return Err(SessionError::Duplicate),
             Some(_) => return Err(UNKNOWN),
             None => {}
         }
@@ -283,7 +283,7 @@ impl Release<'_> {
                 .and_then(|_| file.sync_all())
                 .map_err(|_| UNKNOWN)?;
         }
-        self.store.ack_patch(&self.work, &proposal, false)?;
+        self.store.ack_patch(&self.work, &proposal, None)?;
         // Reopen independently. A readback is not a verified development change.
         self.current(&patch).map_err(|_| UNKNOWN)?;
         let mut paths = BTreeMap::new();
@@ -296,7 +296,8 @@ impl Release<'_> {
         }
         let observation =
             context_content_digest(&serde_json::to_vec(&(&proposal, &paths)).map_err(|_| UNKNOWN)?);
-        self.store.ack_patch(&self.work, &proposal, true)?;
+        self.store
+            .ack_patch(&self.work, &proposal, Some(&observation))?;
         Ok(Readback {
             proposal,
             base: patch.base,

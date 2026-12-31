@@ -24,6 +24,8 @@ pub enum Outcome {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Trace>,
     pub candidate: ContentDigest,
     pub ordinal: u8,
     pub cost: u64,
@@ -31,6 +33,16 @@ pub struct Attempt {
     pub reserved_at_ms: u64,
     pub outcome: Outcome,
     pub observation: Option<ContentDigest>,
+}
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Trace {
+    pub client: gateway_application::observation::Client,
+    pub worktree: ContentDigest,
+    pub profile: ContentDigest,
+    pub decision: ContentDigest,
+    pub qualification: Option<ContentDigest>,
+    pub expires_ms: u64,
 }
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +58,7 @@ pub struct Ledger {
 pub enum Effect {
     Writing(ContentDigest),
     Reading(ContentDigest),
-    ReadBack(ContentDigest),
+    ReadBack(ContentDigest, ContentDigest),
 }
 pub struct Work<'a> {
     pub session: &'a FencedSession,
@@ -54,6 +66,7 @@ pub struct Work<'a> {
     pub base: &'a ContentDigest,
 }
 pub struct Reservation<'a> {
+    pub trace: Option<Trace>,
     pub request: ContentDigest,
     pub budget: Budget,
     pub candidate: &'a str,
@@ -206,6 +219,7 @@ impl PostgresSessionStore {
                 }
                 let ordinal = ledger.attempts.len() as u8 + 1;
                 ledger.attempts.push(Attempt {
+                    trace: r.trace,
                     candidate,
                     ordinal,
                     cost: r.cost,
@@ -268,7 +282,7 @@ impl PostgresSessionStore {
             .transact_locked(&name, &None::<Ledger>, |state, tx, _| {
                 let ledger = state.as_mut().ok_or(SessionError::Unavailable)?;
                 match ledger.effect {
-                    Some(Effect::ReadBack(_)) => return Err(SessionError::Duplicate),
+                    Some(Effect::ReadBack(..)) => return Err(SessionError::Duplicate),
                     Some(_) => return Err(SessionError::OutcomeUnknown),
                     None => {}
                 }
@@ -310,7 +324,7 @@ impl PostgresSessionStore {
         &self,
         work: &Work<'_>,
         proposal: &ContentDigest,
-        read: bool,
+        read: Option<&ContentDigest>,
     ) -> Result<(), SessionError> {
         self.store
             .transact(
@@ -319,11 +333,11 @@ impl PostgresSessionStore {
                 |state| -> Result<(), SessionError> {
                     let ledger = state.as_mut().ok_or(SessionError::OutcomeUnknown)?;
                     ledger.effect = Some(match (&ledger.effect, read) {
-                        (Some(Effect::Writing(p)), false) if p == proposal => {
+                        (Some(Effect::Writing(p)), None) if p == proposal => {
                             Effect::Reading(p.clone())
                         }
-                        (Some(Effect::Reading(p)), true) if p == proposal => {
-                            Effect::ReadBack(p.clone())
+                        (Some(Effect::Reading(p)), Some(observation)) if p == proposal => {
+                            Effect::ReadBack(p.clone(), observation.clone())
                         }
                         _ => return Err(SessionError::OutcomeUnknown),
                     });

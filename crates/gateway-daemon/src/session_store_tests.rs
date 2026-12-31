@@ -1178,6 +1178,7 @@ fn solver_reservations_survive_restart_and_hold_unknown_effects() {
         base: &base,
     };
     let reserve = |candidate, cost| Reservation {
+        trace: None,
         candidate,
         cost,
         latency_ms: 100,
@@ -1244,5 +1245,5 @@ fn solver_reservations_survive_restart_and_hold_unknown_effects() {
         SessionError::StaleRevision
     );
 }
-#[path="solver_host_tests.rs"]
+#[path = "solver_host_tests.rs"]
 mod solver_host;

@@ -39,6 +39,9 @@ pub enum Error {
 }
 
 pub struct SessionHost<'a> {
+    pub worktree: ContentDigest,
+    /// Earliest expiry across the project, host and optional trace adapter.
+    pub trace_expires_ms: u64,
     pub store: &'a PostgresSessionStore,
     pub work: Work<'a>,
     pub limits: &'a Limits,
@@ -235,14 +238,36 @@ impl Fenced<'_> {
         let profile = super::snapshot(host.store.solver_store(), host.limits, Some(&self.profile))?
             .map_err(|_| SessionError::AuthorityDenied)?
             .ok_or(SessionError::AuthorityDenied)?;
-        if c.model.is_some()
-            && (!profile.candidates.contains(&c.id) || host.check(&profile, c).is_none())
-        {
+        let qualification = if c.model.is_some() {
+            if !profile.candidates.contains(&c.id) {
+                return Err(SessionError::AuthorityDenied);
+            }
+            Some(
+                host.check(&profile, c)
+                    .ok_or(SessionError::AuthorityDenied)?,
+            )
+        } else if host.runtime.registered(c) {
+            None
+        } else {
             return Err(SessionError::AuthorityDenied);
-        }
+        };
+        use gateway_application::observation::Client;
+        let client = match host.limits.origin {
+            super::Origin::Pi => Client::Pi,
+            super::Origin::Codex => Client::Codex,
+        };
         let ticket = host.store.reserve_solver(
             &host.work,
             Reservation {
+                trace: Some(crate::session_store::solver::Trace {
+                    client,
+                    qualification,
+                    worktree: host.worktree.clone(),
+                    expires_ms: host.trace_expires_ms,
+                    profile: ContentDigest::new(profile.digest)
+                        .map_err(|_| SessionError::InvalidInput)?,
+                    decision: context_content_digest(r.decision_reference.as_str().as_bytes()),
+                }),
                 request: self.request_digest.clone(),
                 budget: Budget {
                     attempts: r.max_attempts as u8,

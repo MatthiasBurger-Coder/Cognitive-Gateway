@@ -109,6 +109,8 @@ fn solver_host_uses_one_fenced_handler_and_no_preview_effect() {
         c.output_contracts = vec![r.output_contract.clone()];
         s.routes.candidates.push(c);
         SessionHost {
+            worktree: context_content_digest(b"fixture"),
+            trace_expires_ms: 0,
             store: &store,
             work: work(),
             limits: &limits,
@@ -260,6 +262,7 @@ fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
         .reserve_solver(
             &work,
             Reservation {
+                trace: None,
                 candidate: "local-a",
                 cost: 0,
                 latency_ms: 100,
@@ -318,7 +321,7 @@ fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(
         store.solver_history(&release.work).unwrap().unwrap().effect,
-        Some(Effect::ReadBack(patch.digest()))
+        Some(Effect::ReadBack(patch.digest(), result.observation))
     );
     fs::write(&path, "old").unwrap();
     assert_eq!(
