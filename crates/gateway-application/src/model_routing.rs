@@ -155,6 +155,9 @@ pub fn resolve_invocation_route(
 /// A model handoff always contains strictly negotiated contracts and controls;
 /// deterministic/reflex handoffs contain None and MUST NOT call an inference port.
 pub trait InvocationRouteRuntime {
+    fn allow_fallback(&self, _report: &RouteAttemptReport) -> bool {
+        true
+    }
     fn prepare(
         &self,
         request: &CognitiveRouteRequest,
@@ -194,6 +197,9 @@ pub fn route_invocations_and_execute(
         prepared: &'a BTreeMap<String, PreparedModelInvocation>,
     }
     impl CognitiveRouteRuntime for Runtime<'_> {
+        fn allow_fallback(&self, report: &RouteAttemptReport) -> bool {
+            self.host.allow_fallback(report)
+        }
         fn prepare(
             &self,
             request: &CognitiveRouteRequest,
@@ -223,3 +229,5 @@ pub fn route_invocations_and_execute(
         routing,
     })
 }
+
+pub mod solver;

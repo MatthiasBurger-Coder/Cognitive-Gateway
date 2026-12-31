@@ -1,0 +1,240 @@
+//! Durable, single-owner attempt reservations. No raw model input or output.
+use super::*;
+use crate::cognitive_store::verified_payload;
+use gateway_domain::{ContentDigest, context_content_digest};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    pub attempts: u8,
+    pub cost: u64,
+    pub unit: String,
+    pub latency_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Reserved,
+    RejectedBeforeEffect,
+    Proposal,
+    Stopped,
+    Unknown,
+}
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Attempt {
+    pub candidate: ContentDigest,
+    pub ordinal: u8,
+    pub cost: u64,
+    pub latency_ms: u64,
+    pub reserved_at_ms: u64,
+    pub outcome: Outcome,
+    pub observation: Option<ContentDigest>,
+}
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Ledger {
+    pub request: ContentDigest,
+    pub budget: Budget,
+    pub deadline_ms: u64,
+    pub attempts: Vec<Attempt>,
+}
+pub struct Work<'a> {
+    pub session: &'a FencedSession,
+    pub step: &'a PlanStepId,
+    pub base: &'a ContentDigest,
+}
+pub struct Reservation<'a> {
+    pub request: ContentDigest,
+    pub budget: Budget,
+    pub candidate: &'a str,
+    pub cost: u64,
+    pub latency_ms: u64,
+}
+/// Kept by the session owner, never serialized into a proposal.
+#[derive(Debug)]
+pub struct Ticket {
+    key: String,
+    ordinal: u8,
+    request: ContentDigest,
+    pub deadline_ms: u64,
+}
+
+fn key(work: &Work<'_>) -> Result<String, SessionError> {
+    let cp = &work.session.checkpoint;
+    let bytes = serde_json::to_vec(&(
+        &cp.owner,
+        &cp.snapshot.session,
+        work.step.as_str(),
+        work.base,
+    ))
+    .map_err(|_| SessionError::InvalidInput)?;
+    Ok(format!(
+        "solver-v1-{}",
+        context_content_digest(&bytes).as_str()
+    ))
+}
+impl PostgresSessionStore {
+    pub fn solver_history(&self, work: &Work<'_>) -> Result<Option<Ledger>, SessionError> {
+        let cp = &work.session.checkpoint;
+        self.load(&cp.owner, &cp.snapshot.session)?;
+        self.store.inspect(&key(work)?, |row| {
+            row.map(|(payload, _)| {
+                serde_json::from_str(payload).map_err(|_| SessionError::StorageUnavailable)
+            })
+            .transpose()
+        })
+    }
+
+    pub fn reserve_solver(
+        &self,
+        work: &Work<'_>,
+        r: Reservation<'_>,
+    ) -> Result<Ticket, SessionError> {
+        let name = key(work)?;
+        let cp = &work.session.checkpoint;
+        let initial = Ledger {
+            request: r.request.clone(),
+            budget: r.budget.clone(),
+            deadline_ms: 0,
+            attempts: vec![],
+        };
+        self.store
+            .transact_locked(&name, &initial, |ledger, tx, _| {
+                let sql = "SELECT payload,digest FROM cg_cognitive_journals
+                       WHERE scope=$1 AND kind='task-sessions-v2' FOR UPDATE";
+                let row = tx
+                    .query_opt(sql, &[&self.store.scope().as_str()])
+                    .map_err(|_| SessionError::StorageUnavailable)?
+                    .ok_or(SessionError::Unavailable)?;
+                let journal: Journal = serde_json::from_str(verified_payload(&row)?.0)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+                journal.validate(self.store.scope(), &self.consent_authority)?;
+                let current =
+                    journal.sessions[journal.index(&cp.owner, &cp.snapshot.session)?].typed()?;
+                if current.fence != work.session.fence || current.checkpoint.snapshot != cp.snapshot
+                {
+                    return Err(SessionError::StaleRevision);
+                }
+                let actual = &current.checkpoint;
+                if actual.snapshot.state != SessionState::Runnable
+                    || actual.pending.is_some()
+                    || actual.effect_claim.is_some()
+                    || !(actual
+                        .goal
+                        .as_artifact()
+                        .is_some_and(|g| &g.basis().step == work.step)
+                        || actual.goal.as_connector().is_some_and(|g| {
+                            g.steps().get(actual.completed_steps.len()) == Some(work.step)
+                        }))
+                {
+                    return Err(SessionError::InvalidState);
+                }
+                let now: i64 = tx
+                    .query_one(
+                        "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+                        &[],
+                    )
+                    .map_err(|_| SessionError::StorageUnavailable)?
+                    .get(0);
+                let now = u64::try_from(now).map_err(|_| SessionError::InvalidState)?;
+                let candidate = context_content_digest(r.candidate.as_bytes());
+                let b = &r.budget;
+                if r.candidate.is_empty()
+                    || b.unit.is_empty()
+                    || !(1..=2).contains(&b.attempts)
+                    || !(1..=300000).contains(&b.latency_ms)
+                    || r.latency_ms == 0
+                    || ledger.request != r.request
+                    || ledger.budget != *b
+                {
+                    return Err(SessionError::InvalidInput);
+                }
+                if let Some(last) = ledger.attempts.last() {
+                    if matches!(last.outcome, Outcome::Unknown | Outcome::Reserved) {
+                        return Err(SessionError::OutcomeUnknown);
+                    }
+                    if last.outcome != Outcome::RejectedBeforeEffect
+                        || ledger.attempts.iter().any(|a| a.candidate == candidate)
+                    {
+                        return Err(SessionError::Duplicate);
+                    }
+                    if now < last.reserved_at_ms
+                        || actual.budget.retries >= actual.budget.max_retries
+                    {
+                        return Err(SessionError::LimitExceeded);
+                    }
+                } else {
+                    ledger.deadline_ms = actual
+                        .budget
+                        .deadline_ms
+                        .min(now.saturating_add(b.latency_ms));
+                }
+                let totals = ledger
+                    .attempts
+                    .iter()
+                    .try_fold((r.cost, r.latency_ms), |(cost, time), a| {
+                        cost.checked_add(a.cost).zip(time.checked_add(a.latency_ms))
+                    })
+                    .ok_or(SessionError::LimitExceeded)?;
+                if ledger.attempts.len() >= usize::from(b.attempts)
+                    || totals.0 > b.cost
+                    || totals.1 > b.latency_ms
+                    || now.saturating_add(r.latency_ms)
+                        > ledger.deadline_ms.min(actual.budget.deadline_ms)
+                    || actual.budget.actions >= actual.budget.max_actions
+                {
+                    return Err(SessionError::LimitExceeded);
+                }
+                let ordinal = ledger.attempts.len() as u8 + 1;
+                ledger.attempts.push(Attempt {
+                    candidate,
+                    ordinal,
+                    cost: r.cost,
+                    latency_ms: r.latency_ms,
+                    reserved_at_ms: now,
+                    outcome: Outcome::Reserved,
+                    observation: None,
+                });
+                Ok(Ticket {
+                    key: name.clone(),
+                    ordinal,
+                    request: r.request,
+                    deadline_ms: ledger.deadline_ms,
+                })
+            })
+    }
+
+    pub fn record_solver(
+        &self,
+        ticket: Ticket,
+        outcome: Outcome,
+        observation: ContentDigest,
+    ) -> Result<(), SessionError> {
+        if outcome == Outcome::Reserved {
+            return Err(SessionError::InvalidInput);
+        }
+        self.store.transact(&ticket.key, &None::<Ledger>, |state| {
+            let ledger = state.as_mut().ok_or(SessionError::Unavailable)?;
+            let last = ledger
+                .attempts
+                .last_mut()
+                .ok_or(SessionError::InvalidState)?;
+            if ledger.request != ticket.request
+                || last.ordinal != ticket.ordinal
+                || last.outcome != Outcome::Reserved
+            {
+                return Err(SessionError::StaleRevision);
+            }
+            last.outcome = outcome;
+            last.observation = Some(observation);
+            Ok(())
+        })
+    }
+}
+impl PostgresSessionStore {
+    pub(crate) fn solver_store(&self) -> &CognitiveStore {
+        &self.store
+    }
+}

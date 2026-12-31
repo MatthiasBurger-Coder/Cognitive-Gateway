@@ -1160,3 +1160,89 @@ fn postgres_full_command_ledger_reserves_cancellation_and_archives_replay_keys()
     };
     assert_eq!(reconnect(&repo).command_outcome(&key).unwrap().session, id);
 }
+
+#[test]
+fn solver_reservations_survive_restart_and_hold_unknown_effects() {
+    use super::solver::*;
+    use gateway_domain::context_content_digest;
+    let Some(repo) = repository() else { return };
+    let id = "solver-ledger";
+    let session = repo
+        .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+        .unwrap();
+    let base = context_content_digest(b"base");
+    let step = PlanStepId::new("step").unwrap();
+    let work = Work {
+        session: &session,
+        step: &step,
+        base: &base,
+    };
+    let reserve = |candidate, cost| Reservation {
+        candidate,
+        cost,
+        latency_ms: 100,
+        request: context_content_digest(b"request"),
+        budget: Budget {
+            attempts: 2,
+            cost: 8,
+            unit: "microcredits".into(),
+            latency_ms: 30000,
+        },
+    };
+    let a = repo.reserve_solver(&work, reserve("local-a", 4)).unwrap();
+    let restart = PostgresSessionStore::new(repo.store.clone()).unwrap();
+    assert_eq!(
+        restart
+            .reserve_solver(&work, reserve("local-b", 3))
+            .unwrap_err(),
+        SessionError::OutcomeUnknown
+    );
+    repo.record_solver(
+        a,
+        Outcome::RejectedBeforeEffect,
+        context_content_digest(b"schema"),
+    )
+    .unwrap();
+    assert_eq!(
+        restart
+            .reserve_solver(&work, reserve("local-a", 4))
+            .unwrap_err(),
+        SessionError::Duplicate
+    );
+    assert_eq!(
+        restart
+            .reserve_solver(&work, reserve("local-b", 5))
+            .unwrap_err(),
+        SessionError::LimitExceeded
+    );
+    let b = restart
+        .reserve_solver(&work, reserve("local-b", 4))
+        .unwrap();
+    restart
+        .record_solver(b, Outcome::Unknown, context_content_digest(b"interrupted"))
+        .unwrap();
+    assert_eq!(
+        repo.reserve_solver(&work, reserve("local-c", 0))
+            .unwrap_err(),
+        SessionError::OutcomeUnknown
+    );
+    let history = repo.solver_history(&work).unwrap().unwrap();
+    assert_eq!(history.attempts.len(), 2);
+    assert_eq!(history.attempts[0].outcome, Outcome::RejectedBeforeEffect);
+    assert_eq!(history.attempts[1].ordinal, 2);
+    let changed = context_content_digest(b"next");
+    repo.append(&owner(), append(&session)).unwrap();
+    assert_eq!(
+        repo.reserve_solver(
+            &Work {
+                base: &changed,
+                ..work
+            },
+            reserve("local-a", 4)
+        )
+        .unwrap_err(),
+        SessionError::StaleRevision
+    );
+}
+#[path="solver_host_tests.rs"]
+mod solver_host;

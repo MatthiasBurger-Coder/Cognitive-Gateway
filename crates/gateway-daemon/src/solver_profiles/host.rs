@@ -1,0 +1,326 @@
+//! PostgreSQL-backed solver selection. The host owns the policy and the adapter.
+use super::{Binding, Candidate, Journal, KIND, Limits, Snapshot};
+use crate::session_store::{
+    PostgresSessionStore,
+    solver::{Budget, Outcome, Reservation, Ticket, Work},
+};
+use gateway_application::{
+    cognitive_routing::{RouteAttemptOutcome, RouteAttemptReport, RouteHandoff},
+    context_application::{CompiledStep, ContextApplicationError},
+    invocation_qualification::solver::{Identity, Observation, Reason, Registry, Runner},
+    model_invocation::PreparedModelInvocation,
+    model_routing::{
+        InvocationRouteRuntime, InvocationRoutingSnapshot,
+        solver::{Admission, Denial, ResultView, Selection, Task},
+    },
+    sessions::{SessionError, SessionJournalPort},
+};
+use gateway_domain::{ContentDigest, ReferenceId, cognitive_routing::*, context_content_digest};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+};
+
+/// Implementations must probe the actual runner under the reservation. A failed
+/// probe returns a reason. No client-supplied identity is accepted.
+pub trait Runtime: InvocationRouteRuntime {
+    fn observe(&self, candidate: &RouteCandidate) -> Result<Observation, Reason>;
+    fn now_seconds(&self) -> u64;
+    fn registered(&self, candidate: &RouteCandidate) -> bool;
+    /// Final consent and resource check, including the durable deadline.
+    fn authorize(&self, candidate: &RouteCandidate, deadline_ms: u64) -> Result<(), SessionError>;
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Session(SessionError),
+    Selection(Denial),
+    Profile(super::Denial),
+}
+
+pub struct SessionHost<'a> {
+    pub store: &'a PostgresSessionStore,
+    pub work: Work<'a>,
+    pub limits: &'a Limits,
+    pub registry: Option<&'a mut Registry>,
+    pub runtime: &'a dyn Runtime,
+}
+
+fn matches_identity(pin: &Candidate, route: &RouteCandidate, identity: &Identity) -> bool {
+    let Some(model) = &route.model else {
+        return false;
+    };
+    let provenance = &identity.provenance;
+    if identity.context_tokens < pin.context_tokens
+        || model.id != provenance.model.id.as_str()
+        || model.version != provenance.model.revision.as_str()
+        || model.digest != provenance.model.digest.as_str()
+        || model.runtime != provenance.runtime.id.as_str()
+        || model.runtime_version != provenance.runtime.revision.as_str()
+        || model.quantization != provenance.quantization.as_str()
+    {
+        return false;
+    }
+    match (&pin.binding, &identity.runner) {
+        (
+            Binding::Local {
+                family,
+                variant,
+                quantization,
+                runtime,
+                artifact_sha256,
+                ..
+            },
+            Runner::Local {
+                artifact,
+                variant: actual,
+            },
+        ) => {
+            route.privacy == PrivacyBoundary::OnDevice
+                && family == provenance.family.as_str()
+                && variant == actual.as_str()
+                && quantization == &model.quantization
+                && runtime == &model.runtime
+                && artifact_sha256.as_deref() == Some(artifact.as_str())
+        }
+        (
+            Binding::CodexCli {
+                provider,
+                model: expected,
+                executable_sha256,
+                ..
+            },
+            Runner::Cli {
+                executable,
+                provider: actual,
+                model: observed,
+                ..
+            },
+        ) => {
+            route.privacy == PrivacyBoundary::External
+                && executable_sha256 == executable.as_str()
+                && provider == actual.as_str()
+                && expected == observed.as_str()
+                && expected == &model.id
+        }
+        _ => false,
+    }
+}
+
+impl SessionHost<'_> {
+    fn check(&mut self, profile: &Snapshot, route: &RouteCandidate) -> Option<ContentDigest> {
+        let id = ReferenceId::new(route.id.clone()).ok()?;
+        let registry = self.registry.as_deref_mut()?;
+        let observation = self.runtime.observe(route);
+        let identity = registry
+            .recheck(&id, self.runtime.now_seconds(), observation)
+            .ok()?;
+        if identity.profile.as_str() != profile.digest
+            || &identity.provenance.model.scope != self.store.solver_store().scope()
+        {
+            return None;
+        }
+        let valid = self
+            .store
+            .solver_store()
+            .inspect(KIND, |row| -> Result<bool, SessionError> {
+                let journal: Journal =
+                    serde_json::from_str(row.ok_or(SessionError::Unavailable)?.0)
+                        .map_err(|_| SessionError::StorageUnavailable)?;
+                Ok(!journal.revoked.contains(&profile.revision)
+                    && journal.revisions.last().is_some_and(|p| {
+                        p.enabled
+                            && p.digest() == profile.digest
+                            && p.candidates
+                                .iter()
+                                .any(|c| c.id == route.id && matches_identity(c, route, identity))
+                    }))
+            })
+            .ok()?;
+        valid.then(|| {
+            registry
+                .status(&id)
+                .expect("checked binding")
+                .receipt()
+                .clone()
+        })
+    }
+
+    /// Missing or disabled configuration leaves the existing session path unchanged.
+    pub fn route(
+        mut self,
+        request: CognitiveRouteRequest,
+        snapshot: InvocationRoutingSnapshot,
+        selection: Selection,
+    ) -> Result<Option<ResultView>, Error> {
+        let cp = &self.work.session.checkpoint;
+        let current = self
+            .store
+            .load(&cp.owner, &cp.snapshot.session)
+            .map_err(Error::Session)?;
+        if current.fence != self.work.session.fence || current.checkpoint.snapshot != cp.snapshot {
+            return Err(Error::Session(SessionError::StaleRevision));
+        }
+        let Some(profile) = super::snapshot(self.store.solver_store(), self.limits, None)
+            .map_err(|e| Error::Session(e.into()))?
+            .map_err(Error::Profile)?
+        else {
+            return Ok(None);
+        };
+        let mut allowed = BTreeMap::new();
+        let mut handlers = BTreeSet::new();
+        for c in &snapshot.routes.candidates {
+            if c.model.is_none() {
+                if self.runtime.registered(c) {
+                    handlers.insert(c.id.clone());
+                }
+            } else if !request.deterministic_sufficient
+                && profile.candidates.contains(&c.id)
+                && c.privacy <= request.max_privacy
+                && (c.privacy == PrivacyBoundary::OnDevice || self.limits.allow_external)
+                && let Some(receipt) = self.check(&profile, c)
+            {
+                allowed.insert(c.id.clone(), receipt);
+            }
+        }
+        let digest = ContentDigest::new(profile.digest.clone())
+            .map_err(|_| Error::Session(SessionError::InvalidInput))?;
+        let request_digest = context_content_digest(
+            &serde_json::to_vec(&(&request, &snapshot, &selection, &digest, &allowed))
+                .map_err(|_| Error::Session(SessionError::InvalidInput))?,
+        );
+        let admission = Admission {
+            profile: digest,
+            manual_required: profile.manual_required,
+            allowed,
+            handlers,
+            attempts: profile.attempts,
+            timeout_ms: u64::from(profile.timeout_seconds) * 1000,
+            cost_unit: "microcredits".into(),
+            max_cost: profile.spend_micros,
+            external: self.limits.allow_external,
+        };
+        let task =
+            Task::prepare(request, snapshot, selection, admission).map_err(Error::Selection)?;
+        let guarded = Fenced {
+            host: RefCell::new(self),
+            profile,
+            request_digest,
+            ticket: RefCell::new(None),
+            failure: Cell::new(None),
+        };
+        let result = task.run(&guarded).map_err(Error::Selection)?;
+        if let Some(error) = guarded.failure.get() {
+            return Err(Error::Session(error));
+        }
+        Ok(Some(result))
+    }
+}
+
+struct Fenced<'a> {
+    host: RefCell<SessionHost<'a>>,
+    profile: Snapshot,
+    request_digest: ContentDigest,
+    ticket: RefCell<Option<Ticket>>,
+    failure: Cell<Option<SessionError>>,
+}
+
+impl Fenced<'_> {
+    fn reserve(
+        &self,
+        r: &CognitiveRouteRequest,
+        c: &RouteCandidate,
+    ) -> Result<Ticket, SessionError> {
+        let mut host = self.host.borrow_mut();
+        let profile = super::snapshot(host.store.solver_store(), host.limits, Some(&self.profile))?
+            .map_err(|_| SessionError::AuthorityDenied)?
+            .ok_or(SessionError::AuthorityDenied)?;
+        if c.model.is_some()
+            && (!profile.candidates.contains(&c.id) || host.check(&profile, c).is_none())
+        {
+            return Err(SessionError::AuthorityDenied);
+        }
+        let ticket = host.store.reserve_solver(
+            &host.work,
+            Reservation {
+                request: self.request_digest.clone(),
+                budget: Budget {
+                    attempts: r.max_attempts as u8,
+                    cost: r.max_cost,
+                    unit: r.cost_unit.clone(),
+                    latency_ms: r.max_latency_ms,
+                },
+                candidate: &c.id,
+                cost: c.cost,
+                latency_ms: c.latency_ms,
+            },
+        )?;
+        if let Err(e) = host.runtime.authorize(c, ticket.deadline_ms) {
+            host.store.record_solver(
+                ticket,
+                Outcome::Stopped,
+                context_content_digest(e.code().as_bytes()),
+            )?;
+            return Err(e);
+        }
+        Ok(ticket)
+    }
+}
+impl InvocationRouteRuntime for Fenced<'_> {
+    fn prepare(
+        &self,
+        r: &CognitiveRouteRequest,
+        c: &RouteCandidate,
+    ) -> Result<CompiledStep, ContextApplicationError> {
+        let compiled = self.host.borrow().runtime.prepare(r, c)?;
+        if compiled.output_contract() != &r.output_contract {
+            return Err(ContextApplicationError::PolicyMismatch);
+        }
+        let ticket = self.reserve(r, c).map_err(|e| {
+            self.failure.set(Some(e));
+            ContextApplicationError::PolicyMismatch
+        })?;
+        self.ticket.replace(Some(ticket));
+        Ok(compiled)
+    }
+    fn allow_fallback(&self, report: &RouteAttemptReport) -> bool {
+        self.failure.get().is_none() && self.host.borrow().runtime.allow_fallback(report)
+    }
+    fn attempt(
+        &self,
+        h: RouteHandoff<'_>,
+        p: Option<&PreparedModelInvocation>,
+    ) -> RouteAttemptReport {
+        let host = self.host.borrow();
+        let ticket = self.ticket.take().expect("CG-26 prepared this attempt");
+        let expected = h.candidate;
+        let unit = &h.request.cost_unit;
+        let report = host.runtime.attempt(h, p);
+        let outcome = if report.model != expected.model
+            || report.cost_unit != *unit
+            || report.cost > expected.cost
+            || report.latency_ms > expected.latency_ms
+        {
+            Outcome::Unknown
+        } else {
+            match report.outcome {
+                RouteAttemptOutcome::Success if report.output_reference.is_some() => {
+                    Outcome::Proposal
+                }
+                RouteAttemptOutcome::InvalidOutput
+                    if report.output_reference.is_none()
+                        && host.runtime.allow_fallback(&report) =>
+                {
+                    Outcome::RejectedBeforeEffect
+                }
+                _ => Outcome::Stopped,
+            }
+        };
+        let observation =
+            context_content_digest(&serde_json::to_vec(&report).expect("attempt report"));
+        if let Err(e) = host.store.record_solver(ticket, outcome, observation) {
+            self.failure.set(Some(e))
+        }
+        report
+    }
+}

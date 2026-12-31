@@ -1177,6 +1177,8 @@ impl SessionRepositoryPort for PostgresSessionStore {
     }
 }
 
+#[path = "session_store_solver.rs"]
+pub mod solver;
 #[cfg(test)]
 #[path = "session_store_tests.rs"]
 mod tests;

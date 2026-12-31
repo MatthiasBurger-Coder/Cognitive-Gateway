@@ -147,6 +147,10 @@ pub struct RouteAttemptReport {
 /// (current Process/Policy), and reflex adapters must use the CG-25 engine.
 /// Models receive read-only context and produce proposals, never transitions.
 pub trait CognitiveRouteRuntime {
+    /// A host can further restrict fallback after a failed attempt.
+    fn allow_fallback(&self, _report: &RouteAttemptReport) -> bool {
+        true
+    }
     fn prepare(
         &self,
         request: &CognitiveRouteRequest,
@@ -293,6 +297,9 @@ pub(crate) fn route_with_rejections(
         }
         if remaining.max_latency_ms == 0 {
             telemetry.disposition = RoutingDisposition::BudgetExceeded;
+            break;
+        }
+        if !runtime.allow_fallback(telemetry.attempts.last().expect("recorded report")) {
             break;
         }
     }
