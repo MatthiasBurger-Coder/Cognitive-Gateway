@@ -88,6 +88,64 @@ class ProjectSnapshotTests(unittest.TestCase):
             self.assertEqual(resource["provenance"][0]["freshness"], "current")
         return receipt, path
 
+    def test_tsw_test_roots_are_scoped_and_rebuilt_across_layouts(self):
+        _, cargo = self.publish()
+        toml = self.repo / "Cargo.toml"
+        original = toml.read_bytes()
+        toml.unlink()
+        (self.repo / "pyproject.toml").write_text(
+            '[project]\nname="tiny-swarm-world"\n[tool.setuptools.package-dir]\n'
+            'tiny_swarm_world="modules/tsw_core/src"\ntsw_core="modules/tsw_core"\n')
+        roots = ["modules/tsw_core/tests", "modules/tsw_native_linux/tests"]
+        config = self.repo / "pytest.ini"
+        config.write_text("[pytest]\ntestpaths = " + " ".join(roots) + "\n")
+        for root in roots:
+            nested = self.repo / root / "nested"
+            nested.mkdir(parents=True)
+            (nested / "test_read.py").write_text("never copy this")
+            (nested / "test_credentials.py").touch()
+        self.commit()
+        first, published = self.publish(source=cargo, count=1)
+        self.assertEqual(self.publish("--current", count=1)[0], first)
+        with locked_store(self.store, writer=False) as save:
+            store = facts.FileKnowledge(self.store, save, self.repo, self.mapping)
+            with self.assertRaises(facts.Unavailable):
+                facts.task_snapshot(self.repo, store, False, self.fail)
+        resource, = json.loads(published.read_text())["mappings"][0]["resources"]
+        self.assertEqual(resource["reference"]["id"], "cg-project-tests")
+        report, = resource["document"]["records"]["evidence"]
+        self.assertEqual(json.loads(report["content"]["value"])["facts"]["test_roots"],
+                         {root: 1 for root in roots})
+        self.assertNotIn("never copy this", published.read_text())
+        self.assertNotIn("credentials", published.read_text())
+        target = self.repo / roots[1] / "nested/test_read.py"
+        target.unlink()
+        (target.parent / "test_other.py").touch()
+        self.commit()
+        second, _ = self.publish(count=1)
+        self.assertNotEqual(first["source_digest"], second["source_digest"])
+        self.store = self.root / "cold"
+        self.store.mkdir()
+        self.assertEqual(self.publish(count=1)[0], second)
+        target.symlink_to(config)
+        self.commit()
+        self.publish(expected="unknown")
+        target.unlink()
+        package = self.repo / "pyproject.toml"
+        valid = package.read_text()
+        for invalid in (valid.replace("tsw_core/src", "other/src"),
+                        '[project]\nname="tiny-swarm-world"\n[tool.setuptools]\npackage-dir=1\n'):
+            package.write_text(invalid)
+            self.commit()
+            self.publish(expected="unknown")
+        package.write_text(valid)
+        config.write_text("[pytest]\ntestpaths = modules/foreign/tests\n")
+        self.commit()
+        self.publish(expected="unknown")
+        toml.write_bytes(original)
+        self.commit()
+        self.publish()
+
     def test_reject_option_and_multiple_revision_inputs(self):
         for revision in ("--help", "HEAD\nHEAD"):
             result = subprocess.run(

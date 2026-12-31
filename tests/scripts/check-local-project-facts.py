@@ -102,7 +102,7 @@ def main():
         if args.snapshot:
             if clean_head(repository) != args.revision:
                 raise ValueError("checkout changed since publication")
-            snapshot = reconcile(repository, scope_key(repository, mapping), args.revision, None)
+            snapshot = reconcile(repository, scope_key(repository, mapping), args.revision, None, allow_tsw=True)
             projection = projected_facts(snapshot)
             expected = set(projection)
         resources = [resource for resource in mapping["resources"]

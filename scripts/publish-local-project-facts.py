@@ -118,7 +118,7 @@ def publish_task(args, repository, admission, mapping):
         snapshot = None
         try:
             with task_candidate(args.output) as stream:
-                snapshot = task_snapshot(repository, store, args.refresh, prepare)
+                snapshot = task_snapshot(repository, store, args.refresh, prepare, allow_tsw=True)
         except OSError:
             if snapshot is None:
                 raise

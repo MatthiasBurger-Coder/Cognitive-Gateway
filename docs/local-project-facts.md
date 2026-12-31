@@ -15,6 +15,23 @@ facts include no coverage measurement. Publication of a coverage claim
 requires the report and its reproduction command, measured scope, metric,
 and commit.
 
+## Tiny Swarm World test inventory
+
+The task publisher (`--refresh` and `--current`) and snapshot checker
+support an admitted Tiny Swarm World checkout without a root Cargo manifest.
+The committed `pyproject.toml` must identify `tiny-swarm-world` and map
+`tsw_core` and `tiny_swarm_world` to `modules/tsw_core` and its `src`
+directory. The committed `pytest.ini` must list `modules/tsw_core/tests`
+and `modules/tsw_native_linux/tests` in that order.
+
+Only `cg-project-tests` is published. It records counts of eligible
+tracked `test_*.py` files per root and the digest of the filtered Git
+inventory. The private snapshot keeps paths and blob IDs. The publisher
+never imports Python code. Sensitive and generated paths are excluded.
+Both roots need eligible tests. A new revision rebuilds the inventory.
+These counts do not measure pytest collection, execution or coverage.
+Automatic workspace discovery and mandatory CG consultation remain Cargo-only.
+
 ## Refresh at task start
 
 Use the [publisher](../scripts/publish-local-project-facts.py) on Linux with
