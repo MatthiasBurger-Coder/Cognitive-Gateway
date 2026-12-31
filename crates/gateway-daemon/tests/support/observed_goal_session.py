@@ -54,14 +54,24 @@ class Client(existing.Client):
         assert reply.get('id')==frame['id'],reply
         return reply
 
+def copy_test_catalog(source, destination):
+    """Keep checkout permissions out of the disposable session's trusted inputs."""
+    shutil.copytree(source, destination)
+    destination.chmod(0o700)
+    for entry in destination.rglob('*'):
+        entry.chmod(0o700 if entry.is_dir() else 0o600)
+
+
 def configure(root, multiple, policy_case=None, original_input=None):
-    repository=root/'project';repository.mkdir()
+    repository = root / 'project'
+    repository.mkdir(mode=0o700)
     setup=root/'setup'
     subprocess.run([str(BIN/'cg-local'),'--setup','--repository',str(repository),'--output',str(setup),'--bin-dir',str(BIN),'--client-name','codex','--client-version','1.0'],check=True,capture_output=True,timeout=20)
     launch=json.loads((setup/'launch.json').read_text()); request=json.loads((setup/'request.json').read_text())
     admission_path=Path(launch[13]); admission=json.loads(admission_path.read_text()); entry=admission['mappings'][0]
     scope='observed-'+uuid.uuid4().hex;entry['canonical_scope']=scope
-    catalog=repository/'catalog';shutil.copytree(FIXTURE/'catalog',catalog)
+    catalog = repository / 'catalog'
+    copy_test_catalog(FIXTURE / 'catalog', catalog)
     def native(command,**options):
         args=[str(BIN/'cg'),command]
         for key,value in options.items():
@@ -98,7 +108,10 @@ def configure(root, multiple, policy_case=None, original_input=None):
     documents=[]
     def doc(name,contract,value):
         pin={'id':name,'scope':scope,'contract':contract,'contract_version':'1.0','revision':'1','digest':digest(value)}
-        path=root/(name+'.json');path.write_bytes(encoded(value));documents.append({'pin':pin,'path':str(path)})
+        path = root / (name + '.json')
+        path.write_bytes(encoded(value))
+        path.chmod(0o600)
+        documents.append({'pin': pin, 'path': str(path)})
         return pin
     goal_pin=doc('goal','cg.connector-goal',intent); policy_pin=doc('policy','cg.connector-canonical-policy',policy);projection_pin=doc('read-projection','cg.context-projection',projection)
     def object_doc(name,kind,subjects,coordinate,parent=None):
