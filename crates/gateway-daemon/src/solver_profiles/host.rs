@@ -28,7 +28,7 @@ pub trait Runtime: InvocationRouteRuntime {
     fn now_seconds(&self) -> u64;
     fn registered(&self, candidate: &RouteCandidate) -> bool;
     /// Final consent and resource check, including the durable deadline.
-    fn authorize(&self, candidate: &RouteCandidate, deadline_ms: u64) -> Result<(), SessionError>;
+    fn authorize(&self, candidate: &RouteCandidate, ticket: &Ticket) -> Result<(), SessionError>;
 }
 
 #[derive(Debug)]
@@ -255,7 +255,7 @@ impl Fenced<'_> {
                 latency_ms: c.latency_ms,
             },
         )?;
-        if let Err(e) = host.runtime.authorize(c, ticket.deadline_ms) {
+        if let Err(e) = host.runtime.authorize(c, &ticket) {
             host.store.record_solver(
                 ticket,
                 Outcome::Stopped,

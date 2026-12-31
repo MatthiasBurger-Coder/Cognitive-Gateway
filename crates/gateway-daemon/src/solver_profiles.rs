@@ -431,3 +431,7 @@ pub fn snapshot(
 }
 
 pub mod host;
+#[cfg(target_os = "linux")]
+pub mod patch;
+#[cfg(target_os = "linux")]
+pub mod qwen;

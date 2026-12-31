@@ -39,6 +39,14 @@ pub struct Ledger {
     pub budget: Budget,
     pub deadline_ms: u64,
     pub attempts: Vec<Attempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+}
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Writing(ContentDigest),
+    Reading(ContentDigest),
+    ReadBack(ContentDigest),
 }
 pub struct Work<'a> {
     pub session: &'a FencedSession,
@@ -59,6 +67,14 @@ pub struct Ticket {
     ordinal: u8,
     request: ContentDigest,
     pub deadline_ms: u64,
+}
+impl Ticket {
+    pub fn ordinal(&self) -> u8 {
+        self.ordinal
+    }
+    pub fn request(&self) -> &ContentDigest {
+        &self.request
+    }
 }
 
 fn key(work: &Work<'_>) -> Result<String, SessionError> {
@@ -99,6 +115,7 @@ impl PostgresSessionStore {
             budget: r.budget.clone(),
             deadline_ms: 0,
             attempts: vec![],
+            effect: None,
         };
         self.store
             .transact_locked(&name, &initial, |ledger, tx, _| {
@@ -236,5 +253,83 @@ impl PostgresSessionStore {
 impl PostgresSessionStore {
     pub(crate) fn solver_store(&self) -> &CognitiveStore {
         &self.store
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PostgresSessionStore {
+    pub(crate) fn claim_patch(
+        &self,
+        work: &Work<'_>,
+        proposal: &ContentDigest,
+    ) -> Result<(), SessionError> {
+        let name = key(work)?;
+        self.store
+            .transact_locked(&name, &None::<Ledger>, |state, tx, _| {
+                let ledger = state.as_mut().ok_or(SessionError::Unavailable)?;
+                match ledger.effect {
+                    Some(Effect::ReadBack(_)) => return Err(SessionError::Duplicate),
+                    Some(_) => return Err(SessionError::OutcomeUnknown),
+                    None => {}
+                }
+                if ledger
+                    .attempts
+                    .last()
+                    .is_none_or(|a| a.outcome != Outcome::Proposal)
+                {
+                    return Err(SessionError::InvalidState);
+                }
+                let sql = "SELECT payload,digest,
+                         floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+                     FROM cg_cognitive_journals
+                     WHERE scope=$1 AND kind='task-sessions-v2' FOR UPDATE";
+                let row = tx
+                    .query_one(sql, &[&self.store.scope().as_str()])
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+                let journal: Journal = serde_json::from_str(verified_payload(&row)?.0)
+                    .map_err(|_| SessionError::StorageUnavailable)?;
+                journal.validate(self.store.scope(), &self.consent_authority)?;
+                let cp = &work.session.checkpoint;
+                let current =
+                    journal.sessions[journal.index(&cp.owner, &cp.snapshot.session)?].typed()?;
+                let now =
+                    u64::try_from(row.get::<_, i64>(2)).map_err(|_| SessionError::InvalidState)?;
+                if current.fence != work.session.fence
+                    || current.checkpoint.snapshot != cp.snapshot
+                    || current.checkpoint.snapshot.state != SessionState::Runnable
+                    || now >= ledger.deadline_ms
+                {
+                    return Err(SessionError::StaleRevision);
+                }
+                ledger.effect = Some(Effect::Writing(proposal.clone()));
+                Ok(())
+            })
+    }
+
+    pub(crate) fn ack_patch(
+        &self,
+        work: &Work<'_>,
+        proposal: &ContentDigest,
+        read: bool,
+    ) -> Result<(), SessionError> {
+        self.store
+            .transact(
+                &key(work)?,
+                &None::<Ledger>,
+                |state| -> Result<(), SessionError> {
+                    let ledger = state.as_mut().ok_or(SessionError::OutcomeUnknown)?;
+                    ledger.effect = Some(match (&ledger.effect, read) {
+                        (Some(Effect::Writing(p)), false) if p == proposal => {
+                            Effect::Reading(p.clone())
+                        }
+                        (Some(Effect::Reading(p)), true) if p == proposal => {
+                            Effect::ReadBack(p.clone())
+                        }
+                        _ => return Err(SessionError::OutcomeUnknown),
+                    });
+                    Ok(())
+                },
+            )
+            .map_err(|_| SessionError::OutcomeUnknown)
     }
 }

@@ -41,9 +41,14 @@ impl Runtime for Handler {
     fn registered(&self, c: &RouteCandidate) -> bool {
         c.id == "built-in"
     }
-    fn authorize(&self, c: &RouteCandidate, deadline: u64) -> Result<(), SessionError> {
+    fn authorize(
+        &self,
+        c: &RouteCandidate,
+        ticket: &crate::session_store::solver::Ticket,
+    ) -> Result<(), SessionError> {
         assert_eq!(c.id, "built-in");
-        assert!(deadline > 0);
+        assert!(ticket.deadline_ms > 0);
+        assert_eq!(ticket.ordinal(), 1);
         Ok(())
     }
 }
@@ -152,4 +157,174 @@ fn solver_host_uses_one_fenced_handler_and_no_preview_effect() {
             .len(),
         1
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
+    use crate::{
+        development::Checkout,
+        session_store::solver::{Budget, Effect, Outcome, Reservation},
+        solver_profiles::patch::*,
+    };
+    use gateway_domain::ContentDigest;
+    use std::{fs, os::unix::fs::symlink};
+    struct Grant(Cell<bool>);
+    impl ReleaseAuthority for Grant {
+        fn validate(&self, _: &Work<'_>, _: &ContentDigest) -> Result<(), SessionError> {
+            if self.0.get() {
+                Ok(())
+            } else {
+                Err(SessionError::AuthorityDenied)
+            }
+        }
+    }
+    let Some(store) = repository() else { return };
+    let root = std::env::temp_dir().join(store.solver_store().scope().as_str());
+    fs::create_dir(&root).unwrap();
+    let checkout = Checkout {
+        root: root.clone(),
+        git: "/usr/bin/git".into(),
+    };
+    checkout.read(&["init", "-q"]).unwrap();
+    let path = root.join("code.rs");
+    fs::write(&path, "old").unwrap();
+    checkout.read(&["add", "--", "code.rs"]).unwrap();
+    checkout
+        .read(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ])
+        .unwrap();
+    let base = String::from_utf8(checkout.read(&["rev-parse", "HEAD"]).unwrap())
+        .unwrap()
+        .trim()
+        .to_owned();
+    let session = store
+        .create(&CommandId::new("edit").unwrap(), checkpoint(&store, "edit"))
+        .unwrap();
+    let step = PlanStepId::new("step").unwrap();
+    let revision = context_content_digest(base.as_bytes());
+    let work = Work {
+        session: &session,
+        step: &step,
+        base: &revision,
+    };
+    let request = context_content_digest(b"frozen");
+    let before = context_content_digest(b"old");
+    let after = context_content_digest(b"new");
+    for path in [
+        "../escape",
+        "/absolute",
+        "sub/./file",
+        "sub//file",
+        ".git/config",
+        "dir\\file",
+    ] {
+        assert!(
+            Challenge::new(
+                &work,
+                base.clone(),
+                1,
+                &request,
+                [(path.into(), before.clone())].into()
+            )
+            .is_err()
+        );
+    }
+    let challenge = Challenge::new(
+        &work,
+        base.clone(),
+        1,
+        &request,
+        [("code.rs".into(), before.clone())].into(),
+    )
+    .unwrap();
+    let mut json = serde_json::json!({"schema":"patch/v1","binding":challenge.binding,"base":base,
+        "edits":[{"path":"code.rs","before":before,"after":after,"content":"new"}]});
+    let raw = serde_json::to_vec(&json).unwrap();
+    let patch = challenge.parse(&raw).unwrap();
+    json["edits"][0]["content"] = "unbound".into();
+    assert!(
+        challenge
+            .parse(&serde_json::to_vec(&json).unwrap())
+            .is_err()
+    );
+    let grant = Grant(Cell::new(false));
+    let ticket = store
+        .reserve_solver(
+            &work,
+            Reservation {
+                candidate: "local-a",
+                cost: 0,
+                latency_ms: 100,
+                request,
+                budget: Budget {
+                    attempts: 1,
+                    cost: 0,
+                    unit: "microcredits".into(),
+                    latency_ms: 30000,
+                },
+            },
+        )
+        .unwrap();
+    let report = RouteAttemptReport {
+        model: fixtures::candidate("local-a", CognitiveRoute::LocalSlm).model,
+        outcome: RouteAttemptOutcome::Success,
+        output_reference: Some(ReferenceId::new(patch.digest().as_str()).unwrap()),
+        cost_unit: "microcredits".into(),
+        cost: 0,
+        latency_ms: 10,
+    };
+    store
+        .record_solver(
+            ticket,
+            Outcome::Proposal,
+            context_content_digest(&serde_json::to_vec(&report).unwrap()),
+        )
+        .unwrap();
+    let release = Release {
+        work,
+        store: &store,
+        checkout: &checkout,
+        authority: &grant,
+        allowed: challenge.allowed,
+    };
+    assert_eq!(
+        release.apply(&raw, &report).unwrap_err(),
+        SessionError::AuthorityDenied
+    );
+    grant.0.set(true);
+    fs::write(&path, "other").unwrap();
+    assert_eq!(
+        release.apply(&raw, &report).unwrap_err(),
+        SessionError::StaleRevision
+    );
+    let sibling = root.join("sibling");
+    fs::write(&sibling, "old").unwrap();
+    fs::remove_file(&path).unwrap();
+    symlink(&sibling, &path).unwrap();
+    assert!(release.apply(&raw, &report).is_err());
+    assert_eq!(fs::read(&sibling).unwrap(), b"old");
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "old").unwrap();
+    let result = release.apply(&raw, &report).unwrap();
+    assert_eq!(result.paths["code.rs"], after);
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(
+        store.solver_history(&release.work).unwrap().unwrap().effect,
+        Some(Effect::ReadBack(patch.digest()))
+    );
+    fs::write(&path, "old").unwrap();
+    assert_eq!(
+        release.apply(&raw, &report).unwrap_err(),
+        SessionError::Duplicate
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    fs::remove_dir_all(&root).unwrap();
 }
