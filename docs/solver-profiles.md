@@ -92,7 +92,8 @@ Preview invokes the CG-26 resolver without preparing or reserving an
 attempt. Execution requires fresh compilation and an acknowledged durable
 reservation. The runtime must check the actual identity under the resource
 claim and revalidate consent immediately before release. It may permit
-fallback only for a rejected proposal with proof of no effect. A successful
+fallback only for a rejected proposal or confirmed out-of-memory failure with proof
+of no effect. An unclassified model failure or missing attestation stops the task. A successful
 route indicates a proposal. Development verification is a separate step.
 
 The [Linux patch adapter](../crates/gateway-daemon/src/solver_profiles/patch.rs)

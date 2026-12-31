@@ -550,9 +550,13 @@ fn task_pin_is_strict_and_preview_has_no_runner() {
     assert_eq!(runtime.model_calls.get(), 0);
 }
 #[test]
-fn solver_retry_requires_rejected_proposal_and_fresh_preparation() {
-    struct Host(Runtime, bool);
+fn solver_retry_requires_matching_no_effect_evidence_and_fresh_preparation() {
+    use solver::SafeFailure::{InvalidProposal, OutOfMemory};
+    struct Host(Runtime, bool, Option<solver::SafeFailure>);
     impl InvocationRouteRuntime for Host {
+        fn solver_failure(&self, _: &RouteAttemptReport) -> Option<solver::SafeFailure> {
+            self.2
+        }
         fn prepare(
             &self,
             r: &CognitiveRouteRequest,
@@ -575,8 +579,15 @@ fn solver_retry_requires_rejected_proposal_and_fresh_preparation() {
             report
         }
     }
-    for recoverable in [true, false] {
-        let host = Host(Runtime::new(), recoverable);
+    for (invalid, evidence, recoverable) in [
+        (true, Some(InvalidProposal), true),
+        (false, Some(OutOfMemory), true),
+        (true, None, false),
+        (false, None, false),
+        (false, Some(InvalidProposal), false),
+        (true, Some(OutOfMemory), false),
+    ] {
+        let host = Host(Runtime::new(), invalid, evidence);
         let r = host.0.request();
         let s = execution_snapshot(&r);
         let result = solver::Task::prepare(r, s, selection(false), admitted())

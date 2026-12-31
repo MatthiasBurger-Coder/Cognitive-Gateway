@@ -17,6 +17,7 @@ pub struct Budget {
 pub enum Outcome {
     Reserved,
     RejectedBeforeEffect,
+    OutOfMemoryBeforeEffect,
     Proposal,
     Stopped,
     Unknown,
@@ -185,8 +186,10 @@ impl PostgresSessionStore {
                     if matches!(last.outcome, Outcome::Unknown | Outcome::Reserved) {
                         return Err(SessionError::OutcomeUnknown);
                     }
-                    if last.outcome != Outcome::RejectedBeforeEffect
-                        || ledger.attempts.iter().any(|a| a.candidate == candidate)
+                    if !matches!(
+                        last.outcome,
+                        Outcome::RejectedBeforeEffect | Outcome::OutOfMemoryBeforeEffect
+                    ) || ledger.attempts.iter().any(|a| a.candidate == candidate)
                     {
                         return Err(SessionError::Duplicate);
                     }

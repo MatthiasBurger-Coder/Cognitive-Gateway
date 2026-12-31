@@ -206,11 +206,30 @@ impl Task {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafeFailure {
+    InvalidProposal,
+    OutOfMemory,
+}
+
+impl SafeFailure {
+    pub fn matches(self, report: &RouteAttemptReport) -> bool {
+        report.model.is_some()
+            && report.output_reference.is_none()
+            && matches!(
+                (self, report.outcome),
+                (Self::InvalidProposal, RouteAttemptOutcome::InvalidOutput)
+                    | (Self::OutOfMemory, RouteAttemptOutcome::ModelFailure)
+            )
+    }
+}
+
 struct Guarded<'a>(&'a dyn InvocationRouteRuntime);
 impl InvocationRouteRuntime for Guarded<'_> {
     fn allow_fallback(&self, report: &RouteAttemptReport) -> bool {
-        report.model.is_some()
-            && report.outcome == RouteAttemptOutcome::InvalidOutput
+        self.0
+            .solver_failure(report)
+            .is_some_and(|failure| failure.matches(report))
             && self.0.allow_fallback(report)
     }
     fn prepare(

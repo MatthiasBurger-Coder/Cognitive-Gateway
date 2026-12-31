@@ -1163,6 +1163,15 @@ fn postgres_full_command_ledger_reserves_cancellation_and_archives_replay_keys()
 
 #[test]
 fn solver_reservations_survive_restart_and_hold_unknown_effects() {
+    check_solver_restart(solver::Outcome::RejectedBeforeEffect);
+}
+
+#[test]
+fn solver_oom_holds_budget_and_excludes_failed_candidate_on_restart() {
+    check_solver_restart(solver::Outcome::OutOfMemoryBeforeEffect);
+}
+
+fn check_solver_restart(failure: solver::Outcome) {
     use super::solver::*;
     use gateway_domain::context_content_digest;
     let Some(repo) = repository() else { return };
@@ -1198,12 +1207,8 @@ fn solver_reservations_survive_restart_and_hold_unknown_effects() {
             .unwrap_err(),
         SessionError::OutcomeUnknown
     );
-    repo.record_solver(
-        a,
-        Outcome::RejectedBeforeEffect,
-        context_content_digest(b"schema"),
-    )
-    .unwrap();
+    repo.record_solver(a, failure, context_content_digest(b"failed"))
+        .unwrap();
     assert_eq!(
         restart
             .reserve_solver(&work, reserve("local-a", 4))
@@ -1229,7 +1234,7 @@ fn solver_reservations_survive_restart_and_hold_unknown_effects() {
     );
     let history = repo.solver_history(&work).unwrap().unwrap();
     assert_eq!(history.attempts.len(), 2);
-    assert_eq!(history.attempts[0].outcome, Outcome::RejectedBeforeEffect);
+    assert_eq!(history.attempts[0].outcome, failure);
     assert_eq!(history.attempts[1].ordinal, 2);
     let changed = context_content_digest(b"next");
     repo.append(&owner(), append(&session)).unwrap();

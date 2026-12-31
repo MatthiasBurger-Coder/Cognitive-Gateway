@@ -11,7 +11,7 @@ use gateway_application::{
     model_invocation::PreparedModelInvocation,
     model_routing::{
         InvocationRouteRuntime, InvocationRoutingSnapshot,
-        solver::{Admission, Denial, ResultView, Selection, Task},
+        solver::{Admission, Denial, ResultView, SafeFailure, Selection, Task},
     },
     sessions::{SessionError, SessionJournalPort},
 };
@@ -222,6 +222,7 @@ impl SessionHost<'_> {
             request_digest,
             ticket: RefCell::new(None),
             failure: Cell::new(None),
+            retry: Cell::new(None),
         };
         let result = task.run(&guarded).map_err(Error::Selection)?;
         if let Some(error) = guarded.failure.get() {
@@ -237,6 +238,7 @@ struct Fenced<'a> {
     request_digest: ContentDigest,
     ticket: RefCell<Option<Ticket>>,
     failure: Cell<Option<SessionError>>,
+    retry: Cell<Option<SafeFailure>>,
 }
 
 impl Fenced<'_> {
@@ -324,8 +326,11 @@ impl InvocationRouteRuntime for Fenced<'_> {
         self.ticket.replace(Some(ticket));
         Ok(compiled)
     }
-    fn allow_fallback(&self, report: &RouteAttemptReport) -> bool {
-        self.failure.get().is_none() && self.host.borrow().runtime.allow_fallback(report)
+    fn solver_failure(&self, _: &RouteAttemptReport) -> Option<SafeFailure> {
+        self.retry.get()
+    }
+    fn allow_fallback(&self, _: &RouteAttemptReport) -> bool {
+        self.failure.get().is_none() && self.retry.get().is_some()
     }
     fn attempt(
         &self,
@@ -336,6 +341,7 @@ impl InvocationRouteRuntime for Fenced<'_> {
         let ticket = self.ticket.take().expect("CG-26 prepared this attempt");
         let expected = h.candidate;
         let unit = &h.request.cost_unit;
+        self.retry.set(None);
         let report = host.runtime.attempt(h, p);
         let outcome = if report.model != expected.model
             || report.cost_unit != *unit
@@ -348,13 +354,18 @@ impl InvocationRouteRuntime for Fenced<'_> {
                 RouteAttemptOutcome::Success if report.output_reference.is_some() => {
                     Outcome::Proposal
                 }
-                RouteAttemptOutcome::InvalidOutput
-                    if report.output_reference.is_none()
-                        && host.runtime.allow_fallback(&report) =>
-                {
-                    Outcome::RejectedBeforeEffect
-                }
-                _ => Outcome::Stopped,
+                _ => match host.runtime.solver_failure(&report).filter(|failure| {
+                    failure.matches(&report) && host.runtime.allow_fallback(&report)
+                }) {
+                    Some(reason) => {
+                        self.retry.set(Some(reason));
+                        match reason {
+                            SafeFailure::InvalidProposal => Outcome::RejectedBeforeEffect,
+                            SafeFailure::OutOfMemory => Outcome::OutOfMemoryBeforeEffect,
+                        }
+                    }
+                    None => Outcome::Stopped,
+                },
             }
         };
         let observation =

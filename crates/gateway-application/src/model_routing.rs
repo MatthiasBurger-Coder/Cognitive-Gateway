@@ -155,6 +155,10 @@ pub fn resolve_invocation_route(
 /// A model handoff always contains strictly negotiated contracts and controls;
 /// deterministic/reflex handoffs contain None and MUST NOT call an inference port.
 pub trait InvocationRouteRuntime {
+    /// Only attest when the isolated host has ruled out all effects for this attempt.
+    fn solver_failure(&self, _report: &RouteAttemptReport) -> Option<solver::SafeFailure> {
+        None
+    }
     fn allow_fallback(&self, _report: &RouteAttemptReport) -> bool {
         true
     }
