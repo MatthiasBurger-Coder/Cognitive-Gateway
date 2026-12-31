@@ -8,6 +8,14 @@ use std::io::Read;
 
 fn run() -> Result<bool, &'static str> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let [action, path, digest] = args.as_slice()
+        && action == "probe-codex"
+    {
+        let inventory = solver_profiles::cli::inventory(std::path::Path::new(path), digest)?;
+        println!("{}", serde_json::json!(inventory));
+        return Ok(true);
+    }
     let [action, scope, rest @ ..] = args.as_slice() else {
         return Err("usage: cg-solver-profile ACTION SCOPE [REVISION]");
     };

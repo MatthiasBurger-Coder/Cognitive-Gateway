@@ -430,6 +430,8 @@ pub fn snapshot(
     })
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod cli;
 pub mod host;
 #[cfg(target_os = "linux")]
 pub mod patch;
