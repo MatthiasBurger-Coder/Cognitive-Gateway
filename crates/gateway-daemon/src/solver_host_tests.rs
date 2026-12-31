@@ -1,5 +1,6 @@
 use super::{checkpoint, repository};
 use crate::{
+    native_policy_test_support::{composition, support},
     session_store::solver::Work,
     solver_profiles::{self, Limits, Operation, Origin, host::*},
 };
@@ -18,17 +19,11 @@ use gateway_domain::{PlanStepId, ReferenceId, cognitive_routing::*, context_cont
 use std::cell::Cell;
 
 #[allow(dead_code)]
-#[path = "../../gateway-application/tests/support/composition.rs"]
-mod composition;
-#[allow(dead_code)]
 #[path = "../../gateway-application/tests/support/context_fixture.rs"]
 mod context_fixture;
 #[allow(dead_code)]
 #[path = "../../../tests/fixtures/model-routing-v1/support.rs"]
 mod fixtures;
-#[allow(dead_code)]
-#[path = "../../gateway-application/tests/support/mod.rs"]
-mod support;
 
 struct Handler(context_fixture::Fixture, Cell<usize>);
 impl Runtime for Handler {
