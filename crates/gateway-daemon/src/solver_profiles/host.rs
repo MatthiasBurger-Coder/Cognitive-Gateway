@@ -423,3 +423,53 @@ impl InvocationRouteRuntime for Fenced<'_> {
         report
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/solver_fixture.rs"]
+pub(crate) mod observations;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../../tests/fixtures/model-routing-v1/support.rs"]
+pub(crate) mod routes;
+
+#[test]
+fn solver_cli_identity_requires_external_route_and_matching_runtime_and_executable() {
+    let mut route = routes::candidate("cloud", CognitiveRoute::StrongLlm);
+    let mut identity = observations::identity();
+    identity.candidate = ReferenceId::new("cloud").unwrap();
+    identity.provenance.model = routes::contracts::pin("model");
+    identity.provenance.runtime = routes::contracts::pin("adapter");
+    identity.provenance.quantization = gateway_domain::NonEmptyText::new("q4").unwrap();
+    let executable = context_content_digest(b"observed executable");
+    let pin = Candidate {
+        id: route.id.clone(),
+        context_tokens: identity.context_tokens,
+        binding: Binding::CodexCli {
+            provider: "openai".into(),
+            model: "model".into(),
+            executable_sha256: executable.as_str().into(),
+            secret_ref: 1,
+        },
+    };
+    assert!(!matches_identity(&pin, &route, &identity));
+    identity.runner = Runner::Cli {
+        executable,
+        version: ReferenceId::new("v1").unwrap(),
+        provider: ReferenceId::new("openai").unwrap(),
+        model: ReferenceId::new("model").unwrap(),
+        authenticated_identity: context_content_digest(b"synthetic identity"),
+    };
+    assert!(matches_identity(&pin, &route, &identity));
+    route.privacy = PrivacyBoundary::OnDevice;
+    assert!(!matches_identity(&pin, &route, &identity));
+    route.privacy = PrivacyBoundary::External;
+    let mut other = identity.clone();
+    if let Runner::Cli { executable, .. } = &mut other.runner {
+        *executable = context_content_digest(b"changed executable");
+    }
+    assert!(!matches_identity(&pin, &route, &other));
+    route.model.as_mut().unwrap().runtime_version = "drift".into();
+    assert!(!matches_identity(&pin, &route, &identity));
+    route.model = None;
+    assert!(!matches_identity(&pin, &route, &identity));
+}

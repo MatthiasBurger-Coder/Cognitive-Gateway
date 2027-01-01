@@ -208,6 +208,11 @@ class SharedSessions(SessionFixture, unittest.TestCase):
         selection = {'schema': 'solver-selection/v1', 'mode': 'auto', 'preview': True}
         preview = self.mutate('continue', started, 'preview', solver_selection=selection)
         self.assertEqual(self.cli(preview)['status'], 'error')
+        wrong = self.mutate('continue', started, 'wrong-profile', solver_selection=selection)
+        wrong['execution']['execution_profile'] = 'NORMAL_PATH'
+        self.assertEqual(self.cli(wrong)['diagnostics'], [{'code': 'CG_INVALID_INPUT'}])
+        reused = self.mutate('continue', started, 'start', solver_selection=selection)
+        self.assertEqual(self.cli(reused)['diagnostics'], [{'code': 'CG_DUPLICATE_COMMAND'}])
         binary, scope, env = self.activate_solver_fixture()
         self.assertEqual(self.cli(preview)['status'], 'error')
         for origin in ('pi', 'codex'):
@@ -246,6 +251,8 @@ class SharedSessions(SessionFixture, unittest.TestCase):
         self.assertEqual(done['result']['solver']['attempts'], [
             {'ordinal': 1, 'candidate': 'context-artifact', 'observed': None, 'outcome': 'SUCCESS'}])
         self.assertEqual(self.cli(execute)['status'], 'error')
+        terminal = self.mutate('continue', done, 'after-done', solver_selection=selection)
+        self.assertEqual(self.cli(terminal)['diagnostics'], [{'code': 'CG_POLICY_DENIED'}])
         client = self.client()
         try:
             self.assert_result(client, done['result']['session'], 'verified')

@@ -21,9 +21,7 @@ use std::cell::Cell;
 #[allow(dead_code)]
 #[path = "../../gateway-application/tests/support/context_fixture.rs"]
 mod context_fixture;
-#[allow(dead_code)]
-#[path = "../../../tests/fixtures/model-routing-v1/support.rs"]
-mod fixtures;
+use crate::solver_profiles::host::{observations as solver_fixture, routes as fixtures};
 
 struct Handler(context_fixture::Fixture, Cell<usize>);
 impl Runtime for Handler {
@@ -205,9 +203,10 @@ fn patch_case(revoke: bool, race: bool) {
         git: "/usr/bin/git".into(),
     };
     checkout.read(&["init", "-q"]).unwrap();
-    let path = root.join("code.rs");
+    fs::create_dir(root.join("src")).unwrap();
+    let path = root.join("src/code.rs");
     fs::write(&path, "old").unwrap();
-    checkout.read(&["add", "--", "code.rs"]).unwrap();
+    checkout.read(&["add", "--", "src/code.rs"]).unwrap();
     checkout
         .read(&[
             "-c",
@@ -260,13 +259,23 @@ fn patch_case(revoke: bool, race: bool) {
         base.clone(),
         1,
         &request,
-        [("code.rs".into(), before.clone())].into(),
+        [("src/code.rs".into(), before.clone())].into(),
     )
     .unwrap();
     let mut json = serde_json::json!({"schema":"patch/v1","binding":challenge.binding,"base":base,
-        "edits":[{"path":"code.rs","before":before,"after":after,"content":"new"}]});
+        "edits":[{"path":"src/code.rs","before":before,"after":after,"content":"new"}]});
     let raw = serde_json::to_vec(&json).unwrap();
     let patch = challenge.parse(&raw).unwrap();
+    assert!(matches!(
+        challenge.parse(&vec![0; 262145]),
+        Err(SessionError::LimitExceeded)
+    ));
+    let mut wrong_base = json.clone();
+    wrong_base["base"] = "0".repeat(40).into();
+    assert!(matches!(
+        challenge.parse(&serde_json::to_vec(&wrong_base).unwrap()),
+        Err(SessionError::InvalidInput)
+    ));
     json["edits"][0]["content"] = "unbound".into();
     assert!(
         challenge
@@ -391,6 +400,43 @@ fn patch_case(revoke: bool, race: bool) {
         fs::remove_dir_all(&root).unwrap();
         return;
     }
+    let mut forged = report.clone();
+    forged.latency_ms += 1;
+    assert_eq!(
+        release.apply(&raw, &forged).unwrap_err(),
+        SessionError::AuthorityDenied
+    );
+    json["edits"][0]["after"] = serde_json::json!(context_content_digest(b"unbound"));
+    assert_eq!(
+        release
+            .apply(&serde_json::to_vec(&json).unwrap(), &report)
+            .unwrap_err(),
+        SessionError::InvalidInput
+    );
+    let alias = root.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    assert_eq!(
+        release.apply(&raw, &report).unwrap_err(),
+        SessionError::StaleRevision
+    );
+    assert_eq!(fs::read(&alias).unwrap(), b"old");
+    fs::remove_file(alias).unwrap();
+    let real = root.join("real");
+    fs::rename(root.join("src"), &real).unwrap();
+    symlink(&real, root.join("src")).unwrap();
+    assert_eq!(
+        release.apply(&raw, &report).unwrap_err(),
+        SessionError::StaleRevision
+    );
+    assert_eq!(fs::read(real.join("code.rs")).unwrap(), b"old");
+    fs::remove_file(root.join("src")).unwrap();
+    fs::rename(real, root.join("src")).unwrap();
+    fs::write(&path, vec![b'x'; 262145]).unwrap();
+    assert_eq!(
+        release.apply(&raw, &report).unwrap_err(),
+        SessionError::StaleRevision
+    );
+    assert_eq!(fs::metadata(&path).unwrap().len(), 262145);
     fs::write(&path, "other").unwrap();
     assert_eq!(
         release.apply(&raw, &report).unwrap_err(),
@@ -405,7 +451,7 @@ fn patch_case(revoke: bool, race: bool) {
     fs::remove_file(&path).unwrap();
     fs::write(&path, "old").unwrap();
     let result = release.apply(&raw, &report).unwrap();
-    assert_eq!(result.paths["code.rs"], after);
+    assert_eq!(result.paths["src/code.rs"], after);
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(
         store.solver_history(&release.work).unwrap().unwrap().effect,
@@ -419,8 +465,6 @@ fn patch_case(revoke: bool, race: bool) {
     assert_eq!(fs::read(&path).unwrap(), b"old");
     fs::remove_dir_all(&root).unwrap();
 }
-#[path = "../tests/support/solver_fixture.rs"]
-mod solver_fixture;
 
 #[test]
 fn solver_host_rechecks_admission_and_limits_fallback_to_distinct_models() {
