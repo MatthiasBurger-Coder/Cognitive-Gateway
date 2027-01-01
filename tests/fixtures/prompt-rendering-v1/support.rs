@@ -154,6 +154,7 @@ pub fn handoff_for_output(
         .unwrap()
         .unwrap();
     let mut hostile = candidate("malicious");
+    hostile.compatibility = r.compatibility().clone();
     change_pair(
         &mut hostile,
         include_str!("hostile.txt"),

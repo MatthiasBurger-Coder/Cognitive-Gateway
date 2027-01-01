@@ -38,6 +38,65 @@ fn submit(action: &str, p: &Value, ok: bool) -> Value {
     result
 }
 #[test]
+fn operator_errors_are_distinct_from_rejections_and_do_not_echo_inputs() {
+    let check = |args: &[&str], input: &[u8], message: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cg-solver-profile"))
+            .args(args)
+            .env_remove("CG_SOLVER_DATABASE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let reply = child.wait_with_output().unwrap();
+        assert_eq!(reply.status.code(), Some(2));
+        assert!(reply.stdout.is_empty());
+        assert_eq!(String::from_utf8(reply.stderr).unwrap().trim(), message);
+    };
+    check(&[], b"", "usage: cg-solver-profile ACTION SCOPE [REVISION]");
+    check(
+        &["inspect", "solver-test"],
+        b"",
+        "missing CG_SOLVER_DATABASE",
+    );
+    check(
+        &["revoke", "solver-test", "private"],
+        b"",
+        "invalid revision",
+    );
+    check(
+        &["activate", "solver-test"],
+        &vec![b'x'; gateway_daemon::solver_profiles::MAX_BYTES + 1],
+        "profile too large",
+    );
+    check(
+        &["private", "solver-test"],
+        b"",
+        "expected template, validate, activate, inspect, history or revoke",
+    );
+    #[cfg(target_os = "linux")]
+    {
+        check(
+            &["probe-qwen", "65536", "local", "private"],
+            b"",
+            "invalid port",
+        );
+        check(
+            &["probe-qwen", "1", "local", "private"],
+            b"",
+            "invalid digest",
+        );
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    check(
+        &["probe-codex", "/missing/private", "private"],
+        b"",
+        "CLI identity unavailable or confinement failed",
+    );
+}
+
+#[test]
 fn template_is_opt_in() {
     let p = invoke("template", "", None).1;
     assert_eq!(p["enabled"], false);

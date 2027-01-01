@@ -397,21 +397,9 @@ impl LocalApplication {
                 let launcher: &dyn Launcher = self.solver.as_deref().unwrap_or(&local);
                 let plan = launcher.plan(&session).map_err(SessionError::code)?;
                 let origin = plan.limits.origin;
-                let view = plan.run(&store, &session, selection).map_err(|error| {
-                    use crate::solver_profiles::host::Error;
-                    use gateway_application::model_routing::solver::Denial;
-                    match error {
-                        Error::Session(e) => e.code(),
-                        Error::Selection(Denial::PinConflict) => "CG_SOLVER_PIN_CONFLICT",
-                        Error::Selection(Denial::ManualRequired) => "CG_SOLVER_MANUAL_REQUIRED",
-                        Error::Selection(Denial::NoEligibleRoute | Denial::NoHandler) => {
-                            "CG_SOLVER_NO_ELIGIBLE_ROUTE"
-                        }
-                        Error::Selection(Denial::InvalidSelection) => "CG_INVALID_INPUT",
-                        Error::Selection(_) => "CG_UNSUPPORTED_CAPABILITY",
-                        Error::Profile(_) => SessionError::AuthorityDenied.code(),
-                    }
-                })?;
+                let view = plan
+                    .run(&store, &session, selection)
+                    .map_err(solver_error_code)?;
                 if self.solver.is_none() && !view.selection.preview {
                     local
                         .continue_artifact(&coordinator, &session, &at, &view, origin)
@@ -1218,6 +1206,54 @@ fn malformed_evidence_coordinates_never_disclose_which_component_failed() {
         ));
     }
 }
+fn solver_error_code(error: crate::solver_profiles::host::Error) -> &'static str {
+    use crate::solver_profiles::host::Error;
+    use gateway_application::model_routing::solver::Denial;
+    match error {
+        Error::Session(e) => e.code(),
+        Error::Selection(Denial::PinConflict) => "CG_SOLVER_PIN_CONFLICT",
+        Error::Selection(Denial::ManualRequired) => "CG_SOLVER_MANUAL_REQUIRED",
+        Error::Selection(Denial::NoEligibleRoute | Denial::NoHandler) => {
+            "CG_SOLVER_NO_ELIGIBLE_ROUTE"
+        }
+        Error::Selection(Denial::InvalidSelection) => "CG_INVALID_INPUT",
+        Error::Selection(_) => "CG_UNSUPPORTED_CAPABILITY",
+        Error::Profile(_) => SessionError::AuthorityDenied.code(),
+    }
+}
+
+#[test]
+fn solver_denials_preserve_recovery_codes_without_exposing_profile_details() {
+    use crate::solver_profiles::{Denial as Profile, host::Error};
+    use gateway_application::model_routing::solver::Denial;
+    for (reason, code) in [
+        (Denial::PinConflict, "CG_SOLVER_PIN_CONFLICT"),
+        (Denial::ManualRequired, "CG_SOLVER_MANUAL_REQUIRED"),
+        (Denial::NoEligibleRoute, "CG_SOLVER_NO_ELIGIBLE_ROUTE"),
+        (Denial::NoHandler, "CG_SOLVER_NO_ELIGIBLE_ROUTE"),
+        (Denial::InvalidSelection, "CG_INVALID_INPUT"),
+        (Denial::InvalidConfiguration, "CG_UNSUPPORTED_CAPABILITY"),
+    ] {
+        assert_eq!(solver_error_code(Error::Selection(reason)), code);
+    }
+    assert_eq!(
+        solver_error_code(Error::Session(SessionError::StaleRevision)),
+        SessionError::StaleRevision.code()
+    );
+    for denial in [
+        Profile::Budget,
+        Profile::Origin,
+        Profile::Revoked,
+        Profile::Candidate,
+        Profile::Superseded,
+    ] {
+        assert_eq!(
+            solver_error_code(Error::Profile(denial)),
+            SessionError::AuthorityDenied.code()
+        );
+    }
+}
+
 pub mod forensic;
 #[cfg(target_os = "linux")]
 mod solver_evidence;

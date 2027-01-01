@@ -45,9 +45,21 @@ pub fn inventory(path: &Path, expected: &str) -> Result<Inventory, &'static str>
     {
         return Err(DENIED);
     }
+    let result = version_command(&pinned).output().map_err(|_| DENIED)?;
+    if !result.status.success()
+        || path.canonicalize().map_err(|_| DENIED)? != pinned
+        || fingerprint(&pinned)? != expected
+    {
+        return Err(DENIED);
+    }
+    parse_inventory(&result.stdout, expected)
+}
+
+fn version_command(pinned: &Path) -> Command {
     // A private PID namespace contains descendants. The process sees only
     // this binary, system libraries and a fresh scratch directory.
-    let result = Command::new("/usr/bin/timeout")
+    let mut command = Command::new("/usr/bin/timeout");
+    command
         .current_dir("/")
         .env_clear()
         .stdin(Stdio::null())
@@ -74,7 +86,7 @@ pub fn inventory(path: &Path, expected: &str) -> Result<Inventory, &'static str>
             "/lib64",
             "--ro-bind",
         ])
-        .arg(&pinned)
+        .arg(pinned)
         .args([
             "/bin/codex",
             "--tmpfs",
@@ -90,23 +102,21 @@ pub fn inventory(path: &Path, expected: &str) -> Result<Inventory, &'static str>
             "--",
             "/bin/codex",
             "--version",
-        ])
-        .output()
-        .map_err(|_| DENIED)?;
-    if !result.status.success()
-        || path.canonicalize().map_err(|_| DENIED)? != pinned
-        || fingerprint(&pinned)? != expected
-    {
-        return Err(DENIED);
-    }
-    let version = std::str::from_utf8(&result.stdout)
+        ]);
+    command
+}
+
+fn parse_inventory(stdout: &[u8], expected: &str) -> Result<Inventory, &'static str> {
+    let version = std::str::from_utf8(stdout)
         .map_err(|_| DENIED)?
         .trim()
         .strip_prefix("codex-cli ")
         .ok_or(DENIED)?;
     if version.len() > 32
         || version.split('.').count() != 3
-        || !version.split('.').all(|s| s.parse::<u32>().is_ok())
+        || !version
+            .split('.')
+            .all(|s| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok())
     {
         return Err(DENIED);
     }
@@ -115,4 +125,47 @@ pub fn inventory(path: &Path, expected: &str) -> Result<Inventory, &'static str>
         version: version.into(),
         status: "provider_and_model_unverified",
     })
+}
+
+#[test]
+fn solver_inventory_requires_immutable_pin_and_read_only_namespace() {
+    let path = Path::new("/usr/bin/true");
+    let digest = fingerprint(&path.canonicalize().unwrap()).unwrap();
+    assert_eq!(digest.len(), 64);
+    assert_eq!(inventory(path, &digest).unwrap_err(), DENIED);
+    assert_eq!(inventory(Path::new("codex"), &digest).unwrap_err(), DENIED);
+    assert_eq!(
+        inventory(Path::new("/missing/codex"), "bad").unwrap_err(),
+        DENIED
+    );
+    assert_eq!(fingerprint(Path::new("/tmp")).unwrap_err(), DENIED);
+    let command = version_command(path);
+    let args: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert_eq!(command.get_program(), "/usr/bin/timeout");
+    assert!(args.contains(&"--unshare-all"));
+    assert!(args.windows(2).any(|p| p == ["--cap-drop", "ALL"]));
+    assert!(
+        args.windows(3)
+            .any(|p| p == ["--ro-bind", "/usr/bin/true", "/bin/codex"])
+    );
+    assert!(args.ends_with(&["--", "/bin/codex", "--version"]));
+    assert!(!args.contains(&"--share-net"));
+    let receipt = parse_inventory(b"codex-cli 0.180.0\n", &digest).unwrap();
+    assert_eq!(receipt.status, "provider_and_model_unverified");
+    assert_eq!(receipt.version, "0.180.0");
+    assert_eq!(receipt.executable_sha256, digest);
+    for invalid in [
+        "other 1.2.3",
+        "codex-cli +1.0.0",
+        "codex-cli 1.0",
+        "codex-cli 1.0.0 extra",
+    ] {
+        assert_eq!(
+            parse_inventory(invalid.as_bytes(), &digest).unwrap_err(),
+            DENIED
+        );
+    }
 }

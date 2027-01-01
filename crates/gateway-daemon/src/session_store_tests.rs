@@ -1531,5 +1531,8 @@ fn check_solver_restart(failure: solver::Outcome) {
         SessionError::StaleRevision
     );
 }
+#[cfg(target_os = "linux")]
+#[path = "solver_evidence_tests.rs"]
+mod solver_evidence_tests;
 #[path = "solver_host_tests.rs"]
 mod solver_host;

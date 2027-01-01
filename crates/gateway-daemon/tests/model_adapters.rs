@@ -37,6 +37,12 @@ impl InvocationAdmissionPort for Host {
     }
 }
 struct Counter;
+#[cfg(target_os = "linux")]
+#[path = "support/solver_fixture.rs"]
+mod solver_fixture;
+#[cfg(target_os = "linux")]
+#[path = "support/solver_qwen.rs"]
+mod solver_qwen;
 impl TokenizerPort for Counter {
     fn count(&self, r: &TokenCountRequest<'_>) -> Result<TokenCountResult, RenderDiagnostic> {
         Ok(TokenCountResult {
@@ -66,7 +72,19 @@ fn fixture_with_model(
     edit: impl FnOnce(&mut ModelInvocationData, &mut ModelProviderData),
     model: Option<(ResolvedReference<ReferenceId>, u32)>,
 ) -> (InvocationIr, RenderedInvocationIr, AttemptBinding) {
+    fixture_with_counter(kind, edit, model, &Counter, false)
+}
+fn fixture_with_counter(
+    kind: AdapterKind,
+    edit: impl FnOnce(&mut ModelInvocationData, &mut ModelProviderData),
+    model: Option<(ResolvedReference<ReferenceId>, u32)>,
+    counter: &dyn TokenizerPort,
+    patch: bool,
+) -> (InvocationIr, RenderedInvocationIr, AttemptBinding) {
     let mut output = support::model::output();
+    if patch {
+        output.schema.id = id("patch-v1");
+    }
     output.shape = gateway_domain::semantic_output::OutputType::Object {
         fields: BTreeMap::from([(
             "message".to_string(),
@@ -76,7 +94,9 @@ fn fixture_with_model(
             },
         )]),
     };
-    let h = support::handoff_for_output(support::examples::task(), output.clone());
+    let mut task = serde_json::to_value(support::examples::task()).unwrap();
+    task["output_contract"]["schema"] = json!(output.schema);
+    let h = support::handoff_for_output(serde_json::from_value(task).unwrap(), output.clone());
     let mut d = support::model::invocation_data();
     d.output = output.clone();
     d.task = serde_json::from_value(h.to_value()["bindings"]["task"].clone()).unwrap();
@@ -135,6 +155,7 @@ fn fixture_with_model(
     .unwrap();
     let mut c = support::model::capability_data();
     c.context_limit = 100_000;
+    c.output_contracts = BTreeMap::from([(output.schema.id.clone(), output.schema)]);
     c.structured_output_modes.insert(StructuredOutputMode::Json);
     if let Some((model, limit)) = model {
         c.model = model;
@@ -152,13 +173,17 @@ fn fixture_with_model(
         schema_version: SchemaVersion::V1,
         model: p.capability().data().model.clone(),
         generation_profile: d.generation.content_digest(),
-        tokenizer: id("utf8-byte-upper-bound"),
+        tokenizer: id(if patch {
+            "fixture-whitespace"
+        } else {
+            "utf8-byte-upper-bound"
+        }),
         tokenizer_version: id("1"),
         renderer: renderer.identity().0,
         template_version: renderer.identity().1,
     };
     let ir = admit_invocation_ir(SchemaVersion::V1, h, p, tools, &Host).unwrap();
-    let rendered = render_invocation_ir(&ir, &Host, profile, &renderer, &Counter).unwrap();
+    let rendered = render_invocation_ir(&ir, &Host, profile, &renderer, counter).unwrap();
     let binding = AttemptBinding {
         schema_version: SchemaVersion::V1,
         attempt: 1,

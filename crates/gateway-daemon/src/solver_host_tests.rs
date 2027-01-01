@@ -419,3 +419,227 @@ fn patch_case(revoke: bool, race: bool) {
     assert_eq!(fs::read(&path).unwrap(), b"old");
     fs::remove_dir_all(&root).unwrap();
 }
+#[path = "../tests/support/solver_fixture.rs"]
+mod solver_fixture;
+
+#[test]
+fn solver_host_rechecks_admission_and_limits_fallback_to_distinct_models() {
+    use crate::session_store::solver::Outcome;
+    use gateway_application::invocation_qualification::solver::{Identity, Registry, Runner};
+    use gateway_application::model_routing::solver::SafeFailure;
+    use gateway_domain::{ContentDigest, NonEmptyText};
+    use solver_fixture::{identity, observation, qualify_test};
+
+    struct Models {
+        fixture: context_fixture::Fixture,
+        ids: [Identity; 2],
+        calls: Cell<u8>,
+        failure: SafeFailure,
+        deny: bool,
+    }
+    impl Runtime for Models {
+        fn now_seconds(&self) -> u64 {
+            101
+        }
+        fn observe(&self, c: &RouteCandidate) -> Result<Observation, Reason> {
+            Ok(observation(
+                self.ids
+                    .iter()
+                    .find(|i| i.candidate.as_str() == c.id)
+                    .unwrap(),
+            ))
+        }
+        fn registered(&self, _: &RouteCandidate) -> bool {
+            false
+        }
+        fn authorize(
+            &self,
+            _: &RouteCandidate,
+            ticket: &crate::session_store::solver::Ticket,
+        ) -> Result<(), SessionError> {
+            assert_eq!(ticket.ordinal(), self.calls.get() + 1);
+            if self.deny {
+                Err(SessionError::AuthorityDenied)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl InvocationRouteRuntime for Models {
+        fn prepare(
+            &self,
+            _: &CognitiveRouteRequest,
+            _: &RouteCandidate,
+        ) -> Result<CompiledStep, ContextApplicationError> {
+            self.fixture.compile()
+        }
+        fn solver_failure(&self, _: &RouteAttemptReport) -> Option<SafeFailure> {
+            Some(self.failure)
+        }
+        fn allow_fallback(&self, _: &RouteAttemptReport) -> bool {
+            true
+        }
+        fn attempt(
+            &self,
+            h: RouteHandoff<'_>,
+            model: Option<&PreparedModelInvocation>,
+        ) -> RouteAttemptReport {
+            assert!(model.is_some());
+            self.calls.set(self.calls.get() + 1);
+            let accepted = h.candidate.id == "local-b";
+            RouteAttemptReport {
+                model: h.candidate.model.clone(),
+                cost_unit: h.request.cost_unit.clone(),
+                cost: 0,
+                latency_ms: 1,
+                output_reference: accepted.then(|| ReferenceId::new("proposal").unwrap()),
+                outcome: if accepted {
+                    RouteAttemptOutcome::Success
+                } else if self.failure == SafeFailure::OutOfMemory {
+                    RouteAttemptOutcome::ModelFailure
+                } else {
+                    RouteAttemptOutcome::InvalidOutput
+                },
+            }
+        }
+    }
+    let Some(store) = repository() else { return };
+    let scope = store.solver_store().scope();
+    let mut profile = solver_profiles::template(scope.as_str());
+    profile["enabled"] = true.into();
+    profile["fallback"] = true.into();
+    profile["attempts"] = 2.into();
+    let names = ["local-a", "local-b"];
+    profile["candidates"]=names.map(|name|serde_json::json!({
+        "id":name,"context_tokens":10240,"binding":{"kind":"local","family":"qwen3","variant":"1.7b","runtime":"adapter","quantization":"q4","memory_mib":2048,"artifact_sha256":"a".repeat(64)}
+    })).into();
+    let saved = solver_profiles::manage(
+        store.solver_store(),
+        Operation::Activate(&serde_json::to_vec(&profile).unwrap()),
+    )
+    .unwrap();
+    assert!(saved.accepted);
+    let digest = ContentDigest::new(saved.result["digest"].as_str().unwrap()).unwrap();
+    let ids = names.map(|name| {
+        let mut i = identity();
+        i.candidate = ReferenceId::new(name).unwrap();
+        i.profile = digest.clone();
+        let p = &mut i.provenance;
+        p.model = fixtures::contracts::pin("model");
+        p.runtime = fixtures::contracts::pin("adapter");
+        p.quantization = NonEmptyText::new("q4").unwrap();
+        for r in [
+            &mut p.model,
+            &mut p.runtime,
+            &mut p.tokenizer,
+            &mut p.renderer,
+            &mut p.dataset,
+        ] {
+            r.scope = scope.clone();
+        }
+        i.runner = Runner::Local {
+            artifact: p.model.digest.clone(),
+            variant: ReferenceId::new("1.7b").unwrap(),
+        };
+        i
+    });
+    let limits = Limits {
+        origin: Origin::Codex,
+        candidates: names.map(str::to_owned).into(),
+        allow_external: false,
+        attempts: 2,
+        spend_micros: 0,
+        timeout_seconds: 10,
+    };
+    let step = PlanStepId::new("step").unwrap();
+    let base = context_content_digest(b"base");
+    for id in ["oom", "invalid", "manual", "deny"] {
+        let session = store
+            .create(&CommandId::new(id).unwrap(), checkpoint(&store, id))
+            .unwrap();
+        let work = || Work {
+            session: &session,
+            step: &step,
+            base: &base,
+        };
+        let runtime = Models {
+            fixture: context_fixture::Fixture::new(),
+            ids: ids.clone(),
+            calls: Cell::new(0),
+            failure: if id == "oom" {
+                SafeFailure::OutOfMemory
+            } else {
+                SafeFailure::InvalidProposal
+            },
+            deny: id == "deny",
+        };
+        let mut registry =
+            Registry::publish(scope, &digest, ids.each_ref().map(qualify_test)).unwrap();
+        let mut request = fixtures::request();
+        request.max_latency_ms = 10000;
+        request.output_contract = runtime.fixture.compile().unwrap().output_contract().clone();
+        let mut snapshot = fixtures::snapshot();
+        for route in &mut snapshot.routes.candidates {
+            route.cost = 0;
+            route.output_contracts = vec![request.output_contract.clone()];
+        }
+        let mut run = |preview| {
+            SessionHost {
+                worktree: base.clone(),
+                trace_expires_ms: 0,
+                store: &store,
+                work: work(),
+                limits: &limits,
+                registry: Some(&mut registry),
+                runtime: &runtime,
+            }
+            .route(
+                request.clone(),
+                snapshot.clone(),
+                Selection {
+                    schema: Schema::V1,
+                    preview,
+                    mode: if id == "manual" {
+                        Mode::Manual {
+                            candidate_id: ids[1].candidate.clone(),
+                        }
+                    } else {
+                        Mode::Auto
+                    },
+                },
+            )
+        };
+        assert_eq!(
+            run(true).unwrap().unwrap().projection()["selected"],
+            if id == "manual" { "local-b" } else { "local-a" }
+        );
+        assert_eq!(runtime.calls.get(), 0);
+        let result = run(false);
+        let ledger = store.solver_history(&work()).unwrap().unwrap();
+        if id == "deny" {
+            assert!(matches!(
+                result,
+                Err(Error::Session(SessionError::AuthorityDenied))
+            ));
+            assert_eq!(runtime.calls.get(), 0);
+            assert_eq!(ledger.attempts[0].outcome, Outcome::Stopped);
+            continue;
+        }
+        let view = result.unwrap().unwrap().projection();
+        assert_eq!(view["routing"], "SUCCESS", "{view}");
+        assert_eq!(runtime.calls.get(), if id == "manual" { 1 } else { 2 });
+        assert_eq!(ledger.attempts.len(), usize::from(runtime.calls.get()));
+        assert_eq!(ledger.attempts.last().unwrap().outcome, Outcome::Proposal);
+        if id != "manual" {
+            assert_eq!(
+                ledger.attempts[0].outcome,
+                if id == "oom" {
+                    Outcome::OutOfMemoryBeforeEffect
+                } else {
+                    Outcome::RejectedBeforeEffect
+                }
+            );
+            assert_ne!(ledger.attempts[0].candidate, ledger.attempts[1].candidate);
+        }
+    }
+}
