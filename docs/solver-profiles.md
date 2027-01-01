@@ -59,6 +59,21 @@ client home. It checks refusal of the manual pin, preview parity with the CLI,
 one deterministic attempt after consent and verified evidence on reconnect.
 It starts no inference turn and does not qualify a model-backed proposal.
 
+### Installed Pi check
+
+Use the same binaries and the direct installed Pi executable. The test
+extension runs only in the temporary Pi home with offline mode enabled.
+It sends fixture requests through `cg-local` on session start. The test
+checks preview parity, a pin conflict, exactly one automatic attempt and
+the verified result from a separate process. This tests Pi extension
+execution without a prompt or provider account.
+
+```sh
+CG_QUALIFICATION_BIN_DIR="$PWD/target/debug" \
+  python3 tests/scripts/cognitive-test-host.py -- \
+  python3 tests/scripts/qualify-installed-pi-solver.py --pi /absolute/path/to/pi
+```
+
 ## Operator profile
 
 Build on native Linux with `cargo build --locked -p gateway-daemon --bin cg-solver-profile`.
