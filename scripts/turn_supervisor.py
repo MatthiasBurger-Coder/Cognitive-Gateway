@@ -101,6 +101,26 @@ def pi_reply(text):
     return b"data: " + encode(frame) + b"\n\ndata: [DONE]\n\n"
 
 
+# Compare JSON types exactly (Python equality treats true and 1 as equal).
+CODEX_TITLE_FORMAT = encode({
+    "type": "json_schema", "name": "codex_output_schema", "strict": True,
+    "schema": {"type": "object", "required": ["title"], "additionalProperties": False,
+               "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 36}}},
+})
+
+
+def codex_title_request(headers, body):
+    """Recognize only the tool-free title request observed in Codex 0.180.0."""
+    key = "x-codex-turn-metadata"
+    values = headers.get_all(key, [])
+    if len(values) != 1 or body.get("client_metadata", {}).get(key) != values[0]:
+        return False
+    metadata = json.loads(values[0])
+    return (metadata.get("thread_source") == "thread_title"
+            and body.get("tools") == []
+            and encode(body.get("text", {}).get("format")) == CODEX_TITLE_FORMAT)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -123,6 +143,10 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = "text/event-stream"
             else:
                 require(self.path == turn.path + "/v1/responses", "invalid_route")
+                if turn.solved and codex_title_request(self.headers, body):
+                    # Deny auxiliary work without attributing it to the completed answer.
+                    self.send_error(403)
+                    return
                 content = codex_reply(turn.solve(body))
                 content_type = "text/event-stream"
         except Exception as error:

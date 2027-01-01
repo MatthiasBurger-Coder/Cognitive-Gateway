@@ -27,8 +27,9 @@ that a check ran or that a recommendation was used.
 In an isolated Codex 0.180.0 display probe, the interactive terminal
 showed the synthetic message once. Neither `codex exec` nor its JSON
 stream showed it. The probe supplied the field through a test launcher.
-With and without the field, the question pilot rejected a second provider
-request after the first answer. This checks rendering only. Interactive
+With and without the field, the question pilot rejected a subsequent
+title request and retained the completed answer. This checks rendering
+and request handling in isolation. Interactive
 sessions still need end-to-end qualification.
 
 Start Codex with `CG_CODEX_SUMMARY=0` to hide the extra status. Unset it

@@ -95,6 +95,13 @@ Retrying the same turn ID adds no summary. An identical new question
 gets its own line. Rendering runs once at host completion, outside the
 provider request and tool handling.
 
+Codex 0.180.0 can request a thread title after the answer. The host
+returns HTTP 403 without calling the solver or changing the completed
+turn when the metadata header and body agree on `thread_title`, the
+tools list is empty and the response format matches the observed title
+schema. This exception only affects attribution of the denial. A second
+ordinary request still fails the turn. No title is generated.
+
 To check the display, run the installed test below with
 `Turns.test_questions_and_failures` and observe standard error. Compare
 the hit, required outage, dispatch failure and no-match lines with the
