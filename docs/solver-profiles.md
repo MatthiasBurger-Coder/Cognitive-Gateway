@@ -109,6 +109,28 @@ resident models or lost residency prevents use of the CPU path. Use the
 existing bounded invocation transport for proposals. The output contract ID
 is `patch-v1` and the payload schema is `patch/v1`.
 
+### Reproduce the offline CPU check
+
+Use native Linux with Bubblewrap, the service's Python dependencies and
+an existing Qwen3 1.7B Ollama model directory. Provide a trusted Ollama
+installation root containing `bin/ollama` and `lib`. Supply the independently
+approved source manifest SHA-256 for the local tag.
+
+```sh
+cargo build --locked --offline -p gateway-daemon --bin cg-solver-profile
+python3 -IB tests/local-model/qualify_solver_cpu.py \
+  --models "$OLLAMA_MODELS" --ollama-home "$OLLAMA_HOME" \
+  --manifest-sha256 "$EXPECTED_SOURCE_SHA256"
+```
+
+The [test](../tests/local-model/qualify_solver_cpu.py) mounts only the
+selected manifest and its verified layers from the model store. It uses
+a disposable registry and a fresh credential inside a network namespace
+with only loopback. It checks the reference suite, correct and incorrect
+snapshot pins and an authenticated synthetic patch. The fixture fixes the
+expected hashes and leaves the replacement text to the model. The test
+does not edit a checkout or activate an operator profile.
+
 ## Check a local Codex executable
 
 On Linux x86-64 use a trusted installation of Codex with a SHA-256 pin
