@@ -1,4 +1,8 @@
 """Installed client, real Turns owner and independent text-only solver counter."""
+from contextlib import redirect_stderr
+from http.client import HTTPConnection
+from http.server import HTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -6,13 +10,54 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from client_activation import Drift, Launch, activate, install, pins
-from turn_supervisor import BLOCKED_READ_PROBE, evidence, supervise
+from turn_supervisor import BLOCKED_READ_PROBE, Handler, Turn, evidence, supervise
+
+
+class TitleRouting(unittest.TestCase):
+    def test_denial_is_separate_only_for_completed_codex_title(self):
+        key = "x-codex-turn-metadata"
+        title = json.dumps({"thread_source": "thread_title"})
+        user = json.dumps({"thread_source": "user"})
+        schema = dict(type="object", required=["title"], additionalProperties=False,
+                      properties=dict(title=dict(type="string", minLength=1, maxLength=36)))
+        output = dict(type="json_schema", name="codex_output_schema", strict=True, schema=schema)
+        body = dict(client_metadata={key: title}, tools=[], text=dict(format=output))
+        cases = [
+            ("title", True, title, body, None),
+            ("before callback", False, title, body, "missing_callback"),
+            ("ordinary duplicate", True, user, dict(body, client_metadata={key: user}), "missing_callback"),
+            ("mismatch", True, user, body, "missing_callback"),
+            ("missing metadata", True, None, {}, "missing_callback"),
+            ("tools", True, title, dict(body, tools=[{}]), "missing_callback"),
+            ("other schema", True, title, dict(body, text={}), "missing_callback"),
+            ("numeric strict", True, title, dict(body, text=dict(format=dict(output, strict=1))),
+             "missing_callback"),
+            ("invalid JSON", True, "{", dict(body, client_metadata={key: "{"}), "dispatch_failed"),
+        ]
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            for name, solved, marker, payload, failure in cases:
+                with self.subTest(name=name):
+                    turn = server.turn = Turn(SimpleNamespace(pi=False), "question", self.fail, "id", None)
+                    turn.invoked = turn.solved = solved
+                    receipt = turn.receipt = {"status": "hit"} if solved else None
+                    connection = HTTPConnection(*server.server_address, timeout=3)
+                    try:
+                        connection.request("POST", turn.path + "/v1/responses", json.dumps(payload),
+                                           {key: marker} if marker else {})
+                        server.handle_request()
+                        self.assertEqual(connection.getresponse().status, 403)
+                    finally:
+                        connection.close()
+                    self.assertIs(turn.receipt, receipt)
+                    self.assertEqual(turn.failure, failure)
+                    self.assertEqual(turn.solved, solved)
 
 
 class Turns(unittest.TestCase):
@@ -153,7 +198,43 @@ class Turns(unittest.TestCase):
                 owner.submit("After removal?", solve)
             self.assertEqual(len(requests), 4)
 
-    @unittest.skipUnless(client == "pi", "Pi scope handoff")
+    @unittest.skipUnless(client == "codex", "Managed Codex terminal")
+    def test_terminal_summary(self):
+        display = io.StringIO()
+        with redirect_stderr(display), activate(
+                self.home, self.client, self.project, launch=self.launch) as session, supervise(
+                session, git=self.git, lookup=self.lookup) as owner:
+            prompt = "Private question"
+            receipt = owner.submit(prompt, self.solve)
+            self.assertNotIn("CG |", self.body)
+            with self.assertRaisesRegex(Drift, "retry"):
+                owner.submit(prompt, self.solve, turn_id=receipt["binding"]["turn"])
+            self.assertEqual(self.sequence, ["read", "solve"])
+            self.reply = "no_match"
+            owner.submit(prompt, self.solve)
+            for status, reason in [("denied", "denied"), ("optional_unavailable", "unavailable")]:
+                self.reply = status
+                with self.assertRaisesRegex(Drift, reason):
+                    owner.submit(prompt, self.solve)
+        self.assertEqual(self.sequence, ["read", "solve"] * 2 + ["read", "read"])
+        self.assertEqual(display.getvalue().splitlines(), [
+            "CG | Project facts delivered: 1. No suggestions reported.",
+            "CG | Lookup complete. No match.",
+            "CG | Access denied. Stopped.",
+            "CG | Required lookup unavailable. Stopped.",
+        ])
+        display = io.StringIO()
+        with redirect_stderr(display), activate(
+                self.home, self.client, self.outside, launch=self.launch) as session, supervise(
+                session, lookup=self.lookup, show_summary=False) as owner:
+            self.reply = "hit"
+            owner.submit(prompt, self.solve)
+            self.assertEqual(display.getvalue(), "")
+            self.reply = "optional_unavailable"
+            owner.submit(prompt, self.solve)
+        self.assertEqual(display.getvalue().splitlines(), [
+            "CG optional lookup unavailable. Continuing unassisted."])
+
     def test_workspace_switch_and_opt_out(self):
         with activate(self.home, self.client, self.project, launch=self.launch) as session, supervise(
                 session, git=self.git, lookup=self.lookup) as owner:

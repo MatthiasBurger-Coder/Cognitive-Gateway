@@ -777,6 +777,7 @@ class PromptWorkerError(Exception):
 class PromptContext(NamedTuple):
     outline: str | None
     canonical_ir: dict
+    reserved: bool = False
 
 
 class FocusTurn:
@@ -899,6 +900,17 @@ def forget_focus(event, options=None):
         pass
 
 
+def observe_dashboard(event, stages, started):
+    if not event or not os.environ.get("CG_DASHBOARD_DIR"):
+        return None
+    try:
+        import runpy
+        record = runpy.run_path(str(Path(__file__).with_name("dashboard_events.py")))["record"]
+        return record(ROOT, event["session_id"], event["turn_id"], "hook", stages, started)
+    except Exception:
+        return None  # An unavailable monitor must never change hook delivery.
+
+
 def prompt_context(prompt, event=None):
     """Only call the installed advisory binary. No session operation or chat log."""
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
@@ -921,6 +933,7 @@ def prompt_context(prompt, event=None):
             focus = FocusTurn(ordinary, options, event, marker)
             if not focus.eligible:
                 return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
+            observe_dashboard(event, ["submitted"], time.time())
         else:
             forget_focus(event, options)
     binary = ordinary / "cg-prompt" if ordinary else cg.with_name("cg-prompt")
@@ -963,7 +976,7 @@ def prompt_context(prompt, event=None):
             result = describe_prompt(binary, args, env, options, prompt)
             section = project_ir(result.pop("canonical_ir", None), None, prompt, binary, args, env, options)
     except PromptWorkerError as error:
-        return PromptContext(None, error.outcome)
+        return PromptContext(None, error.outcome, focus is not None)
     item = result.get("interpretation") if isinstance(result, dict) else None
     if isinstance(item, dict) and "focus_target" in item and (
         not focus or not focus.previous or item["focus_target"] != focus.previous["target"]
@@ -974,7 +987,7 @@ def prompt_context(prompt, event=None):
         item = section["outcome"]["task"]
     if focus and not focus.finish(prompt, item if outline else None):
         return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
-    return PromptContext(outline, section) if section else outline
+    return PromptContext(outline, section, focus is not None) if section else outline
 
 
 def project_ir(envelope, focus, prompt, binary, args, env, options):
@@ -1241,15 +1254,57 @@ def render_ir(section):
     )
 
 
+def add_canonical_context(parts, section, result):
+    remaining = PROMPT_CONTEXT_LIMIT - sum(len(part.encode()) + 1 for part in parts)
+    budget = min(PROMPT_REPLY_LIMIT, remaining)
+    rendered = render_ir(section)
+    status = section["outcome"]["status"]
+    if len(rendered.encode()) > budget:
+        status = "unavailable"
+        rendered = render_ir(delivery_outcome("unavailable", "resource_limit"))
+    if len(rendered.encode()) <= budget:
+        parts.insert(0, rendered)
+    else:
+        result["systemMessage"] = "CG canonical task omitted (resource_limit). Ordinary work can continue."
+    return status
+
+
+def report_reserved_turn(result, event, status, reason, history_included, started):
+    stages = ["submitted", "timeout" if reason == "timeout" else status]
+    if history_included:
+        stages.append("verification_suggested")
+    reference = observe_dashboard(event, stages, started)
+    if os.environ.get("CG_CODEX_SUMMARY") == "0":
+        return
+    # Only project fixed labels. The model context may contain private data.
+    label = {
+        "validated": "Task validated.",
+        "clarification": "Clarification needed.",
+        "unsupported": "Task unsupported.",
+        "rejected": "Task rejected.",
+        "unavailable": "Task analysis unavailable.",
+    }.get(status, "Task status unknown.")
+    notices = ["CG |", label]
+    if reference:
+        notices.append("Turn " + reference + ".")
+    if history_included:
+        notices.append("Verification history included.")
+    if "systemMessage" in result:
+        notices.append(result["systemMessage"])
+    result["systemMessage"] = " ".join(notices)
+
+
 def ordinary_prompt(prompt, event=None):
+    started = time.time()
     deadline = time.monotonic() + 21
     parts = []
     result = {}
     section = None
+    reserved = history_included = False
     try:
         outline = prompt_context(prompt, event)
         if isinstance(outline, PromptContext):
-            outline, section = outline
+            outline, section, reserved = outline
         if outline:
             parts.append(outline)
     except OPTIONAL_ERRORS:
@@ -1259,6 +1314,7 @@ def ordinary_prompt(prompt, event=None):
         history = suggest_verification(prompt)
         if history and len("\n".join([*parts, history]).encode()) <= PROMPT_CONTEXT_LIMIT:
             parts.append(history)
+            history_included = True
     except OPTIONAL_ERRORS:
         result["systemMessage"] = (
             "CG verification history unavailable. Ordinary work can continue."
@@ -1266,15 +1322,9 @@ def ordinary_prompt(prompt, event=None):
     finally:
         _HISTORY_DEADLINE.reset(token)
     if section:
-        remaining = PROMPT_CONTEXT_LIMIT - sum(len(part.encode()) + 1 for part in parts)
-        budget = min(PROMPT_REPLY_LIMIT, remaining)
-        rendered = render_ir(section)
-        if len(rendered.encode()) > budget:
-            rendered = render_ir(delivery_outcome("unavailable", "resource_limit"))
-        if len(rendered.encode()) <= budget:
-            parts.insert(0, rendered)
-        else:
-            result["systemMessage"] = "CG canonical task omitted (resource_limit). Ordinary work can continue."
+        status = add_canonical_context(parts, section, result)
+        if reserved:
+            report_reserved_turn(result, event, status, section["outcome"].get("reason"), history_included, started)
     if parts:
         result["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -42,6 +43,37 @@ def warning():
     print("CG optional lookup unavailable. Continuing unassisted.", file=sys.stderr, flush=True)
 
 
+def show_codex_summary(turn, reference=None):
+    """Project only fixed labels and counts onto the managed terminal."""
+    if turn.failure:
+        message = {
+            "denied": "Access denied. Stopped.",
+            "unavailable": "Required lookup unavailable. Stopped.",
+            "dispatch_failed": "Consultation failed. Stopped.",
+        }.get(turn.failure)
+    elif turn.solved and turn.receipt:
+        status = turn.receipt["status"]
+        if status == "hit":
+            scope = "Project" if turn.project else "Session"
+            message = f"{scope} facts delivered: {len(turn.receipt['evidence'])}. No suggestions reported."
+        elif status == "no_match":
+            message = "Lookup complete. No match."
+        else:
+            # Optional loss already required a visible warning during staging.
+            return
+    else:
+        return
+    if not message:
+        return
+    if reference:
+        message += " Turn " + reference + "."
+    try:
+        print("CG |", message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # A closed display cannot change a completed solver decision.
+        pass
+
+
 def provider_input(body, pi):
     for msg in body["messages" if pi else "input"]:
         content = msg.get("content") or []
@@ -73,6 +105,26 @@ def pi_reply(text):
     return b"data: " + encode(frame) + b"\n\ndata: [DONE]\n\n"
 
 
+# Compare JSON types exactly (Python equality treats true and 1 as equal).
+CODEX_TITLE_FORMAT = encode({
+    "type": "json_schema", "name": "codex_output_schema", "strict": True,
+    "schema": {"type": "object", "required": ["title"], "additionalProperties": False,
+               "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 36}}},
+})
+
+
+def codex_title_request(headers, body):
+    """Recognize only the tool-free title request observed in Codex 0.180.0."""
+    key = "x-codex-turn-metadata"
+    values = headers.get_all(key, [])
+    if len(values) != 1 or body.get("client_metadata", {}).get(key) != values[0]:
+        return False
+    metadata = json.loads(values[0])
+    return (metadata.get("thread_source") == "thread_title"
+            and body.get("tools") == []
+            and encode(body.get("text", {}).get("format")) == CODEX_TITLE_FORMAT)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -95,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = "text/event-stream"
             else:
                 require(self.path == turn.path + "/v1/responses", "invalid_route")
+                if turn.solved and codex_title_request(self.headers, body):
+                    # Deny auxiliary work without attributing it to the completed answer.
+                    self.send_error(403)
+                    return
                 content = codex_reply(turn.solve(body))
                 content_type = "text/event-stream"
         except Exception as error:
@@ -118,6 +174,7 @@ class Turn:
         self.receipt = self.failure = self.context = None
         self.invoked = self.solved = False
         self.continuation = False
+        self.started = time.time()
 
     def fresh(self):
         require(time.monotonic_ns() <= self.deadline, "timeout")
@@ -152,6 +209,8 @@ class Turn:
                 self.owner.notify()
             send(process, True)
             frame = receive(process)
+        if frame["decision"] == "retry":
+            raise Drift("retry")
         if frame["decision"] == "stopped":
             raise Drift(frame["detail"])
         require(frame["decision"] == "ready" and self.context is not None
@@ -223,10 +282,11 @@ def pi_interaction(command, cwd, env, turns, queued):
 
 
 class Owner:
-    def __init__(self, session, process, git, lookup, notify):
+    def __init__(self, session, process, git, lookup, notify, show_summary):
         self.session, self.process, self.git = session, process, git
         self.lookup, self.notify = lookup, notify
         self.pi = session.client == "pi"
+        self.show_summary = show_summary and not self.pi
         if not self.pi:
             self.config = (session.home / "config.toml").read_text()
             self.settings = self.config
@@ -309,6 +369,21 @@ class Owner:
         if marker.is_file():
             self.launcher_exit = int(marker.read_text())
             marker.unlink()
+        reference = None
+        if not self.pi and os.environ.get("CG_DASHBOARD_DIR") and turn.invoked:
+            try:
+                from dashboard_events import record
+                stage = turn.failure or (turn.receipt and turn.receipt["status"])
+                if stage in ("hit", "no_match", "optional_unavailable", "unavailable",
+                             "denied", "timeout", "dispatch_failed"):
+                    stage = {"optional_unavailable": "unavailable",
+                             "dispatch_failed": "failed"}.get(stage, stage)
+                    reference = record(self.session.workspace, self.session.session, turn.id,
+                                       "pilot", ["submitted", stage], turn.started)
+            except Exception:
+                pass  # Telemetry cannot affect the receipt or failure decision.
+        if self.show_summary:
+            show_codex_summary(turn, reference)
         require(not turn.failure, turn.failure)
         require(turn.invoked and turn.solved, "missing_callback")
 
@@ -339,7 +414,7 @@ trust_level = "trusted"
 
 
 @contextmanager
-def supervise(session, *, git=None, lookup=evidence, notify=warning):
+def supervise(session, *, git=None, lookup=evidence, notify=warning, show_summary=True):
     """Use only with an operator-admitted, local text-only solver."""
     require(session.client in ("codex", "pi") and session.turn_engine, "missing_turn_host")
     session.current()
@@ -350,6 +425,6 @@ def supervise(session, *, git=None, lookup=evidence, notify=warning):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
             send(process, dict(client=session.client, session=session.session, mode=session.mode, policy=session.policy))
-            yield Owner(session, process, git, lookup, notify)
+            yield Owner(session, process, git, lookup, notify, show_summary)
         finally:
             process.kill()
