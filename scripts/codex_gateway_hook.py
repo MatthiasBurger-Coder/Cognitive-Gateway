@@ -777,6 +777,7 @@ class PromptWorkerError(Exception):
 class PromptContext(NamedTuple):
     outline: str | None
     canonical_ir: dict
+    reserved: bool = False
 
 
 class FocusTurn:
@@ -963,7 +964,7 @@ def prompt_context(prompt, event=None):
             result = describe_prompt(binary, args, env, options, prompt)
             section = project_ir(result.pop("canonical_ir", None), None, prompt, binary, args, env, options)
     except PromptWorkerError as error:
-        return PromptContext(None, error.outcome)
+        return PromptContext(None, error.outcome, focus is not None)
     item = result.get("interpretation") if isinstance(result, dict) else None
     if isinstance(item, dict) and "focus_target" in item and (
         not focus or not focus.previous or item["focus_target"] != focus.previous["target"]
@@ -974,7 +975,7 @@ def prompt_context(prompt, event=None):
         item = section["outcome"]["task"]
     if focus and not focus.finish(prompt, item if outline else None):
         return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
-    return PromptContext(outline, section) if section else outline
+    return PromptContext(outline, section, focus is not None) if section else outline
 
 
 def project_ir(envelope, focus, prompt, binary, args, env, options):
@@ -1246,10 +1247,11 @@ def ordinary_prompt(prompt, event=None):
     parts = []
     result = {}
     section = None
+    reserved = history_included = False
     try:
         outline = prompt_context(prompt, event)
         if isinstance(outline, PromptContext):
-            outline, section = outline
+            outline, section, reserved = outline
         if outline:
             parts.append(outline)
     except OPTIONAL_ERRORS:
@@ -1259,6 +1261,7 @@ def ordinary_prompt(prompt, event=None):
         history = suggest_verification(prompt)
         if history and len("\n".join([*parts, history]).encode()) <= PROMPT_CONTEXT_LIMIT:
             parts.append(history)
+            history_included = True
     except OPTIONAL_ERRORS:
         result["systemMessage"] = (
             "CG verification history unavailable. Ordinary work can continue."
@@ -1269,12 +1272,29 @@ def ordinary_prompt(prompt, event=None):
         remaining = PROMPT_CONTEXT_LIMIT - sum(len(part.encode()) + 1 for part in parts)
         budget = min(PROMPT_REPLY_LIMIT, remaining)
         rendered = render_ir(section)
+        status = section["outcome"]["status"]
         if len(rendered.encode()) > budget:
+            status = "unavailable"
             rendered = render_ir(delivery_outcome("unavailable", "resource_limit"))
         if len(rendered.encode()) <= budget:
             parts.insert(0, rendered)
         else:
             result["systemMessage"] = "CG canonical task omitted (resource_limit). Ordinary work can continue."
+        if reserved and os.environ.get("CG_CODEX_SUMMARY") != "0":
+            # Only project fixed labels. The model context may contain private data.
+            label = {
+                "validated": "Task validated.",
+                "clarification": "Clarification needed.",
+                "unsupported": "Task unsupported.",
+                "rejected": "Task rejected.",
+                "unavailable": "Task analysis unavailable.",
+            }.get(status, "Task status unknown.")
+            notices = ["CG |", label]
+            if history_included:
+                notices.append("Verification history included.")
+            if "systemMessage" in result:
+                notices.append(result["systemMessage"])
+            result["systemMessage"] = " ".join(notices)
     if parts:
         result["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",

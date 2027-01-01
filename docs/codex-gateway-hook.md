@@ -16,6 +16,27 @@ With the installed ordinary profile, a current, independently validated
 canonical task can also appear in its own delimited section under the
 [ordinary-prompt IR contract](ordinary-prompt-ir.md).
 
+For an admitted `all-ordinary` turn with a canonical result, the project
+hook also returns one top-level `systemMessage`. Codex can surface this
+as a warning in the UI or event stream. For example, `CG | Task analysis
+unavailable.` means the hook could not obtain the analysis. It says
+nothing about whether memory matched. A verification history notice
+means metadata was included in the model context. It does not show
+that a check ran or that a recommendation was used.
+
+In an isolated Codex 0.180.0 display probe, the interactive terminal
+showed the synthetic message once. Neither `codex exec` nor its JSON
+stream showed it. The probe supplied the field through a test launcher.
+With and without the field, the question pilot rejected a second provider
+request after the first answer. This checks rendering only. Interactive
+sessions still need end-to-end qualification.
+
+Start Codex with `CG_CODEX_SUMMARY=0` to hide the extra status. Unset it
+to restore the default. Existing warnings remain active. Replayed turn
+IDs, tool calls and explicit inspections do not produce this summary.
+The [managed question pilot](turn-consultation.md) has its own terminal
+display and separate switch.
+
 For example, `Integriere den UserPromptSubmit-Hook für #357 und teste ohne Push.`
 produces the following baseline outline.
 

@@ -479,6 +479,49 @@ class GatewayHookTests(unittest.TestCase):
                 hook.render_outline(dict(brief, rewrite=dict(rewrite, goal=goal)))
             )
 
+    def test_summary_uses_first_reservation_only(self):
+        # The helper and all its ancestors must be protected from other users.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.home()))).resolve()
+        self.focus_fixture()
+        binary = self.root / "cg-prompt"
+        binary.touch(mode=0o600)
+        event = dict(self.event, prompt="Private request")
+        with (
+            patch.dict(os.environ, CG_CODEX_SUMMARY="1"),
+            patch.object(hook, "launcher", return_value=(binary, ["--admission", "base"], self.options)),
+            patch.object(hook, "describe_prompt", side_effect=hook.PromptWorkerError(
+                "unavailable", "service_unavailable")) as worker,
+            patch.object(hook, "suggest_verification", return_value="private file metadata"),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(event)
+            first = json.loads(output.call_args.args[0])
+            self.assertEqual(first["systemMessage"],
+                             "CG | Task analysis unavailable. Verification history included.")
+            hook.handle(event)
+            self.assertNotIn("systemMessage", json.loads(output.call_args.args[0]))
+            worker.assert_called_once()
+            hook.handle(self.tool)
+            self.assertEqual(output.call_count, 2)
+            os.environ["CG_CODEX_SUMMARY"] = "0"
+            hook.handle(dict(event, turn_id="next"))
+            self.assertEqual(json.loads(output.call_args.args[0]),
+                             {"hookSpecificOutput": first["hookSpecificOutput"]})
+
+    def test_summary_preserves_history_warning_and_hides_task_details(self):
+        section = {"version": "1.0", "outcome": {"status": "validated", "task": {"id": "private"}}}
+        with (
+            patch.dict(os.environ, CG_CODEX_SUMMARY="1"),
+            patch.object(hook, "prompt_context", return_value=hook.PromptContext("outline", section, True)),
+            patch.object(hook, "suggest_verification", side_effect=ValueError()),
+            patch("builtins.print") as output,
+        ):
+            hook.handle(dict(self.event, prompt="Private request"))
+            result = json.loads(output.call_args.args[0])
+            self.assertEqual(result["systemMessage"], "CG | Task validated. "
+                             "CG verification history unavailable. Ordinary work can continue.")
+            self.assertIn("private", result["hookSpecificOutput"]["additionalContext"])
+
     def test_history_deadline_preserves_outline_and_standalone_timeouts(self):
         with (
             patch.object(hook, "prompt_context", return_value="outline"),
