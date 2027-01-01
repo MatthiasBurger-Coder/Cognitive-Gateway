@@ -32,11 +32,14 @@ class HookSupervisorTests(unittest.TestCase):
             shutil.copyfile(ROOT / "scripts" / path.name, path)
         self.hooks = json.loads((ROOT / ".codex/hooks.json").read_bytes())["hooks"]
 
-    def invoke(self, name, expected, prompt=SENTINEL):
+    def invoke(self, name, expected, prompt=SENTINEL, *, powershell=False):
         registration = self.hooks[name][0]["hooks"][0]
         event = dict(hook_event_name=name, session_id=SENTINEL, turn_id="test", prompt=prompt)
+        command = registration["command"]
+        if powershell:
+            command = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
         result = subprocess.run(
-            registration["command"], cwd=self.scripts, shell=True, timeout=registration["timeout"],
+            command, cwd=self.scripts, shell=not powershell, timeout=registration["timeout"],
             capture_output=True, input=json.dumps(event), text=True,
             env=self.env,
         )
@@ -51,6 +54,16 @@ class HookSupervisorTests(unittest.TestCase):
         else:
             self.assertEqual("", result.stderr)
         return result
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell 7")
+    def test_powershell_preserves_block_and_success(self):
+        for name in self.hooks:
+            with self.subTest(name=name):
+                self.dispatcher.write_text("print('PRIVATE_540'); raise SystemExit(2)")
+                failure = self.invoke(name, 2, powershell=True)
+                self.assertIn("stage=dispatch reason=exit exit=2 ", failure.stderr)
+                self.dispatcher.write_text("print('{}')")
+                self.assertEqual({}, json.loads(self.invoke(name, 0, powershell=True).stdout))
 
     def test_isolated_failures_before_marker(self):
         for name in self.hooks:
