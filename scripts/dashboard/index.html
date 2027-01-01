@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cognitive Gateway · Entwicklung</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32">
+    <path d="M25 9 16 4 5 10v12l11 6 11-6v-7H16v6" stroke="currentColor" fill="none" stroke-width="3"/>
+  </svg>Cognitive Gateway</div>
+  <span>Lokale Ansicht · Nur Lesen</span>
+  <button id="logout" hidden>Abmelden</button>
+</header>
+<main>
+  <form id="login">
+    <p class="eyebrow">ENTWICKLUNG</p>
+    <h1>Aktivität ansehen</h1>
+    <p>Verwende den Sitzungsschlüssel aus dem Terminal, in dem das Dashboard läuft.</p>
+    <label for="key">Sitzungsschlüssel</label>
+    <input id="key" type="password" autocomplete="off" required maxlength="128">
+    <button class="primary">Verbinden</button>
+  </form>
+  <p id="status" role="status"></p>
+  <section id="workspace" hidden>
+    <div class="tools">
+      <label>Projekt<select id="scope"></select></label>
+      <label>Aufgabe<select id="turn"></select></label>
+      <button id="refresh">Aktualisieren</button>
+      <span id="time"></span>
+    </div>
+    <nav id="nav" aria-label="Ansichten"></nav>
+    <article>
+      <p class="eyebrow" id="stamp"></p>
+      <h1 id="heading"></h1>
+      <div id="filters" class="tools"></div>
+      <div id="content"></div>
+      <div id="pages" class="tools"></div>
+    </article>
+  </section>
+</main>
+</body>
+</html>

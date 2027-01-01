@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -42,7 +43,7 @@ def warning():
     print("CG optional lookup unavailable. Continuing unassisted.", file=sys.stderr, flush=True)
 
 
-def show_codex_summary(turn):
+def show_codex_summary(turn, reference=None):
     """Project only fixed labels and counts onto the managed terminal."""
     if turn.failure:
         message = {
@@ -63,6 +64,8 @@ def show_codex_summary(turn):
     else:
         return
     if message:
+        if reference:
+            message += " Turn " + reference + "."
         try:
             print("CG |", message, file=sys.stderr, flush=True)
         except (OSError, ValueError):
@@ -170,6 +173,7 @@ class Turn:
         self.receipt = self.failure = self.context = None
         self.invoked = self.solved = False
         self.continuation = False
+        self.started = time.time()
 
     def fresh(self):
         require(time.monotonic_ns() <= self.deadline, "timeout")
@@ -364,8 +368,21 @@ class Owner:
         if marker.is_file():
             self.launcher_exit = int(marker.read_text())
             marker.unlink()
+        reference = None
+        if not self.pi and os.environ.get("CG_DASHBOARD_DIR") and turn.invoked:
+            try:
+                from dashboard_events import record
+                stage = turn.failure or (turn.receipt and turn.receipt["status"])
+                if stage in ("hit", "no_match", "optional_unavailable", "unavailable",
+                             "denied", "timeout", "dispatch_failed"):
+                    stage = {"optional_unavailable": "unavailable",
+                             "dispatch_failed": "failed"}.get(stage, stage)
+                    reference = record(self.session.workspace, self.session.session, turn.id,
+                                       "pilot", ["submitted", stage], turn.started)
+            except Exception:
+                pass  # Telemetry cannot affect the receipt or failure decision.
         if self.show_summary:
-            show_codex_summary(turn)
+            show_codex_summary(turn, reference)
         require(not turn.failure, turn.failure)
         require(turn.invoked and turn.solved, "missing_callback")
 

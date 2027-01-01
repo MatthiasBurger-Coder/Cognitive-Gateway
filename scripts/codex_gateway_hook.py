@@ -900,6 +900,17 @@ def forget_focus(event, options=None):
         pass
 
 
+def observe_dashboard(event, stages, started):
+    if not event or not os.environ.get("CG_DASHBOARD_DIR"):
+        return None
+    try:
+        import runpy
+        record = runpy.run_path(str(Path(__file__).with_name("dashboard_events.py")))["record"]
+        return record(ROOT, event["session_id"], event["turn_id"], "hook", stages, started)
+    except Exception:
+        return None  # An unavailable monitor must never change hook delivery.
+
+
 def prompt_context(prompt, event=None):
     """Only call the installed advisory binary. No session operation or chat log."""
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
@@ -922,6 +933,7 @@ def prompt_context(prompt, event=None):
             focus = FocusTurn(ordinary, options, event, marker)
             if not focus.eligible:
                 return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
+            observe_dashboard(event, ["submitted"], time.time())
         else:
             forget_focus(event, options)
     binary = ordinary / "cg-prompt" if ordinary else cg.with_name("cg-prompt")
@@ -1243,6 +1255,7 @@ def render_ir(section):
 
 
 def ordinary_prompt(prompt, event=None):
+    started = time.time()
     deadline = time.monotonic() + 21
     parts = []
     result = {}
@@ -1280,6 +1293,13 @@ def ordinary_prompt(prompt, event=None):
             parts.insert(0, rendered)
         else:
             result["systemMessage"] = "CG canonical task omitted (resource_limit). Ordinary work can continue."
+        reference = None
+        if reserved:
+            stage = "timeout" if section["outcome"].get("reason") == "timeout" else status
+            stages = ["submitted", stage]
+            if history_included:
+                stages.append("verification_suggested")
+            reference = observe_dashboard(event, stages, started)
         if reserved and os.environ.get("CG_CODEX_SUMMARY") != "0":
             # Only project fixed labels. The model context may contain private data.
             label = {
@@ -1290,6 +1310,8 @@ def ordinary_prompt(prompt, event=None):
                 "unavailable": "Task analysis unavailable.",
             }.get(status, "Task status unknown.")
             notices = ["CG |", label]
+            if reference:
+                notices.append("Turn " + reference + ".")
             if history_included:
                 notices.append("Verification history included.")
             if "systemMessage" in result:
