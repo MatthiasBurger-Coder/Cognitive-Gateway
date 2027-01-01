@@ -16,6 +16,22 @@ fn run() -> Result<bool, &'static str> {
         println!("{}", serde_json::json!(inventory));
         return Ok(true);
     }
+    #[cfg(target_os = "linux")]
+    if let [action, port, model, digest] = args.as_slice()
+        && action == "probe-qwen"
+    {
+        let port = port.parse::<u16>().map_err(|_| "invalid port")?;
+        let model = gateway_domain::ReferenceId::new(model.clone()).map_err(|_| "invalid model")?;
+        let expected =
+            gateway_domain::ContentDigest::new(digest.clone()).map_err(|_| "invalid digest")?;
+        solver_profiles::qwen::probe(port, &model, &expected)
+            .map_err(|_| "Qwen3 residency or identity check failed")?;
+        println!(
+            "{}",
+            serde_json::json!({"resident":true,"artifact_digest":expected})
+        );
+        return Ok(true);
+    }
     let [action, scope, rest @ ..] = args.as_slice() else {
         return Err("usage: cg-solver-profile ACTION SCOPE [REVISION]");
     };

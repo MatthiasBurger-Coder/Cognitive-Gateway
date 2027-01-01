@@ -78,6 +78,37 @@ the original private document.
 Run the executable race and restart checks only against a fresh disposable
 database using `python3 tests/scripts/cognitive-test-host.py cargo test --locked -p gateway-daemon --test solver_profiles -- --include-ignored`.
 
+## Check a CPU Qwen3 service
+
+Use a dedicated, network-isolated Linux service and a separate registry.
+The [candidate profile](../models/qwen3-1.7b-coding-solver-v1.json) targets
+Ollama 0.40.22 on literal IPv4 loopback, one CPU slot and 2048 context tokens.
+Use the [coding intent suite](../models/suites/coding-intent-v1.json) as
+`CG_MODEL_SUITE` in that service. It retains the semantic reference cases
+and limits, with additional tests for vague commands and missing targets.
+It cannot establish independent ToolProposal qualification.
+Keep the ordinary interpreter registry, selection and prompt unchanged.
+
+After admission, the operator can check a resident snapshot without sending
+a prompt. Use `CG_MODEL_TOKEN_FILE` and `CG_MODEL_TRUSTED_ORIGIN` for the
+existing authenticated service. Supply the approved 64-character manifest
+digest of the installed snapshot, excluding its prefix. A weights blob,
+source tag and installed snapshot may each have different digests.
+
+```sh
+"$profile" probe-qwen 8091 qwen3-1.7b-coding-solver-v1 "$EXPECTED_SHA256"
+```
+
+The check uses the authenticated invoke route with a two-field observation
+request. It neither warms a cold model nor changes the active profile.
+The CPU supervisor also checks the runtime, template, variant, reported
+parameter size, quantization and context against admitted pins. For example,
+the source tag may identify variant `1.7b` while the loaded model reports
+parameter size `2.0b`. Record these separately. A GPU allocation, multiple
+resident models or lost residency prevents use of the CPU path. Use the
+existing bounded invocation transport for proposals. The output contract ID
+is `patch-v1` and the payload schema is `patch/v1`.
+
 ## Check a local Codex executable
 
 On Linux x86-64 use a trusted installation of Codex with a SHA-256 pin

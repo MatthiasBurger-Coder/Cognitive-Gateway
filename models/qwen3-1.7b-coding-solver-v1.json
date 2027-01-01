@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "model_id": "qwen3-1.7b-coding-solver-v1",
+  "model_family": "qwen3",
+  "model_version": "3-1.7b",
+  "artifact_digest": null,
+  "runtime": "ollama",
+  "runtime_version": "0.40.22",
+  "runtime_model": "qwen3:1.7b",
+  "quantization": "Q4_K_M",
+  "role": "coding-solver",
+  "capabilities": [
+    "patch-proposal",
+    "classification"
+  ],
+  "supported_input_contracts": [
+    "local-inference/1.0",
+    "prompt-ir-v1"
+  ],
+  "supported_output_contracts": [
+    "semantic-proposal/1.0",
+    "patch-v1"
+  ],
+  "structured_output_support": true,
+  "context_limit": 2048,
+  "resources": {
+    "cpu": true,
+    "gpu": "none"
+  },
+  "prompt_version": "coding-intent-v1",
+  "template_digest": null,
+  "qualification_suite": "coding-intent-v1",
+  "qualification_status": "unqualified",
+  "lifecycle": "candidate",
+  "provenance": {
+    "source": "https://ollama.com/library/qwen3:1.7b",
+    "revision": null
+  }
+}
