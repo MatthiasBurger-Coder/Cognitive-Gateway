@@ -37,6 +37,28 @@ Omit the field for the existing session workflow. Model-backed tasks still
 require a trusted embedding to register a launcher with
 `LocalApplication::with_solver`. A custom launcher takes precedence.
 
+A manual model pin conflicts with a sufficient deterministic handler
+(`CG_SOLVER_PIN_CONFLICT`). A required but missing manual choice returns
+`CG_SOLVER_MANUAL_REQUIRED`. If no handler or eligible route is available,
+the response reports `CG_SOLVER_NO_ELIGIBLE_ROUTE`.
+
+### Installed Codex check
+
+Build `cg`, `cg-mcp`, `cg-local` and `cg-solver-profile` from the same
+revision. Use the [installed client prerequisites](codex-installed-client-qualification.md)
+and an unused output path on native Linux.
+
+```sh
+python3 tests/scripts/cognitive-test-host.py -- \
+  python3 tests/scripts/qualify-installed-codex.py \
+  --shared-session-fixture --artifact-solver --output target/installed-solver
+```
+
+The fixture uses a disposable database, synthetic profile and isolated
+client home. It checks refusal of the manual pin, preview parity with the CLI,
+one deterministic attempt after consent and verified evidence on reconnect.
+It starts no inference turn and does not qualify a model-backed proposal.
+
 ## Operator profile
 
 Build on native Linux with `cargo build --locked -p gateway-daemon --bin cg-solver-profile`.

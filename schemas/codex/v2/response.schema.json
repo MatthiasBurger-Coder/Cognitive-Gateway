@@ -891,6 +891,9 @@
                 "enum": [
                   "CG_INVALID_INPUT",
                   "CG_UNSUPPORTED_CAPABILITY",
+                  "CG_SOLVER_PIN_CONFLICT",
+                  "CG_SOLVER_MANUAL_REQUIRED",
+                  "CG_SOLVER_NO_ELIGIBLE_ROUTE",
                   "CG_UNSUPPORTED_VERSION",
                   "CG_SCOPE_DENIED",
                   "CG_SESSION_UNAVAILABLE",

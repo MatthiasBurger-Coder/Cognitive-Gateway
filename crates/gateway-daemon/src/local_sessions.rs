@@ -399,8 +399,15 @@ impl LocalApplication {
                 let origin = plan.limits.origin;
                 let view = plan.run(&store, &session, selection).map_err(|error| {
                     use crate::solver_profiles::host::Error;
+                    use gateway_application::model_routing::solver::Denial;
                     match error {
                         Error::Session(e) => e.code(),
+                        Error::Selection(Denial::PinConflict) => "CG_SOLVER_PIN_CONFLICT",
+                        Error::Selection(Denial::ManualRequired) => "CG_SOLVER_MANUAL_REQUIRED",
+                        Error::Selection(Denial::NoEligibleRoute | Denial::NoHandler) => {
+                            "CG_SOLVER_NO_ELIGIBLE_ROUTE"
+                        }
+                        Error::Selection(Denial::InvalidSelection) => "CG_INVALID_INPUT",
                         Error::Selection(_) => "CG_UNSUPPORTED_CAPABILITY",
                         Error::Profile(_) => SessionError::AuthorityDenied.code(),
                     }

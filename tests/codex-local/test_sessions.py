@@ -189,12 +189,7 @@ class SharedSessions(SessionFixture, unittest.TestCase):
         self.assertEqual(self.cli({'uri': uri}, 'session.result')['diagnostics'],
                          [{'code': 'CG_SCOPE_DENIED'}])
 
-    def test_solver_artifact_preview_and_execution(self):
-        self.configure()
-        started = self.start()
-        selection = {'schema': 'solver-selection/v1', 'mode': 'auto', 'preview': True}
-        preview = self.mutate('continue', started, 'preview', solver_selection=selection)
-        self.assertEqual(self.cli(preview)['status'], 'error')
+    def activate_solver_fixture(self):
         scope = self.admission['mappings'][0]['canonical_scope']
         binary = existing.BIN / 'cg-solver-profile'
         profile = json.loads(subprocess.check_output([binary, 'template', scope]))
@@ -205,6 +200,15 @@ class SharedSessions(SessionFixture, unittest.TestCase):
         env = dict(canonical.CHILD_ENV, CG_SOLVER_DATABASE=os.environ['CG_COGNITIVE_TEST_DATABASE'])
         subprocess.run([binary, 'activate', scope], input=json.dumps(profile),
                        text=True, capture_output=True, check=True, env=env)
+        return binary, scope, env
+
+    def test_solver_artifact_preview_and_execution(self):
+        self.configure()
+        started = self.start()
+        selection = {'schema': 'solver-selection/v1', 'mode': 'auto', 'preview': True}
+        preview = self.mutate('continue', started, 'preview', solver_selection=selection)
+        self.assertEqual(self.cli(preview)['status'], 'error')
+        binary, scope, env = self.activate_solver_fixture()
         self.assertEqual(self.cli(preview)['status'], 'error')
         for origin in ('pi', 'codex'):
             self.config['artifact_solver_origin'] = origin
@@ -222,6 +226,7 @@ class SharedSessions(SessionFixture, unittest.TestCase):
                 pin = dict(selection, mode='manual', candidate_id='local', preview=False)
                 denied = self.call(client, self.mutate('continue', started, 'pinned', solver_selection=pin))
                 self.assertEqual(denied['status'], 'error')
+                self.assertEqual(denied['diagnostics'], [{'code': 'CG_SOLVER_PIN_CONFLICT'}])
                 self.assertEqual(self.cli(preview), result)
                 if origin == 'pi':
                     second = self.start('pi-artifact', client=client)
