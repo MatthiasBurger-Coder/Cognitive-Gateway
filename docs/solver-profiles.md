@@ -193,6 +193,27 @@ It has no credentials, project checkout or inherited hooks. The output
 `provider_and_model_unverified` leaves dispatch blocked. A CLI install
 alone supplies no evidence about the provider or actual model.
 
+## Session upgrades and recovery
+
+The first successful reservation binds the session step to one solver
+journal in the same PostgreSQL transaction. Changing the checkout base
+cannot start a second budget. Both reservation and patch release check
+the binding. The original journal remains available for readback.
+
+Before upgrading, stop all older writers and retain a consistent backup
+of the session and solver journals. Use matching builds of the coordinator,
+`cg-local` and `cg-mcp`. Older readers can reject the new session field.
+A session created before this change has no trustworthy step mapping.
+The new host still supports ordinary session operations and history reads,
+but denies new solver reservations and patch claims for that session.
+Historical solver keys cannot reconstruct the mapping on their own.
+
+If a binding or ledger is missing, keep dispatch disabled for the affected
+work until the evidence and any uncertain effects have been reconciled.
+Do not reset the session, delete a ledger or populate an empty mapping to
+bypass this check. On rollback stop dispatch and preserve both journals.
+Do not mix writer versions or downgrade writers against updated journals.
+
 ## Host contract and recovery
 
 The [session host](../crates/gateway-daemon/src/solver_profiles/host.rs)

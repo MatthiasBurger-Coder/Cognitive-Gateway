@@ -144,17 +144,18 @@ impl PostgresSessionStore {
         };
         self.store
             .transact_locked(&name, &initial, |ledger, tx, _| {
-                let sql = "SELECT payload,digest FROM cg_cognitive_journals
+                let sql = "SELECT payload,digest,revision FROM cg_cognitive_journals
                        WHERE scope=$1 AND kind='task-sessions-v2' FOR UPDATE";
                 let row = tx
                     .query_opt(sql, &[&self.store.scope().as_str()])
                     .map_err(|_| SessionError::StorageUnavailable)?
                     .ok_or(SessionError::Unavailable)?;
-                let journal: Journal = serde_json::from_str(verified_payload(&row)?.0)
-                    .map_err(|_| SessionError::StorageUnavailable)?;
+                let payload = verified_payload(&row)?.0;
+                let mut journal: Journal =
+                    serde_json::from_str(payload).map_err(|_| SessionError::StorageUnavailable)?;
                 journal.validate(self.store.scope(), &self.consent_authority)?;
-                let current =
-                    journal.sessions[journal.index(&cp.owner, &cp.snapshot.session)?].typed()?;
+                let index = journal.index(&cp.owner, &cp.snapshot.session)?;
+                let current = journal.sessions[index].typed()?;
                 if current.fence != work.session.fence || current.checkpoint.snapshot != cp.snapshot
                 {
                     return Err(SessionError::StaleRevision);
@@ -172,6 +173,19 @@ impl PostgresSessionStore {
                         }))
                 {
                     return Err(SessionError::InvalidState);
+                }
+                // The per-base row alone cannot serialize competing checkouts.
+                let bindings = journal.sessions[index]
+                    .solver_ledgers
+                    .as_mut()
+                    .ok_or(SessionError::OutcomeUnknown)?;
+                let bound = bindings.get(work.step.as_str());
+                if bound.is_some_and(|prior| prior != &name) {
+                    return Err(SessionError::StaleRevision);
+                }
+                // Refuse to adopt orphan records or recreate a lost ledger.
+                if bound.is_none() != ledger.attempts.is_empty() {
+                    return Err(SessionError::OutcomeUnknown);
                 }
                 let now = database_time_ms(tx)?;
                 let candidate = context_content_digest(r.candidate.as_bytes());
@@ -223,6 +237,16 @@ impl PostgresSessionStore {
                     || actual.budget.actions >= actual.budget.max_actions
                 {
                     return Err(SessionError::LimitExceeded);
+                }
+                if bound.is_none() {
+                    bindings.insert(work.step.as_str().to_owned(), name.clone());
+                    self.store.persist_locked(
+                        tx,
+                        "task-sessions-v2",
+                        payload,
+                        row.get(2),
+                        &journal,
+                    )?;
                 }
                 let ordinal = ledger.attempts.len() as u8 + 1;
                 ledger.attempts.push(Attempt {
@@ -318,8 +342,16 @@ impl PostgresSessionStore {
                     .map_err(|_| SessionError::StorageUnavailable)?;
                 journal.validate(self.store.scope(), &self.consent_authority)?;
                 let cp = &work.session.checkpoint;
-                let current =
-                    journal.sessions[journal.index(&cp.owner, &cp.snapshot.session)?].typed()?;
+                let stored = &journal.sessions[journal.index(&cp.owner, &cp.snapshot.session)?];
+                let binding = stored
+                    .solver_ledgers
+                    .as_ref()
+                    .and_then(|map| map.get(work.step.as_str()))
+                    .ok_or(SessionError::OutcomeUnknown)?;
+                if binding != &name {
+                    return Err(SessionError::StaleRevision);
+                }
+                let current = stored.typed()?;
                 let now =
                     u64::try_from(row.get::<_, i64>(2)).map_err(|_| SessionError::InvalidState)?;
                 if current.fence != work.session.fence

@@ -122,9 +122,23 @@ impl CognitiveStore {
         let revision: i64 = row.get(2);
         let mut state: T = serde_json::from_str(payload).map_err(|_| StoreError::InvalidJournal)?;
         let result = operation(&mut state, &mut tx, payload.len())?;
-        let next = serde_json::to_string(&state).map_err(|_| StoreError::InvalidJournal)?;
+        self.persist_locked(&mut tx, kind, payload, revision, &state)?;
+        tx.commit().map_err(|_| StoreError::CommitUnknown)?;
+        Ok(result)
+    }
+
+    /// The caller holds this journal row FOR UPDATE in the supplied transaction.
+    pub(crate) fn persist_locked(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        kind: &str,
+        payload: &str,
+        revision: i64,
+        state: &impl Serialize,
+    ) -> Result<(), StoreError> {
+        let next = serde_json::to_string(state).map_err(|_| StoreError::InvalidJournal)?;
         if next.len() > 33_554_432 {
-            return Err(StoreError::Limit.into());
+            return Err(StoreError::Limit);
         }
         if next != payload {
             let revision = revision.checked_add(1).ok_or(StoreError::Limit)?;
@@ -132,8 +146,7 @@ impl CognitiveStore {
             tx.execute("UPDATE cg_cognitive_journals SET payload=$3,digest=$4,revision=$5 WHERE scope=$1 AND kind=$2",
                 &[&self.scope.as_str(), &kind, &next, &hash, &revision]).map_err(storage_error)?;
         }
-        tx.commit().map_err(|_| StoreError::CommitUnknown)?;
-        Ok(result)
+        Ok(())
     }
 }
 

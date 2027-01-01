@@ -306,6 +306,9 @@ impl Checkpoint {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredSession {
+    // Missing on pre-binding sessions. Never infer an empty history for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solver_ledgers: Option<std::collections::BTreeMap<String, String>>,
     checkpoint: Checkpoint,
     fence: u64,
 }
@@ -921,14 +924,12 @@ impl PostgresSessionStore {
                 DispatchKnowledge::Stopped
             };
             next.validate()?;
-            j.sessions[i] = StoredSession {
-                checkpoint: Checkpoint::from_typed(&next),
-                fence: current
-                    .fence
-                    .value()
-                    .checked_add(1)
-                    .ok_or(SessionError::LimitExceeded)?,
-            };
+            j.sessions[i].checkpoint = Checkpoint::from_typed(&next);
+            j.sessions[i].fence = current
+                .fence
+                .value()
+                .checked_add(1)
+                .ok_or(SessionError::LimitExceeded)?;
             Ok(None)
         })
     }
@@ -1005,6 +1006,7 @@ impl SessionJournalPort for PostgresSessionStore {
                 .ok_or(SessionError::InvalidState)?;
             j.commands.push(Ledger { key, outcome });
             j.sessions.push(StoredSession {
+                solver_ledgers: Some(Default::default()),
                 checkpoint,
                 fence: 1,
             });
@@ -1138,7 +1140,8 @@ impl SessionJournalPort for PostgresSessionStore {
                 .value()
                 .checked_add(1)
                 .ok_or(SessionError::LimitExceeded)?;
-            j.sessions[i] = StoredSession { checkpoint, fence };
+            j.sessions[i].checkpoint = checkpoint;
+            j.sessions[i].fence = fence;
             Ok(FencedSession {
                 checkpoint: transition.next,
                 fence: FenceToken::new(fence)?,

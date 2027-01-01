@@ -174,11 +174,12 @@ fn solver_host_uses_one_fenced_handler_and_no_preview_effect() {
 #[cfg(target_os = "linux")]
 #[test]
 fn solver_patch_rejects_escape_symlink_stale_source_and_duplicate() {
-    patch_case(false);
-    patch_case(true);
+    patch_case(false, false);
+    patch_case(true, false);
+    patch_case(false, true);
 }
 #[cfg(target_os = "linux")]
-fn patch_case(revoke: bool) {
+fn patch_case(revoke: bool, race: bool) {
     use crate::{
         development::Checkout,
         session_store::solver::{Budget, Effect, Outcome, Reservation},
@@ -324,6 +325,50 @@ fn patch_case(revoke: bool) {
             context_content_digest(&serde_json::to_vec(&report).unwrap()),
         )
         .unwrap();
+    if race {
+        let binding = store
+            .run(|j| Ok(j.sessions[0].solver_ledgers.take()))
+            .unwrap();
+        assert_eq!(
+            store.claim_patch(&work, &patch.digest()),
+            Err(SessionError::OutcomeUnknown)
+        );
+        store
+            .run(|j| {
+                j.sessions[0].solver_ledgers = Some([("step".into(), "unrelated".into())].into());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.claim_patch(&work, &patch.digest()),
+            Err(SessionError::StaleRevision)
+        );
+        store
+            .run(|j| {
+                j.sessions[0].solver_ledgers = binding;
+                Ok(())
+            })
+            .unwrap();
+        let peer = super::reconnect(&store);
+        let barrier = std::sync::Barrier::new(2);
+        let digest = patch.digest();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                store.claim_patch(&work, &digest)
+            });
+            barrier.wait();
+            let second = peer.claim_patch(&work, &digest);
+            assert!(matches!(
+                (first.join().unwrap(), second),
+                (Ok(()), Err(SessionError::OutcomeUnknown))
+                    | (Err(SessionError::OutcomeUnknown), Ok(()))
+            ));
+        });
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    }
     let release = Release {
         work,
         store: &store,
