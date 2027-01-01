@@ -127,6 +127,39 @@ print('200',end='')
     .unwrap();
     assert!(active.accepted);
     let session = start_session(&repo, "task").unwrap();
+    // A configured launcher failure must never fall back to the artifact handler.
+    use gateway_application::codex::CodexApplicationPort;
+    struct Unavailable;
+    impl solver_profiles::host::Launcher for Unavailable {
+        fn plan(
+            &self,
+            current: &FencedSession,
+        ) -> Result<solver_profiles::host::Launch, SessionError> {
+            assert_eq!(current.checkpoint.snapshot.session.as_str(), "task");
+            Err(SessionError::Unavailable)
+        }
+    }
+    let app = app.with_solver(std::sync::Arc::new(Unavailable));
+    let request = json!({
+        "schema_version":"2.0","scope":binding,"operation":"session.continue",
+        "correlation":{"request_id":"r"},
+        "execution":{"operating_mode":"DEVELOPMENT","execution_profile":"FULL_PATH"},
+        "input":{"session_id":"task","command_id":"try-solver","expected_revision":1,
+            "solver_selection":{"schema":"solver-selection/v1","mode":"auto","preview":false}}
+    });
+    let denied = app.execute("session.continue", &request);
+    assert_eq!(
+        denied["diagnostics"],
+        json!([{"code":"CG_SESSION_UNAVAILABLE"}]),
+        "{denied}"
+    );
+    assert_eq!(
+        repo.load(&owner(), &task.session)
+            .unwrap()
+            .checkpoint
+            .snapshot,
+        session.checkpoint.snapshot
+    );
     let step = PlanStepId::new("step").unwrap();
     let base = context_content_digest(task.base.as_bytes());
     let work = solver::Work {
