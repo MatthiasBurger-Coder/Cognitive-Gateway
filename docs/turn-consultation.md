@@ -75,6 +75,34 @@ Use the existing [edit entry](edit-consultation.md) and
 Never use this test path as approval for interactive, resumed or production
 traffic.
 
+### Codex terminal summary (#629)
+
+Keep the managed host's standard error visible in the terminal running
+the question pilot. By default each completed submission prints one line,
+for example `CG | Project facts delivered: 1. No suggestions reported.`
+The host checks the original instruction and delivery to the provider
+request before reporting a hit. The Rust engine currently supplies only
+project or session facts. The count says nothing about whether the solver
+used a fact. The receipt contains no typed recommendations or authorized
+dashboard link. The summary omits identifiers, excerpts and prompt text.
+
+Pass `show_summary=False` to `supervise(session, git=git, ...)` to hide
+these lines. Omit the option to restore them. A validated empty result
+prints `Lookup complete. No match.` Required lookup loss and denial stop
+the turn. Optional loss keeps the existing staging warning even when
+summaries are hidden. The warning is the only notice for that outcome.
+Retrying the same turn ID adds no summary. An identical new question
+gets its own line. Rendering runs once at host completion, outside the
+provider request and tool handling.
+
+To check the display, run the installed test below with
+`Turns.test_questions_and_failures` and observe standard error. Compare
+the hit, required outage, dispatch failure and no-match lines with the
+test's solver counter. Run `Turns.test_terminal_summary` to check exact
+output, retry suppression, denial and hidden mode. These observations
+cover the supervising terminal only. Standalone Codex, the interactive
+UI and Codex tool continuations remain unqualified.
+
 Build `cargo build --locked -p gateway-daemon --bin cg-edit --bin cg-turn`.
 Set the activation test variables, then run
 `python3 -IB tests/scripts/test_turn_supervisor.py -v`.

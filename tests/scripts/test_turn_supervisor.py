@@ -1,4 +1,6 @@
 """Installed client, real Turns owner and independent text-only solver counter."""
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -153,7 +155,43 @@ class Turns(unittest.TestCase):
                 owner.submit("After removal?", solve)
             self.assertEqual(len(requests), 4)
 
-    @unittest.skipUnless(client == "pi", "Pi scope handoff")
+    @unittest.skipUnless(client == "codex", "Managed Codex terminal")
+    def test_terminal_summary(self):
+        display = io.StringIO()
+        with redirect_stderr(display), activate(
+                self.home, self.client, self.project, launch=self.launch) as session, supervise(
+                session, git=self.git, lookup=self.lookup) as owner:
+            prompt = "Private question"
+            receipt = owner.submit(prompt, self.solve)
+            self.assertNotIn("CG |", self.body)
+            with self.assertRaisesRegex(Drift, "retry"):
+                owner.submit(prompt, self.solve, turn_id=receipt["binding"]["turn"])
+            self.assertEqual(self.sequence, ["read", "solve"])
+            self.reply = "no_match"
+            owner.submit(prompt, self.solve)
+            for status, reason in [("denied", "denied"), ("optional_unavailable", "unavailable")]:
+                self.reply = status
+                with self.assertRaisesRegex(Drift, reason):
+                    owner.submit(prompt, self.solve)
+        self.assertEqual(self.sequence, ["read", "solve"] * 2 + ["read", "read"])
+        self.assertEqual(display.getvalue().splitlines(), [
+            "CG | Project facts delivered: 1. No suggestions reported.",
+            "CG | Lookup complete. No match.",
+            "CG | Access denied. Stopped.",
+            "CG | Required lookup unavailable. Stopped.",
+        ])
+        display = io.StringIO()
+        with redirect_stderr(display), activate(
+                self.home, self.client, self.outside, launch=self.launch) as session, supervise(
+                session, lookup=self.lookup, show_summary=False) as owner:
+            self.reply = "hit"
+            owner.submit(prompt, self.solve)
+            self.assertEqual(display.getvalue(), "")
+            self.reply = "optional_unavailable"
+            owner.submit(prompt, self.solve)
+        self.assertEqual(display.getvalue().splitlines(), [
+            "CG optional lookup unavailable. Continuing unassisted."])
+
     def test_workspace_switch_and_opt_out(self):
         with activate(self.home, self.client, self.project, launch=self.launch) as session, supervise(
                 session, git=self.git, lookup=self.lookup) as owner:
