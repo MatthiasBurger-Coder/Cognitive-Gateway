@@ -105,6 +105,17 @@ fn key(work: &Work<'_>) -> Result<String, SessionError> {
         context_content_digest(&bytes).as_str()
     ))
 }
+fn database_time_ms(tx: &mut postgres::Transaction<'_>) -> Result<u64, SessionError> {
+    let now: i64 = tx
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+            &[],
+        )
+        .map_err(|_| SessionError::StorageUnavailable)?
+        .get(0);
+    u64::try_from(now).map_err(|_| SessionError::InvalidState)
+}
+
 impl PostgresSessionStore {
     pub fn solver_history(&self, work: &Work<'_>) -> Result<Option<Ledger>, SessionError> {
         let cp = &work.session.checkpoint;
@@ -162,14 +173,7 @@ impl PostgresSessionStore {
                 {
                     return Err(SessionError::InvalidState);
                 }
-                let now: i64 = tx
-                    .query_one(
-                        "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
-                        &[],
-                    )
-                    .map_err(|_| SessionError::StorageUnavailable)?
-                    .get(0);
-                let now = u64::try_from(now).map_err(|_| SessionError::InvalidState)?;
+                let now = database_time_ms(tx)?;
                 let candidate = context_content_digest(r.candidate.as_bytes());
                 let b = &r.budget;
                 if r.candidate.is_empty()
@@ -249,22 +253,31 @@ impl PostgresSessionStore {
         if outcome == Outcome::Reserved {
             return Err(SessionError::InvalidInput);
         }
-        self.store.transact(&ticket.key, &None::<Ledger>, |state| {
-            let ledger = state.as_mut().ok_or(SessionError::Unavailable)?;
-            let last = ledger
-                .attempts
-                .last_mut()
-                .ok_or(SessionError::InvalidState)?;
-            if ledger.request != ticket.request
-                || last.ordinal != ticket.ordinal
-                || last.outcome != Outcome::Reserved
-            {
-                return Err(SessionError::StaleRevision);
-            }
-            last.outcome = outcome;
-            last.observation = Some(observation);
-            Ok(())
-        })
+        let expired =
+            self.store
+                .transact_locked(&ticket.key, &None::<Ledger>, |state, tx, _| {
+                    let ledger = state.as_mut().ok_or(SessionError::Unavailable)?;
+                    let last = ledger
+                        .attempts
+                        .last_mut()
+                        .ok_or(SessionError::InvalidState)?;
+                    if ledger.request != ticket.request
+                        || last.ordinal != ticket.ordinal
+                        || last.outcome != Outcome::Reserved
+                    {
+                        return Err(SessionError::StaleRevision);
+                    }
+                    // Lock wait counts against the deadline. Never trust a runtime's reported duration.
+                    let expired = database_time_ms(tx)? >= ledger.deadline_ms;
+                    last.outcome = if expired { Outcome::Unknown } else { outcome };
+                    last.observation = Some(observation);
+                    Ok(expired)
+                })?;
+        // Returning an error inside the transaction would discard the observation.
+        if expired {
+            return Err(SessionError::LimitExceeded);
+        }
+        Ok(())
     }
 }
 impl PostgresSessionStore {

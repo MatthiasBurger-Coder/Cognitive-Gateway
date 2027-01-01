@@ -1162,6 +1162,55 @@ fn postgres_full_command_ledger_reserves_cancellation_and_archives_replay_keys()
 }
 
 #[test]
+fn solver_late_reports_are_quarantined_after_restart() {
+    use super::solver::*;
+    use gateway_domain::context_content_digest;
+    for outcome in [Outcome::Proposal, Outcome::OutOfMemoryBeforeEffect] {
+        let Some(repo) = repository() else { return };
+        let id = "late-solver";
+        let session = repo
+            .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+            .unwrap();
+        let base = context_content_digest(b"base");
+        let step = PlanStepId::new("step").unwrap();
+        let work = Work {
+            session: &session,
+            step: &step,
+            base: &base,
+        };
+        let reserve = |candidate| Reservation {
+            trace: None,
+            candidate,
+            cost: 1,
+            latency_ms: 10,
+            request: context_content_digest(b"late"),
+            budget: Budget {
+                attempts: 2,
+                cost: 2,
+                unit: "microcredits".into(),
+                latency_ms: 250,
+            },
+        };
+        let ticket = repo.reserve_solver(&work, reserve("first")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let digest = context_content_digest(b"late report");
+        assert_eq!(
+            repo.record_solver(ticket, outcome, digest.clone()),
+            Err(SessionError::LimitExceeded)
+        );
+        let restart = reconnect(&repo);
+        let history = restart.solver_history(&work).unwrap().unwrap();
+        assert_eq!(history.attempts.len(), 1);
+        assert_eq!(history.attempts[0].outcome, Outcome::Unknown);
+        assert_eq!(history.attempts[0].observation, Some(digest));
+        assert_eq!(
+            restart.reserve_solver(&work, reserve("next")).unwrap_err(),
+            SessionError::OutcomeUnknown
+        );
+    }
+}
+
+#[test]
 fn solver_reservations_survive_restart_and_hold_unknown_effects() {
     check_solver_restart(solver::Outcome::RejectedBeforeEffect);
 }
