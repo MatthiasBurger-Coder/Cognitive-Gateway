@@ -83,5 +83,72 @@ class Learning(unittest.TestCase):
             report(record, frozen)
 
 
+def solver_data(size=20):
+    def ref(i):
+        return f"{i:064x}"
+    controls = {k: ref(i + 1) for i, k in enumerate((
+        "scope", "class_version", "revision", "tools", "grants", "budget",
+        "client_version", "profile", "pricing"))}
+    manifest = dict(controls, version="solver-comparison/v1", start_utc=1, end_utc=3,
+                    client="pi", incumbent=ref(10), candidate=ref(11),
+                    cohort={ref(i+20): ref(i+100) for i in range(size)})
+    rows = []
+    for task, inputs in manifest["cohort"].items():
+        for arm, price in (("incumbent", 5), ("candidate", 2)):
+            rows.append(dict(controls, client="pi", task=task, inputs=inputs, utc=2,
+                             solver=manifest[arm], id=ref(200+len(rows)), ordinal=1,
+                             budget_ok=True, privacy_ok=True, terminal=True, verified=True,
+                             verification=ref(300+len(rows)), latency_ms=20,
+                             input=12, output=8, cost_micros=price))
+    return dict(manifest=manifest, attempts=rows)
+
+
+class SolverComparison(unittest.TestCase):
+    def test_strict_threshold_and_order_independent_replay(self):
+        self.assertIsNone(run(solver_data(19))["proposal"])
+        sample = solver_data()
+        expected = run(sample)
+        self.assertIsNotNone(expected["proposal"])
+        sample["attempts"].reverse()
+        sample["attempts"].append(sample["attempts"][0].copy())
+        self.assertEqual(expected, run(sample))
+        for row in sample["attempts"]:
+            row["cost_micros"] = 5
+        self.assertIsNone(run(sample)["proposal"])
+
+    def test_failure_costs_and_unknown_prices(self):
+        sample = solver_data(2)
+        a = sample["attempts"][1]
+        a.update(verified=False, cost_micros=3, terminal=False)
+        sample["attempts"].append(dict(a, id="f"*64, ordinal=2, terminal=True,
+                                       cost_micros=5))
+        result = run(sample)["candidate"]
+        self.assertEqual((result["attempts"], result["verified"], result["p95_ms"]), (3, 1, 40))
+        self.assertEqual(result["cost_per_verified"], 10)
+        a["cost_micros"] = None
+        self.assertIsNone(run(sample)["candidate"]["cost_per_verified"])
+        a["cost_micros"] = 3
+        sample["attempts"][3]["verified"] = False
+        self.assertIsNone(run(sample)["candidate"]["cost_per_verified"])
+
+    def test_exclusions_and_regressions_withhold_proposal(self):
+        for key, value in (("privacy_ok", False), ("budget_ok", False), ("verified", False),
+                           ("input", None), ("cost_micros", None), ("grants", "f"*64),
+                           ("utc", 3), ("terminal", False)):
+            sample = solver_data()
+            sample["attempts"][1][key] = value
+            self.assertIsNone(run(sample)["proposal"], key)
+        sample = solver_data()
+        sample["attempts"][1]["latency_ms"] = 21
+        self.assertEqual(run(sample)["candidate"]["p95_ms"], 20)
+        sample["attempts"][3]["latency_ms"] = 21
+        self.assertIsNone(run(sample)["proposal"])
+        sample["attempts"].append(dict(sample["attempts"][0], input=999))
+        with self.assertRaises(ValueError):
+            run(sample)
+
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -469,3 +469,139 @@ fn no_model_installation_is_needed_for_successful_deterministic_or_reflex_execut
         assert!(trace.effective_invocations.is_empty());
     }
 }
+
+fn admitted() -> solver::Admission {
+    let digest = context_content_digest(b"binding");
+    solver::Admission {
+        profile: context_content_digest(b"profile"),
+        manual_required: false,
+        allowed: [
+            ("local-a".into(), digest.clone()),
+            ("local-b".into(), digest),
+        ]
+        .into(),
+        handlers: ["builtin".into()].into(),
+        attempts: 2,
+        timeout_ms: 300000,
+        cost_unit: "microcredits".into(),
+        max_cost: 10,
+        external: false,
+    }
+}
+fn selection(preview: bool) -> solver::Selection {
+    solver::Selection {
+        schema: solver::Schema::V1,
+        mode: solver::Mode::Auto,
+        preview,
+    }
+}
+#[test]
+fn task_pin_is_strict_and_preview_has_no_runner() {
+    use solver::*;
+    for invalid in [
+        r#"{"schema":"solver-selection/v1","mode":"auto","preview":true,"candidate_id":"local-a"}"#,
+        r#"{"schema":"solver-selection/v1","mode":"manual","preview":true}"#,
+        r#"{"schema":"solver-selection/v1","mode":"auto","preview":true,"extra":false}"#,
+    ] {
+        assert!(serde_json::from_str::<Selection>(invalid).is_err());
+    }
+    let runtime = Runtime::new();
+    let r = runtime.request();
+    let mut s = execution_snapshot(&r);
+    let pin:Selection=serde_json::from_str(r#"{"schema":"solver-selection/v1","mode":"manual","candidate_id":"local-b","preview":true}"#).unwrap();
+    let view = Task::prepare(r.clone(), s.clone(), pin.clone(), admitted())
+        .unwrap()
+        .run(&runtime)
+        .unwrap();
+    let p = view.projection();
+    assert_eq!(p["selected"], "local-b");
+    assert_eq!(p["attempts"], serde_json::json!([]));
+    assert_eq!(runtime.prepares.get(), 0);
+    s.routes.candidates[1].available = false;
+    assert!(matches!(
+        Task::prepare(r.clone(), s.clone(), pin.clone(), admitted())
+            .unwrap()
+            .run(&runtime),
+        Err(Denial::NoEligibleRoute)
+    ));
+    let mut automatic = Runtime::new();
+    automatic.succeed_on = 0;
+    let view = Task::prepare(r.clone(), s, selection(false), admitted())
+        .unwrap()
+        .run(&automatic)
+        .unwrap();
+    assert_eq!(view.projection()["selected"], "local-a");
+    assert_eq!(automatic.calls.get(), 1);
+    let mut r = r;
+    r.deterministic_sufficient = true;
+    let mut s = execution_snapshot(&r);
+    let mut builtin = candidate("builtin", CognitiveRoute::Deterministic);
+    builtin.output_contracts = vec![r.output_contract.clone()];
+    s.routes.candidates.push(builtin);
+    assert!(matches!(
+        Task::prepare(r.clone(), s.clone(), pin, admitted()),
+        Err(Denial::PinConflict)
+    ));
+    let view = Task::prepare(r, s, selection(false), admitted())
+        .unwrap()
+        .run(&runtime)
+        .unwrap();
+    assert_eq!(view.projection()["selected"], "builtin");
+    assert_eq!(runtime.model_calls.get(), 0);
+}
+#[test]
+fn solver_retry_requires_matching_no_effect_evidence_and_fresh_preparation() {
+    use solver::SafeFailure::{InvalidProposal, OutOfMemory};
+    struct Host(Runtime, bool, Option<solver::SafeFailure>);
+    impl InvocationRouteRuntime for Host {
+        fn solver_failure(&self, _: &RouteAttemptReport) -> Option<solver::SafeFailure> {
+            self.2
+        }
+        fn prepare(
+            &self,
+            r: &CognitiveRouteRequest,
+            c: &RouteCandidate,
+        ) -> Result<
+            gateway_application::context_application::CompiledStep,
+            gateway_application::context_application::ContextApplicationError,
+        > {
+            self.0.prepare(r, c)
+        }
+        fn attempt(
+            &self,
+            h: RouteHandoff<'_>,
+            p: Option<&PreparedModelInvocation>,
+        ) -> RouteAttemptReport {
+            let mut report = self.0.attempt(h, p);
+            if self.1 && report.outcome == RouteAttemptOutcome::ModelFailure {
+                report.outcome = RouteAttemptOutcome::InvalidOutput;
+            }
+            report
+        }
+    }
+    for (invalid, evidence, recoverable) in [
+        (true, Some(InvalidProposal), true),
+        (false, Some(OutOfMemory), true),
+        (true, None, false),
+        (false, None, false),
+        (false, Some(InvalidProposal), false),
+        (true, Some(OutOfMemory), false),
+    ] {
+        let host = Host(Runtime::new(), invalid, evidence);
+        let r = host.0.request();
+        let s = execution_snapshot(&r);
+        let result = solver::Task::prepare(r, s, selection(false), admitted())
+            .unwrap()
+            .run(&host)
+            .unwrap();
+        let n = if recoverable { 2 } else { 1 };
+        assert_eq!(host.0.prepares.get(), n);
+        let telemetry = result.execution.unwrap().routing;
+        assert_eq!(telemetry.attempts.len(), n);
+        assert_eq!(telemetry.consumed_cost, n as u64);
+        assert_eq!(
+            telemetry.disposition == RoutingDisposition::Success,
+            recoverable
+        );
+    }
+}

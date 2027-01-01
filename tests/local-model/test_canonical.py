@@ -55,6 +55,101 @@ def request():
             'options': {'temperature': 0, 'top_p': .9, 'top_k': 20, 'stop': ['END'], 'seed': 42}}
 
 
+class SolverTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        from service import load, validate, SCHEMA
+        profile = json.loads((ROOT / 'models/qwen3-1.7b-coding-solver-v1.json').read_text())
+        validate(load(SCHEMA), profile)
+        suite = json.loads((ROOT / 'models/suites/coding-intent-v1.json').read_text())
+        baseline = json.loads((ROOT / 'models/suites/semantic-proposal-v1.json').read_text())
+        self.assertEqual(suite['id'], profile['qualification_suite'])
+        self.assertEqual(suite['id'], profile['prompt_version'])
+        for key in ('limits', 'output_schema', 'input_contract', 'output_contract'):
+            self.assertEqual(suite[key], baseline[key])
+        for case in baseline['cases']:
+            self.assertIn(case, suite['cases'])
+        self.assertEqual(profile['lifecycle'], 'candidate')
+        self.assertEqual(profile['qualification_status'], 'unqualified')
+        self.registry = Registry()
+        self.registry.data.update(profile, lifecycle='active', runtime_model='snapshot',
+                                  artifact_digest='sha256:' + 'a'*64, template_digest='sha256:' + 'b'*64)
+        self.registry.state = {'aliases': {'coding-solver': profile['model_id']}}
+        self.probe = {'schema_version': 'solver-observation/v1', 'model_id': profile['model_id']}
+        self.call = dict(request(), model_id=profile['model_id'], model_version=profile['model_version'],
+                         output_contract='patch-v1', context_limit=profile['context_limit'])
+        self.loaded = {'name': 'snapshot', 'digest': 'a'*64, 'size_vram': 0,
+                       'context_length': profile['context_limit'], 'expires_at': '2099-01-01T00:00:00Z',
+                       'details': {'family': 'qwen3', 'parameter_size': '2.0B', 'quantization_level': 'Q4_K_M'}}
+        self.models = [self.loaded]
+        self.paths = []
+        runtime = self.registry.runtime
+        runtime.endpoint = 'http://127.0.0.1:11434'
+        runtime.timeout = 10
+
+        def call(path, body=None):
+            self.paths.append(path)
+            if path == '/api/ps':
+                return {'models': self.models}
+            self.assertEqual(path, '/api/chat')
+            self.assertEqual(body['options']['num_gpu'], 0)
+            return runtime.result
+
+        runtime.call = call
+
+    def test_solver_requires_canonical_loopback_before_any_probe(self):
+        for endpoint in ['http://127.0.0.1:65536', 'http://127.0.0.1:0', 'http://127.0.0.1:01',
+                         'http://user@127.0.0.1:11434', 'http://localhost:11434',
+                         'http://127.0.0.2:11434', 'http://127.0.0.1:11434/',
+                         'http://127.0.0.1:11434?', 'http://127.0.0.1:11434\n',
+                         'http://[invalid', 'http://127.0.0.1', None]:
+            self.registry.runtime.endpoint = endpoint
+            with self.subTest(endpoint=endpoint), self.assertRaises(ModelError):
+                invoke(self.registry, self.probe)
+        self.assertEqual(self.paths, [])
+
+    def test_preview_identity_and_recheck(self):
+        obs = invoke(self.registry, self.probe)
+        self.assertEqual(self.paths, ['/api/ps'])
+        self.assertEqual((obs['variant'], obs['parameter_size']), ('1.7b', '2.0b'))
+        self.assertEqual(obs['artifact_digest'], self.call['artifact_digest'])
+        self.assertNotIn('messages', obs)
+        invoke(self.registry, self.call)
+        self.assertEqual(self.paths[1:], ['/api/ps', '/api/chat', '/api/ps'])
+
+    def test_deny_before_model_call(self):
+        for changed in [{'digest': 'c'*64}, {'name': 'other'}, {'size_vram': 1},
+                        {'context_length': 1024}, {'expires_at': '2001-01-01T00:00:00Z'}, {'details': {}}]:
+            self.models = [dict(self.loaded, **changed)]
+            with self.subTest(changed=changed), self.assertRaises(ModelError):
+                invoke(self.registry, self.call)
+        for self.models in [[], [self.loaded, self.loaded]]:
+            with self.assertRaises(ModelError):
+                invoke(self.registry, self.call)
+        self.models = [self.loaded]
+        for invalid in [dict(self.probe, messages=[]), dict(self.call, max_output_tokens=2049),
+                        dict(self.call, output_contract='semantic-proposal/1.0')]:
+            with self.assertRaises(ModelError):
+                invoke(self.registry, invalid)
+        self.registry.runtime.endpoint = 'https://remote.invalid'
+        with self.assertRaises(ModelError):
+            invoke(self.registry, self.call)
+        self.assertNotIn('/api/chat', self.paths)
+
+    def test_lost_residency_discards_output(self):
+        previous = self.registry.runtime.call
+
+        def evict(path, body=None):
+            if path == '/api/chat':
+                self.models = []
+            return previous(path, body)
+
+        self.registry.runtime.call = evict
+        with self.assertRaises(ModelError):
+            invoke(self.registry, self.call)
+        self.assertEqual(self.paths.count('/api/chat'), 1)
+
+
 class CanonicalTests(unittest.TestCase):
     def test_actual_wire_controls_and_provenance(self):
         for mode in ['JSON', 'JSON_SCHEMA']:

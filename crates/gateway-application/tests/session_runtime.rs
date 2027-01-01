@@ -778,6 +778,43 @@ fn accepted_consent_is_checked_live_and_again_after_current_authority_changes() 
 }
 
 #[test]
+fn solver_selection_is_strict_and_only_for_continue() {
+    use serde_json::json;
+    let mut request = json!({"schema_version":"2.0","scope":{"workspace_id":"w","project_id":"p","binding_id":"b"},"operation":"session.continue","correlation":{"request_id":"r"},"execution":{"operating_mode":"DEVELOPMENT","execution_profile":"FULL_PATH"},"input":{"session_id":"host","command_id":"next","expected_revision":1}});
+    let decode = |r: &serde_json::Value| boundary::decode("session.continue", r);
+    assert!(matches!(
+        decode(&request),
+        Ok(boundary::Decoded::Command(SessionCommand::Continue { .. }))
+    ));
+    for preview in [true, false] {
+        let auto = json!({"schema":"solver-selection/v1","mode":"auto","preview":preview});
+        let manual = json!({"schema":"solver-selection/v1","mode":"manual","candidate_id":"local-a","preview":preview});
+        for selection in [auto.clone(), manual.clone()] {
+            request["input"]["solver_selection"] = selection.clone();
+            let Ok(boundary::Decoded::Solver(_, parsed)) = decode(&request) else {
+                panic!("selection rejected")
+            };
+            assert_eq!(json!(parsed), selection);
+            let mut cancel = request.clone();
+            cancel["operation"] = json!("session.cancel");
+            assert!(boundary::decode("session.cancel", &cancel).is_err());
+        }
+        for (mut value, key, field) in [
+            (auto.clone(), "candidate_id", json!("a")),
+            (auto.clone(), "mode", json!("manual")),
+            (auto.clone(), "schema", json!("solver-selection/v2")),
+            (auto, "preview", json!("false")),
+            (manual.clone(), "candidate_id", json!("")),
+            (manual, "allow_external", json!(true)),
+        ] {
+            value[key] = field;
+            request["input"]["solver_selection"] = value;
+            assert!(decode(&request).is_err());
+        }
+    }
+}
+
+#[test]
 fn v2_boundary_refuses_wrong_versions_claims_and_invalid_projections() {
     use serde_json::json;
     let request = json!({"schema_version":"2.0","scope":{"workspace_id":"w","project_id":"p","binding_id":"b"},"operation":"session.start","correlation":{"request_id":"r"},"execution":{"operating_mode":"HARDENING","execution_profile":"FULL_PATH"},"input":{"command_id":"start","intent":{"kind":"document","contract":"cg.intent","contract_version":"1.0","document":goal(false).intent()}}});

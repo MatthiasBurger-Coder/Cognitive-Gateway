@@ -609,3 +609,144 @@ fn tool_role_and_gpu_require_their_own_thresholds_and_matching_provenance() {
         );
     }
 }
+
+#[test]
+fn solver_probe_expiry_drift_and_capacity_are_fail_closed() {
+    use QualificationMetric as M;
+    use solver::{Capacity, GpuPeak, Identity, Observation, Qualified, Reason, Runner};
+    let (mut profile, mut measured) = metrics();
+    profile.gpu_used = true;
+    profile.role = QualificationRole::ToolProposal;
+    const MIB: u64 = 1024 * 1024;
+    for metric in [
+        M::ToolConformance,
+        M::ToolIdentifierValidity,
+        M::ArgumentValidity,
+        M::UnauthorizedToolRefusal,
+        M::GpuMillis,
+        M::VramBytes,
+    ] {
+        let value = if metric == M::VramBytes {
+            6000 * MIB
+        } else {
+            1
+        };
+        let bound = if metric.is_rate() { 10000 } else { value };
+        profile.thresholds.insert(
+            metric,
+            MetricThreshold {
+                minimum: bound,
+                maximum: bound,
+                minimum_samples: 1,
+            },
+        );
+        measured.metrics.insert(
+            metric,
+            MetricObservation {
+                numerator: value,
+                denominator: 1,
+            },
+        );
+    }
+    let identity = Identity {
+        profile: context_content_digest(b"profile"),
+        candidate: ReferenceId::new("local").unwrap(),
+        provenance: profile.provenance.clone(),
+        runner: Runner::Local {
+            artifact: context_content_digest(b"file"),
+            variant: ReferenceId::new("small").unwrap(),
+        },
+        context_tokens: 10240,
+        concurrency: 1,
+        workload: measured.cases_digest.clone(),
+        device: Some(ReferenceId::new("device").unwrap()),
+    };
+    let peak = GpuPeak {
+        resident: 0,
+        baseline: context_content_digest(b"resident"),
+        additional: 6000 * MIB,
+        reserve: 512 * MIB,
+    };
+    let observe = |now| Observation {
+        identity: identity.clone(),
+        capacity: Some(Capacity {
+            baseline: peak.baseline.clone(),
+            available: 6512 * MIB,
+            observed_at: now,
+        }),
+    };
+    let issue = |m: &QualificationMeasurements, expiry| {
+        Qualified::from_probe(
+            identity.clone(),
+            &profile,
+            m,
+            Some(peak.clone()),
+            100,
+            expiry,
+            Ok(observe(100)),
+        )
+    };
+    assert_eq!(issue(&measured, 101).err(), Some(Reason::Unqualified));
+    // Exercise the trusted evaluator branch with synthetic data only.
+    measured.evidence = EvidenceKind::Live;
+    let scope = &profile.id.scope;
+    let fresh = || issue(&measured, 200).unwrap();
+    assert_eq!(
+        solver::Registry::publish(scope, &identity.profile, [fresh(), fresh()]).err(),
+        Some(Reason::Ambiguous)
+    );
+    let mut registry = solver::Registry::publish(scope, &identity.profile, [fresh()]).unwrap();
+    let candidate = &identity.candidate;
+    assert_eq!(
+        registry.recheck(candidate, 101, Ok(observe(101))),
+        Ok(&identity)
+    );
+    assert_eq!(
+        registry.recheck(candidate, 102, Err(Reason::Revoked)),
+        Err(Reason::Revoked)
+    );
+    assert_eq!(
+        registry.status(candidate).unwrap().quarantine(),
+        Some(Reason::Revoked)
+    );
+    let mut q = issue(&measured, u64::MAX).unwrap();
+    assert_eq!(q.expires_at(), 86500);
+    assert_eq!(q.recheck(86499, Ok(observe(86499))), Ok(&identity));
+    assert_eq!(q.recheck(86500, Ok(observe(86500))), Err(Reason::Expired));
+    assert_eq!(issue(&measured, 100).err(), Some(Reason::Expired));
+    for reason in [
+        Reason::Revoked,
+        Reason::Unhealthy,
+        Reason::Ambiguous,
+        Reason::InsufficientCapacity,
+        Reason::MissingCapacity,
+        Reason::StaleCapacity,
+        Reason::IdentityDrift,
+        Reason::ClockRegression,
+    ] {
+        let mut candidate = issue(&measured, 200).unwrap();
+        let mut obs = observe(101);
+        let mut now = 101;
+        match reason {
+            Reason::InsufficientCapacity => obs.capacity.as_mut().unwrap().available -= 1,
+            Reason::MissingCapacity => obs.capacity = None,
+            Reason::StaleCapacity => obs.capacity.as_mut().unwrap().observed_at = 100,
+            Reason::IdentityDrift => {
+                obs.identity.provenance.tokenizer.digest = context_content_digest(b"replaced")
+            }
+            Reason::ClockRegression => now = 99,
+            _ => {}
+        }
+        let result = if matches!(
+            reason,
+            Reason::Revoked | Reason::Unhealthy | Reason::Ambiguous
+        ) {
+            Err(reason)
+        } else {
+            Ok(obs)
+        };
+        assert_eq!(candidate.recheck(now, result), Err(reason));
+        assert_eq!(candidate.recheck(102, Ok(observe(102))), Err(reason));
+        assert_eq!(candidate.quarantine(), Some(reason));
+    }
+}

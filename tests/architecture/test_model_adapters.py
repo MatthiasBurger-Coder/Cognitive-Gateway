@@ -14,8 +14,16 @@ class ModelAdaptersArchitecture(unittest.TestCase):
             for dependency in ('gateway-daemon', 'reqwest', 'async-openai'):
                 self.assertNotIn(dependency, manifest)
         source = (ROOT / 'crates/gateway-daemon/src/model_adapters.rs').read_text()
-        for boundary in ('BoundedInvocationPort', 'r.context.check()', 'check_context', 'env_clear()', 'Stdio::null()'):
+        for boundary in ('BoundedInvocationPort', 'env_clear()', 'Stdio::null()'):
             self.assertIn(boundary, source)
+        execute = source.split('fn execute(', 1)[1].split('fn invoke(', 1)[0]
+        self.assertLess(execute.index('check_context(r.context)?'), execute.index('http(self, r.context,'))
+        check, http = source.split('fn check_context(', 1)[1].split('fn http(', 1)
+        self.assertIn('context.check()', check)
+        self.assertLess(http.index('check_context(context)?'), http.index('Command::new('))
+        polling = http.split('let status = loop {', 1)[1].split('match child.try_wait()', 1)[0]
+        self.assertIn('if let Err(error) = check_context(context)', polling)
+        self.assertLess(polling.index('child.kill()'), polling.index('child.wait()'))
         docker = (ROOT / 'services/local-model/Dockerfile').read_text()
         self.assertIn('services/local-model/canonical.py', docker)
 

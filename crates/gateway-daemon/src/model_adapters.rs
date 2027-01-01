@@ -3,6 +3,7 @@
 mod proposals;
 
 use gateway_application::{
+    codex::RequestContext,
     invocation_resilience::{
         BoundedInvocationPort, BoundedInvocationRequest, InvocationAttemptResponse,
     },
@@ -378,7 +379,7 @@ impl HttpModelAdapter {
         r: &BoundedInvocationRequest<'_>,
     ) -> Result<(Vec<u8>, Option<ProviderUsage>, AdapterReceipt), AdapterDiagnostic> {
         use AdapterDiagnostic as D;
-        check_context(r)?;
+        check_context(r.context)?;
         if r.max_output_bytes == 0
             || r.max_output_bytes > gateway_domain::output_parsing::MAX_OUTPUT_BYTES
         {
@@ -439,7 +440,7 @@ impl HttpModelAdapter {
         {
             return Err(D::InvalidBinding);
         }
-        let raw = http(self, r, &body)?;
+        let raw = http(self, r.context, r.max_output_bytes, &body)?;
         if self
             .credential
             .as_ref()
@@ -567,19 +568,38 @@ impl BoundedInvocationPort for HttpModelAdapter {
         InvocationAttemptResponse { output, usage }
     }
 }
-fn check_context(r: &BoundedInvocationRequest<'_>) -> Result<(), AdapterDiagnostic> {
-    r.context.check().map_err(|e| match e {
+#[cfg(target_os = "linux")]
+pub(crate) fn solver_observation(
+    port: u16,
+    model: &ReferenceId,
+    context: &RequestContext,
+) -> Result<Vec<u8>, AdapterDiagnostic> {
+    let adapter = HttpModelAdapter::new(
+        AdapterKind::LocalServiceV1,
+        format!("http://127.0.0.1:{port}"),
+        None,
+    )?;
+    if port == 0 || adapter.credential.is_none() {
+        return Err(AdapterDiagnostic::InvalidConfiguration);
+    }
+    let body = json!({"schema_version":"solver-observation/v1","model_id":model});
+    http(&adapter, context, 0, &body)
+}
+
+fn check_context(context: &RequestContext) -> Result<(), AdapterDiagnostic> {
+    context.check().map_err(|e| match e {
         gateway_application::codex::FacadeError::Cancelled => AdapterDiagnostic::Cancelled,
         _ => AdapterDiagnostic::DeadlineExceeded,
     })
 }
 fn http(
     adapter: &HttpModelAdapter,
-    r: &BoundedInvocationRequest<'_>,
+    context: &RequestContext,
+    max_output_bytes: usize,
     body: &Value,
 ) -> Result<Vec<u8>, AdapterDiagnostic> {
     use AdapterDiagnostic as D;
-    check_context(r)?;
+    check_context(context)?;
     // Disable user curlrc, redirects, retries and ambient credentials/proxies.
     let mut command = Command::new(crate::curl::EXECUTABLE);
     command
@@ -614,7 +634,7 @@ fn http(
         adapter.endpoint,
         adapter.kind.path(),
         crate::curl::quoted(&body.to_string()),
-        r.context
+        context
             .deadline
             .saturating_duration_since(std::time::Instant::now())
             .as_secs_f64()
@@ -628,7 +648,7 @@ fn http(
     }
     // Bounded readers avoid an unbounded wait_with_output allocation. Scoped
     // threads drain both pipes while the owner polls cancellation and reaps curl.
-    let ceiling = r.max_output_bytes.saturating_mul(6).saturating_add(16384);
+    let ceiling = max_output_bytes.saturating_mul(6).saturating_add(16384);
     thread::scope(|scope| {
         let mut stdin = child.stdin.take().expect("piped");
         let writer = scope.spawn(move || stdin.write_all(config.as_bytes()));
@@ -641,7 +661,7 @@ fn http(
                 .map(|_| bytes)
         });
         let status = loop {
-            if let Err(error) = check_context(r) {
+            if let Err(error) = check_context(context) {
                 let _ = child.kill();
                 let _ = child.wait();
                 break Err(error);

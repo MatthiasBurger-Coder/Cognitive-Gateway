@@ -116,6 +116,28 @@ impl<J: SessionRepositoryPort, H: StructuredSessionHost> SessionCoordinator<J, H
         result.checkpoint.validate()?;
         Ok(result)
     }
+    /// Compile only the current, already-authorized context artifact. No action,
+    /// consent transition or journal mutation is permitted during routing.
+    pub fn compile_routed_artifact(
+        &self,
+        expected: &FencedSession,
+    ) -> Result<crate::context_application::CompiledStep, SessionError> {
+        let cp = &expected.checkpoint;
+        cp.goal.artifact_basis()?;
+        if self.load(&cp.owner, &cp.snapshot.session)? != *expected {
+            return Err(SessionError::StaleRevision);
+        }
+        if cp.snapshot.state != SessionState::Runnable || cp.pending.is_some() {
+            return Err(SessionError::InvalidState);
+        }
+        let now = self.host.now_ms()?;
+        if now >= cp.budget.deadline_ms || cp.budget.actions >= cp.budget.max_actions {
+            return Err(SessionError::LimitExceeded);
+        }
+        self.compile(cp, self.host.prepare(cp)?, now)
+            .map(|pair| pair.0)
+    }
+
     fn duplicate(&self, owner: &OwnerBinding, command: &CommandId) -> Result<bool, SessionError> {
         match self.repository.command_outcome(&CommandKey {
             owner: owner.clone(),

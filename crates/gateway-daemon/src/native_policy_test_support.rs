@@ -6,10 +6,10 @@ use gateway_domain::*;
 use gateway_policy::*;
 #[allow(dead_code)]
 #[path = "../../gateway-application/tests/support/composition.rs"]
-mod composition;
+pub(crate) mod composition;
 #[allow(dead_code)]
 #[path = "../../gateway-application/tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 pub(crate) struct NativePolicy {
     pub(crate) resolved: ResolvedPlan,
     pub(crate) authority: PolicyAuthority,

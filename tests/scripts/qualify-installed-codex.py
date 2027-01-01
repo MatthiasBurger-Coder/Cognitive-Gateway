@@ -188,7 +188,7 @@ def verify_catalog(tools, sessions=False):
             raise ValueError('installed tool operation differs from catalog')
 
 
-def qualify_sessions(fixture, invoke, reconnect):
+def qualify_sessions(fixture, invoke, reconnect, artifact_solver=False):
     """Every lifecycle call uses the installed client; CLI only inspects or issues authority."""
     checks = []
     def state(result, expected):
@@ -237,7 +237,31 @@ def qualify_sessions(fixture, invoke, reconnect):
     denied(approve, 'CG_DUPLICATE_COMMAND')
     stale = fixture.mutate('continue', pending, 'installed-stale')
     denied(stale, 'CG_STALE_REVISION')
-    done = state(invoke(fixture.mutate('continue', accepted, 'installed-run')), 'completed')
+    fields = {}
+    if artifact_solver:
+        selection = {'schema': 'solver-selection/v1', 'mode': 'auto', 'preview': True}
+        preview = fixture.mutate('continue', accepted, 'installed-preview', solver_selection=selection)
+        pin = dict(selection, mode='manual', candidate_id='local', preview=False)
+        denied(fixture.mutate('continue', accepted, 'installed-pin', solver_selection=pin),
+               'CG_SOLVER_PIN_CONFLICT')
+        planned = invoke(preview)
+        if (planned['status'] != 'ok' or planned != fixture.cli(preview)
+                or planned['result']['solver']['selected'] != 'context-artifact'
+                or planned['result']['solver']['attempts']
+                or planned['result']['budget'] != accepted['result']['budget']
+                or planned['result']['session'] != accepted['result']['session']):
+            raise ValueError('installed solver preview mismatch')
+        checks.append('context-artifact-preview')
+        fields['solver_selection'] = dict(selection, preview=False)
+    executed = invoke(fixture.mutate('continue', accepted, 'installed-run', **fields))
+    if artifact_solver:
+        executed = copy.deepcopy(executed)
+        route = executed['result'].pop('solver')
+        if route['selected'] != 'context-artifact' or route['attempts'] != [
+                {'ordinal': 1, 'candidate': 'context-artifact', 'observed': None, 'outcome': 'SUCCESS'}]:
+            raise ValueError('installed deterministic routing mismatch')
+        checks.append('context-artifact-single-attempt')
+    done = state(executed, 'completed')
     if done['result']['budget']['actions'] != 1 or not done['result']['session']['final_evidence']:
         raise ValueError('verified result or bounded action missing')
     reconnect()
@@ -270,7 +294,11 @@ def main():
                         help='Also qualify resolve/explain/compile with explicit neutral fixture inputs')
     parser.add_argument('--shared-session-fixture', action='store_true',
                         help='Qualify canonical and all six session tools; requires disposable PostgreSQL')
+    parser.add_argument('--artifact-solver', action='store_true',
+                        help='Exercise deterministic selection with the shared session fixture')
     args = parser.parse_args()
+    if args.artifact_solver and not args.shared_session_fixture:
+        parser.error('--artifact-solver requires --shared-session-fixture')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = {'scope': 'installed Codex -> shipped CG inspection', 'status': 'RUNNING',
@@ -355,6 +383,10 @@ def main():
                 if args.shared_session_fixture:
                     fixture.configure(consent=True)
                     fixture.add_sources()
+                    if args.artifact_solver:
+                        fixture.activate_solver_fixture()
+                        fixture.config['artifact_solver_origin'] = 'codex'
+                        fixture.save()
                 else:
                     fixture.prepare()
                 launch, request = fixture.launch, fixture.request
@@ -475,7 +507,7 @@ def main():
                         time.sleep(0.1)
                     raise ValueError('installed reconnect failed')
 
-                sessions = qualify_sessions(fixture, invoke_session, reconnect)
+                sessions = qualify_sessions(fixture, invoke_session, reconnect, args.artifact_solver)
                 report['session_checks'] = sessions['checks']
                 report['session_cli_inspection_parity'] = True
                 report['consent_issuer'] = 'trusted operator cg-local session.authority; never Codex approval'

@@ -267,6 +267,17 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
         };
         let cp = checkpoint(&repo, decision);
         let current = repo.create(&CommandId::new(decision).unwrap(), cp).unwrap();
+        let base = gateway_domain::context_content_digest(b"authority");
+        let step = PlanStepId::new("step").unwrap();
+        repo.reserve_solver(
+            &solver::Work {
+                session: &current,
+                step: &step,
+                base: &base,
+            },
+            solver_reservation(),
+        )
+        .unwrap();
         let pending = repo.append(&owner(), pause(&current)).unwrap();
         let target = pending.checkpoint.snapshot.pending.as_ref().unwrap();
         let mut stale = target.clone();
@@ -390,6 +401,17 @@ fn postgres_trusted_grants_preserve_denial_withdrawal_and_consumed_history() {
             ),
             Err(SessionError::InvalidState)
         );
+        repo.read(|j| {
+            assert!(
+                j.sessions[0]
+                    .solver_ledgers
+                    .as_ref()
+                    .unwrap()
+                    .contains_key("step")
+            );
+            Ok(())
+        })
+        .unwrap();
     }
 }
 #[test]
@@ -1160,3 +1182,357 @@ fn postgres_full_command_ledger_reserves_cancellation_and_archives_replay_keys()
     };
     assert_eq!(reconnect(&repo).command_outcome(&key).unwrap().session, id);
 }
+
+fn solver_reservation() -> solver::Reservation<'static> {
+    solver::Reservation {
+        trace: None,
+        candidate: "local",
+        cost: 0,
+        latency_ms: 10,
+        request: gateway_domain::context_content_digest(b"same-step"),
+        budget: solver::Budget {
+            attempts: 1,
+            cost: 0,
+            unit: "microcredits".into(),
+            latency_ms: 30000,
+        },
+    }
+}
+
+#[test]
+fn solver_binding_and_first_attempt_roll_back_together() {
+    let Some(repo) = repository() else { return };
+    let id = "rollback";
+    let session = repo
+        .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+        .unwrap();
+    let step = PlanStepId::new("step").unwrap();
+    let base = gateway_domain::context_content_digest(b"base");
+    let work = solver::Work {
+        session: &session,
+        step: &step,
+        base: &base,
+    };
+    let scope = repo.store.scope().as_str();
+    let mut db = postgres::Client::connect(
+        &std::env::var("CG_TEST_ADMIN_DATABASE").unwrap(),
+        postgres::NoTls,
+    )
+    .unwrap();
+    let name = format!(
+        "cg_solver_{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    db.batch_execute(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN IF NEW.scope='{scope}' AND NEW.kind LIKE 'solver-v1-%' THEN
+            RAISE EXCEPTION 'fixture failure after session update';
+         END IF; RETURN NEW; END $$;
+         CREATE TRIGGER {name} BEFORE UPDATE ON cg_cognitive_journals
+         FOR EACH ROW EXECUTE FUNCTION {name}();"
+    ))
+    .unwrap();
+    let rejected = repo.reserve_solver(&work, solver_reservation());
+    db.batch_execute(&format!(
+        "DROP TRIGGER {name} ON cg_cognitive_journals; DROP FUNCTION {name}();"
+    ))
+    .unwrap();
+    assert_eq!(rejected.unwrap_err(), SessionError::StorageUnavailable);
+    let peer = reconnect(&repo);
+    assert!(peer.solver_history(&work).unwrap().is_none());
+    peer.read(|j| {
+        assert!(j.sessions[0].solver_ledgers.as_ref().unwrap().is_empty());
+        Ok(())
+    })
+    .unwrap();
+    peer.reserve_solver(&work, solver_reservation()).unwrap();
+    // A surviving binding must never recreate a missing ledger.
+    assert_eq!(
+        db.execute(
+            "DELETE FROM cg_cognitive_journals WHERE scope=$1 AND kind LIKE 'solver-v1-%'",
+            &[&scope],
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        repo.reserve_solver(&work, solver_reservation())
+            .unwrap_err(),
+        SessionError::OutcomeUnknown
+    );
+    assert!(peer.solver_history(&work).unwrap().is_none());
+}
+
+#[test]
+fn solver_unmapped_sessions_cannot_adopt_ledgers_or_switch_bases() {
+    use gateway_domain::context_content_digest;
+    let Some(repo) = repository() else { return };
+    let id = "unmapped";
+    let session = repo
+        .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+        .unwrap();
+    let step = PlanStepId::new("step").unwrap();
+    let base = context_content_digest(b"base");
+    let work = solver::Work {
+        session: &session,
+        step: &step,
+        base: &base,
+    };
+    let ticket = repo.reserve_solver(&work, solver_reservation()).unwrap();
+    repo.record_solver(
+        ticket,
+        solver::Outcome::Unknown,
+        context_content_digest(b"lost"),
+    )
+    .unwrap();
+    let peer = reconnect(&repo);
+    for marker in [Some(Default::default()), None] {
+        repo.run(|j| {
+            j.sessions[0].solver_ledgers = marker;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            peer.reserve_solver(&work, solver_reservation())
+                .unwrap_err(),
+            SessionError::OutcomeUnknown
+        );
+    }
+    let next = context_content_digest(b"changed");
+    assert_eq!(
+        peer.reserve_solver(
+            &solver::Work {
+                base: &next,
+                ..work
+            },
+            solver_reservation()
+        )
+        .unwrap_err(),
+        SessionError::OutcomeUnknown
+    );
+    assert_eq!(
+        peer.solver_history(&work).unwrap().unwrap().attempts.len(),
+        1
+    );
+    peer.append(&owner(), append(&session)).unwrap();
+}
+
+#[test]
+fn solver_concurrent_base_changes_cannot_reset_a_step() {
+    use super::solver::*;
+    use gateway_domain::context_content_digest;
+    let Some(repo) = repository() else { return };
+    let other = reconnect(&repo);
+    let id = "base-race";
+    let session = repo
+        .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+        .unwrap();
+    let step = PlanStepId::new("step").unwrap();
+    let reserve = |store: &PostgresSessionStore, session: &FencedSession, base: &[u8]| {
+        store.reserve_solver(
+            &Work {
+                session,
+                step: &step,
+                base: &context_content_digest(base),
+            },
+            solver_reservation(),
+        )
+    };
+    let barrier = std::sync::Barrier::new(2);
+    let first = std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            barrier.wait();
+            reserve(&repo, &session, b"a")
+        });
+        barrier.wait();
+        let b = reserve(&other, &session, b"b");
+        let a = a.join().unwrap();
+        match (a, b) {
+            (Ok(_), Err(SessionError::StaleRevision)) => true,
+            (Err(SessionError::StaleRevision), Ok(_)) => false,
+            other => panic!("expected exactly one reservation, got {other:?}"),
+        }
+    });
+    repo.append(&owner(), append(&session)).unwrap();
+    let current = other
+        .load(&owner(), &session.checkpoint.snapshot.session)
+        .unwrap();
+    let changed = if first { b"b" } else { b"a" };
+    assert_eq!(
+        reserve(&other, &current, changed).unwrap_err(),
+        SessionError::StaleRevision
+    );
+    let next = "separate-task";
+    let independent = repo
+        .create(&CommandId::new(next).unwrap(), checkpoint(&repo, next))
+        .unwrap();
+    assert_eq!(reserve(&repo, &independent, changed).unwrap().ordinal(), 1);
+}
+
+#[test]
+fn solver_late_reports_are_quarantined_after_restart() {
+    use super::solver::*;
+    use gateway_domain::context_content_digest;
+    for outcome in [Outcome::Proposal, Outcome::OutOfMemoryBeforeEffect] {
+        let Some(repo) = repository() else { return };
+        let id = "late-solver";
+        let session = repo
+            .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+            .unwrap();
+        let base = context_content_digest(b"base");
+        let step = PlanStepId::new("step").unwrap();
+        let work = Work {
+            session: &session,
+            step: &step,
+            base: &base,
+        };
+        let reserve = |candidate| Reservation {
+            trace: None,
+            candidate,
+            cost: 1,
+            latency_ms: 10,
+            request: context_content_digest(b"late"),
+            budget: Budget {
+                attempts: 2,
+                cost: 2,
+                unit: "microcredits".into(),
+                latency_ms: 250,
+            },
+        };
+        let ticket = repo.reserve_solver(&work, reserve("first")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let digest = context_content_digest(b"late report");
+        assert_eq!(
+            repo.record_solver(ticket, outcome, digest.clone()),
+            Err(SessionError::LimitExceeded)
+        );
+        let restart = reconnect(&repo);
+        let history = restart.solver_history(&work).unwrap().unwrap();
+        assert_eq!(history.attempts.len(), 1);
+        assert_eq!(history.attempts[0].outcome, Outcome::Unknown);
+        assert_eq!(history.attempts[0].observation, Some(digest));
+        assert_eq!(
+            restart.reserve_solver(&work, reserve("next")).unwrap_err(),
+            SessionError::OutcomeUnknown
+        );
+    }
+}
+
+#[test]
+fn solver_reservations_survive_restart_and_hold_unknown_effects() {
+    check_solver_restart(solver::Outcome::RejectedBeforeEffect);
+}
+
+#[test]
+fn solver_oom_holds_budget_and_excludes_failed_candidate_on_restart() {
+    check_solver_restart(solver::Outcome::OutOfMemoryBeforeEffect);
+}
+
+fn check_solver_restart(failure: solver::Outcome) {
+    use super::solver::*;
+    use gateway_domain::context_content_digest;
+    let Some(repo) = repository() else { return };
+    let id = "solver-ledger";
+    let session = repo
+        .create(&CommandId::new(id).unwrap(), checkpoint(&repo, id))
+        .unwrap();
+    let base = context_content_digest(b"base");
+    let step = PlanStepId::new("step").unwrap();
+    let work = Work {
+        session: &session,
+        step: &step,
+        base: &base,
+    };
+    let reserve = |candidate, cost| Reservation {
+        trace: None,
+        candidate,
+        cost,
+        latency_ms: 100,
+        request: context_content_digest(b"request"),
+        budget: Budget {
+            attempts: 2,
+            cost: 8,
+            unit: "microcredits".into(),
+            latency_ms: 30000,
+        },
+    };
+    let a = repo.reserve_solver(&work, reserve("local-a", 4)).unwrap();
+    let restart = PostgresSessionStore::new(repo.store.clone()).unwrap();
+    assert_eq!(
+        restart
+            .reserve_solver(&work, reserve("local-b", 3))
+            .unwrap_err(),
+        SessionError::OutcomeUnknown
+    );
+    repo.record_solver(a, failure, context_content_digest(b"failed"))
+        .unwrap();
+    assert_eq!(
+        restart
+            .reserve_solver(&work, reserve("local-a", 4))
+            .unwrap_err(),
+        SessionError::Duplicate
+    );
+    assert_eq!(
+        restart
+            .reserve_solver(&work, reserve("local-b", 5))
+            .unwrap_err(),
+        SessionError::LimitExceeded
+    );
+    let b = restart
+        .reserve_solver(&work, reserve("local-b", 4))
+        .unwrap();
+    restart
+        .record_solver(b, Outcome::Unknown, context_content_digest(b"interrupted"))
+        .unwrap();
+    assert_eq!(
+        repo.reserve_solver(&work, reserve("local-c", 0))
+            .unwrap_err(),
+        SessionError::OutcomeUnknown
+    );
+    let history = repo.solver_history(&work).unwrap().unwrap();
+    assert_eq!(history.attempts.len(), 2);
+    assert_eq!(history.attempts[0].outcome, failure);
+    assert_eq!(history.attempts[1].ordinal, 2);
+    let changed = context_content_digest(b"next");
+    // A changed checkout alone cannot erase an unresolved attempt.
+    let moved = Work {
+        base: &changed,
+        ..work
+    };
+    assert_eq!(
+        restart
+            .reserve_solver(&moved, reserve("local-c", 0))
+            .unwrap_err(),
+        SessionError::StaleRevision
+    );
+    assert_eq!(
+        restart
+            .solver_history(&work)
+            .unwrap()
+            .unwrap()
+            .attempts
+            .len(),
+        2
+    );
+    assert!(restart.solver_history(&moved).unwrap().is_none());
+    repo.append(&owner(), append(&session)).unwrap();
+    assert_eq!(
+        repo.reserve_solver(
+            &Work {
+                base: &changed,
+                ..work
+            },
+            reserve("local-a", 4)
+        )
+        .unwrap_err(),
+        SessionError::StaleRevision
+    );
+}
+#[cfg(target_os = "linux")]
+#[path = "solver_evidence_tests.rs"]
+mod solver_evidence_tests;
+#[path = "solver_host_tests.rs"]
+mod solver_host;
