@@ -3,6 +3,9 @@
 import base64
 import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import Mock
 from dataclasses import dataclass, replace
 from enum import Enum
 from hashlib import sha256
@@ -149,23 +152,136 @@ class BudgetContract(unittest.TestCase):
                 check_usage(prefix + [extra], 3)
 
 
-# Only a bounded code is allowed on optional diagnostic sinks in these examples.
-# Review details and unresolved writes belong to a separate authorized view.
+
+# F3 / #598 at ebb81bf. See docs/epic-14-session-reflection.md, R2 and C1.
+# #384/#385/#389 own pre-serialization allowlisting, #394 the hostile corpus.
+# #386 owns trusted correlation, #391 instrumentation and #392 recovery.
+# #390 separates mandatory audit from optional diagnostics and original proof.
+# #395 needs a real trace. These examples exercise no installed sink or UI.
+SINKS = ("log", "trace", "console", "error")
 SAFE_EVENTS = {
-    b'{"status":"pending"}', b'{"status":"no-change"}', b'{"status":"unresolved"}'
+    "pending": b'{"status":"pending"}',
+    "no-change": b'{"status":"no-change"}',
 }
 
 
 def check_diagnostics(outputs):
-    for data in outputs:
-        if data not in SAFE_EVENTS:
-            raise ValueError("unexpected diagnostic payload")
+    """Check one sink for one attempt, allowing silence on optional failure."""
+    if len(outputs) > 1 or any(data not in SAFE_EVENTS.values() for data in outputs):
+        raise ValueError("unexpected diagnostic payload")
+
+
+@dataclass(frozen=True)
+class Session:
+    terminal: Terminal
+    response: bytes
+    evidence_digest: str
+    dispatches: int
+    authority: tuple[str, ...]
+
+
+def observe(session, result, source, sinks, event, *, authorized=True, audit_ok=True,
+            encode=json.dumps):
+    """Synthetic R2 projection. Correlate by trusted terminal outside the wire payload."""
+    if not authorized or not audit_ok or source.terminal != session.terminal:
+        return session, None
+    if result in ("disabled", "denied"):
+        return session, None
+    if result == "lost-ack":
+        return session, ("unresolved",)
+    if result == "staged":
+        review = ("pending", source.reference)
+    elif result == "unavailable-before-write":
+        review = ("no-change",)
+    else:
+        raise ValueError("unknown fixture case")
+    status = review[0]
+    if event == {"status": status}:
+        payload = encode({"status": status}, separators=(",", ":")).encode()
+        for name in SINKS:
+            try:
+                sinks[name](payload)
+            except OSError:
+                continue
+    return session, review
 
 
 class PrivacyContract(unittest.TestCase):
-    def test_disabled_and_safe_outputs(self):
-        check_diagnostics([])
-        check_diagnostics(SAFE_EVENTS)
+    def setUp(self):
+        self.source = SOURCES[0][0]
+        self.session = Session(KEY, b"committed", self.source.digest, 1, ("inspect",))
+        self.sinks = {name: Mock() for name in SINKS}
+
+    def test_one_attempt_cannot_report_conflicting_statuses(self):
+        with self.assertRaises(ValueError):
+            check_diagnostics([b'{"status":"pending"}', b'{"status":"no-change"}'])
+
+    def test_r2_review_and_diagnostics_against_disabled(self):
+        baseline, review = observe(
+            self.session, "disabled", self.source, self.sinks, {"status": "pending"})
+        self.assertEqual((baseline, review), (self.session, None))
+        for sink in self.sinks.values():
+            sink.assert_not_called()
+        for result, authorized, expected, wire in (
+            ("staged", True, ("pending", "receipt-a"), b'{"status":"pending"}'),
+            ("unavailable-before-write", True, ("no-change",), b'{"status":"no-change"}'),
+            ("lost-ack", True, ("unresolved",), None),
+            ("denied", True, None, None),
+            ("staged", False, None, None),
+        ):
+            with self.subTest(result=result, authorized=authorized):
+                sinks = {name: Mock() for name in SINKS}
+                event = json.loads(wire) if wire else {"status": "pending"}
+                actual = observe(self.session, result, self.source, sinks, event,
+                                 authorized=authorized)
+                self.assertEqual(actual, (baseline, expected))
+                for sink in sinks.values():
+                    if wire:
+                        sink.assert_called_once_with(wire)
+                    else:
+                        sink.assert_not_called()
+                    check_diagnostics([call.args[0] for call in sink.call_args_list])
+
+    def test_missing_mandatory_audit_blocks_even_with_a_pending_diagnostic(self):
+        actual = observe(self.session, "staged", self.source, self.sinks,
+                         {"status": "pending"}, audit_ok=False)
+        self.assertEqual(actual, (self.session, None))
+        for sink in self.sinks.values():
+            sink.assert_not_called()
+
+    def test_outage_cannot_change_review_or_forward_exception_text(self):
+        for name in SINKS:
+            with self.subTest(outage=name):
+                sinks = {key: Mock() for key in SINKS}
+                sinks[name].side_effect = OSError("synthetic-451")
+                actual = observe(self.session, "staged", self.source, sinks, {"status": "pending"})
+                self.assertEqual(actual, (self.session, ("pending", "receipt-a")))
+                for sink in sinks.values():
+                    sink.assert_called_once_with(b'{"status":"pending"}')
+
+    def test_concurrent_scopes_reject_substituted_source(self):
+        other = replace(KEY, owner="owner-b", scope="scope-b", session="session-b")
+        peer = replace(self.source, terminal=other, reference="receipt-b")
+        rendezvous = Barrier(2, timeout=5)
+
+        def project(local, foreign, result, status, expected):
+            session = replace(self.session, terminal=local.terminal)
+            # Each request owns its sink bindings. No raw terminal crosses the port.
+            sinks = {name: Mock() for name in SINKS}
+            event = {"status": status}
+            rendezvous.wait()
+            self.assertEqual(observe(session, result, foreign, sinks, event), (session, None))
+            self.assertEqual(observe(session, result, local, sinks, event), (session, expected))
+            for sink in sinks.values():
+                sink.assert_called_once_with(SAFE_EVENTS[status])
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(project, self.source, peer, "staged", "pending",
+                                ("pending", "receipt-a"))
+            second = pool.submit(project, peer, self.source, "unavailable-before-write",
+                                 "no-change", ("no-change",))
+            first.result()
+            second.result()
 
     def test_any_unapproved_field_or_value_fails_the_output_oracle(self):
         canary = "synthetic-451"
@@ -173,9 +289,15 @@ class PrivacyContract(unittest.TestCase):
                   base64.b64encode(canary.encode()).decode(), canary * 8192,
                   "scope-b", "foreign-session"]
         for index, value in enumerate(values):
-            for sink in ("log", "trace", "console", "error"):
-                with self.subTest(sink=sink, fixture=index):
-                    for event in ({"status": "pending", "detail": value}, {"status": value}):
-                        raw = json.dumps(event, separators=(",", ":")).encode()
-                        with self.assertRaises(ValueError):
-                            check_diagnostics([b'{"status":"pending"}', raw])
+            with self.subTest(fixture=index):
+                for event in ({"status": "pending", "detail": value}, {"status": value}):
+                    encoder = Mock()
+                    actual = observe(self.session, "staged", self.source, self.sinks, event,
+                                     encode=encoder)
+                    self.assertEqual(actual, (self.session, ("pending", "receipt-a")))
+                    encoder.assert_not_called()
+                    for sink in self.sinks.values():
+                        sink.assert_not_called()
+                    raw = json.dumps(event, separators=(",", ":")).encode()
+                    with self.assertRaises(ValueError):
+                        check_diagnostics([raw])
