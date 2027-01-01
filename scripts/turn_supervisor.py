@@ -63,14 +63,15 @@ def show_codex_summary(turn, reference=None):
             return
     else:
         return
-    if message:
-        if reference:
-            message += " Turn " + reference + "."
-        try:
-            print("CG |", message, file=sys.stderr, flush=True)
-        except (OSError, ValueError):
-            # A closed display cannot change a completed solver decision.
-            pass
+    if not message:
+        return
+    if reference:
+        message += " Turn " + reference + "."
+    try:
+        print("CG |", message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # A closed display cannot change a completed solver decision.
+        pass
 
 
 def provider_input(body, pi):

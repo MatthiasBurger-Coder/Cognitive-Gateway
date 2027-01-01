@@ -1254,6 +1254,46 @@ def render_ir(section):
     )
 
 
+def add_canonical_context(parts, section, result):
+    remaining = PROMPT_CONTEXT_LIMIT - sum(len(part.encode()) + 1 for part in parts)
+    budget = min(PROMPT_REPLY_LIMIT, remaining)
+    rendered = render_ir(section)
+    status = section["outcome"]["status"]
+    if len(rendered.encode()) > budget:
+        status = "unavailable"
+        rendered = render_ir(delivery_outcome("unavailable", "resource_limit"))
+    if len(rendered.encode()) <= budget:
+        parts.insert(0, rendered)
+    else:
+        result["systemMessage"] = "CG canonical task omitted (resource_limit). Ordinary work can continue."
+    return status
+
+
+def report_reserved_turn(result, event, status, reason, history_included, started):
+    stages = ["submitted", "timeout" if reason == "timeout" else status]
+    if history_included:
+        stages.append("verification_suggested")
+    reference = observe_dashboard(event, stages, started)
+    if os.environ.get("CG_CODEX_SUMMARY") == "0":
+        return
+    # Only project fixed labels. The model context may contain private data.
+    label = {
+        "validated": "Task validated.",
+        "clarification": "Clarification needed.",
+        "unsupported": "Task unsupported.",
+        "rejected": "Task rejected.",
+        "unavailable": "Task analysis unavailable.",
+    }.get(status, "Task status unknown.")
+    notices = ["CG |", label]
+    if reference:
+        notices.append("Turn " + reference + ".")
+    if history_included:
+        notices.append("Verification history included.")
+    if "systemMessage" in result:
+        notices.append(result["systemMessage"])
+    result["systemMessage"] = " ".join(notices)
+
+
 def ordinary_prompt(prompt, event=None):
     started = time.time()
     deadline = time.monotonic() + 21
@@ -1282,41 +1322,9 @@ def ordinary_prompt(prompt, event=None):
     finally:
         _HISTORY_DEADLINE.reset(token)
     if section:
-        remaining = PROMPT_CONTEXT_LIMIT - sum(len(part.encode()) + 1 for part in parts)
-        budget = min(PROMPT_REPLY_LIMIT, remaining)
-        rendered = render_ir(section)
-        status = section["outcome"]["status"]
-        if len(rendered.encode()) > budget:
-            status = "unavailable"
-            rendered = render_ir(delivery_outcome("unavailable", "resource_limit"))
-        if len(rendered.encode()) <= budget:
-            parts.insert(0, rendered)
-        else:
-            result["systemMessage"] = "CG canonical task omitted (resource_limit). Ordinary work can continue."
-        reference = None
+        status = add_canonical_context(parts, section, result)
         if reserved:
-            stage = "timeout" if section["outcome"].get("reason") == "timeout" else status
-            stages = ["submitted", stage]
-            if history_included:
-                stages.append("verification_suggested")
-            reference = observe_dashboard(event, stages, started)
-        if reserved and os.environ.get("CG_CODEX_SUMMARY") != "0":
-            # Only project fixed labels. The model context may contain private data.
-            label = {
-                "validated": "Task validated.",
-                "clarification": "Clarification needed.",
-                "unsupported": "Task unsupported.",
-                "rejected": "Task rejected.",
-                "unavailable": "Task analysis unavailable.",
-            }.get(status, "Task status unknown.")
-            notices = ["CG |", label]
-            if reference:
-                notices.append("Turn " + reference + ".")
-            if history_included:
-                notices.append("Verification history included.")
-            if "systemMessage" in result:
-                notices.append(result["systemMessage"])
-            result["systemMessage"] = " ".join(notices)
+            report_reserved_turn(result, event, status, section["outcome"].get("reason"), history_included, started)
     if parts:
         result["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",

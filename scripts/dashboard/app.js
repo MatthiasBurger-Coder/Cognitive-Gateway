@@ -137,8 +137,8 @@ function render() {
   if (!view) return;
   const rows=data[view], turn=$("turn").value;
   const selected=r=>!turn || r.turn===turn;
-  $("stamp").textContent=view==="impact" ? "PROJEKT · KOHORTE" :
-    (view==="live" ? "BEOBACHTUNGEN" : "STAND "+date(data.observed)+" · "+short(data.revision || ""));
+  const stamps={impact:"PROJEKT · KOHORTE",live:"BEOBACHTUNGEN"};
+  $("stamp").textContent=stamps[view] ?? "STAND "+date(data.observed)+" · "+short(data.revision || "");
   if (view==="lessons" && (data.capture || data.unavailable.includes("capture"))) {
     cards([["Erfassung im Operatorprofil",label(data.capture?.status ?? "unavailable")],
            ["Letzter Fortschritt",date(data.capture?.at)]]);
@@ -148,14 +148,7 @@ function render() {
     return;
   }
   if (view==="live") {
-    const events=rows.filter(selected).reverse();
-    const last=events[0];
-    if (last) cards([["Letzter Schritt",label(last.stage)],["Aufgabe",short(last.turn)],
-                     ["Beobachtet",date(last.at)],["Stand",data.refreshed-last.at>30?"Veraltet":"Aktuell"]]);
-    const shown=filter(events,[["source","Quelle"],["stage","Schritt"]]);
-    table(["Zeit","Schritt","Quelle","Aufgabe","Sitzung"],shown.map(r=>[
-      date(r.at),label(r.stage),label(r.source),ref(r.turn),ref(r.session)]),"Letzte Ereignisse",true);
-    content.append(node("small","Bis zu 512 Ereignisse · Abruf alle 5 s · nach 30 s veraltet"));
+    timeline(rows.filter(selected).reverse());
   } else if (view==="memory") {
     const shown=filter(rows.filter(selected),[["kind","Quelltyp"],["revision","Revision"]]);
     table(["Fakt","Typ","Quelle","Revision","Stand","Bezug","Beobachtet"],shown.map(r=>[
@@ -175,6 +168,15 @@ function render() {
       ref(c.recommendation),ref(c.source),ref(c.revision),label(c.stage),ref(c.presentation),label(c.influence),ref(c.change)
     ]),"Beiträge des Gateways",true);
   } else analytics(rows);
+}
+function timeline(events) {
+  const last=events[0];
+  if (last) cards([["Letzter Schritt",label(last.stage)],["Aufgabe",short(last.turn)],
+                   ["Beobachtet",date(last.at)],["Stand",data.refreshed-last.at>30?"Veraltet":"Aktuell"]]);
+  const shown=filter(events,[["source","Quelle"],["stage","Schritt"]]);
+  table(["Zeit","Schritt","Quelle","Aufgabe","Sitzung"],shown.map(r=>[
+    date(r.at),label(r.stage),label(r.source),ref(r.turn),ref(r.session)]),"Letzte Ereignisse",true);
+  content.append(node("small","Bis zu 512 Ereignisse · Abruf alle 5 s · nach 30 s veraltet"));
 }
 function reset() {
   data=null;
@@ -219,8 +221,8 @@ function show(next) {
 async function read(path) {
   const response=await fetch(path,{headers:{Authorization:"Bearer "+bearer},cache:"no-store",
                                   redirect:"error",signal:AbortSignal.timeout(4500)});
-  if (response.status===403) throw Error("denied");
-  if (!response.ok) throw Error("offline");
+  if (response.status===403) throw new Error("denied");
+  if (!response.ok) throw new Error("offline");
   return response.json();
 }
 async function refresh(change=false) {
@@ -230,11 +232,11 @@ async function refresh(change=false) {
   try {
     const scopes=await read("/v1/scopes");
     if (run!==epoch) return;
-    if (!scopes.length || ($("scope").value && !scopes.includes($("scope").value))) throw Error("denied");
+    if (!scopes.length || ($("scope").value && !scopes.includes($("scope").value))) throw new Error("denied");
     select($("scope"),scopes.map(s=>[s,short(s)]),$("scope").value);
     const next=await read("/v1/snapshot/"+$("scope").value);
     if (run!==epoch) return;
-    if (next.scope!==$("scope").value || next.expires*1000<=Date.now()) throw Error("denied");
+    if (next.scope!==$("scope").value || next.expires*1000<=Date.now()) throw new Error("denied");
     $("login").hidden=true;
     $("workspace").hidden=$("logout").hidden=false;
     $("status").textContent="";
@@ -257,7 +259,7 @@ $("login").onsubmit=e=>{
   e.preventDefault();
   bearer=$("key").value;
   $("key").value="";
-  refresh(true);
+  void refresh(true);
 };
 $("scope").onchange=()=>refresh(true);
 $("turn").onchange=()=>{ filters={}; page=0; render(); };

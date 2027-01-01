@@ -59,8 +59,8 @@ def record(root, session, turn, source, states, started):
         return None
     key = digest(scope, session, turn)
     now = int(time.time())
-    rows = [dict(scope=scope, session=digest(scope, session), turn=key,
-                 source=source, stage=stage, at=int(started) if stage == "submitted" else now)
+    rows = [{"scope": scope, "session": digest(scope, session), "turn": key,
+             "source": source, "stage": stage, "at": int(started) if stage == "submitted" else now}
             for stage in states if stage in STATES]
     fd = os.open(directory / ".lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY | os.O_NONBLOCK, 0o600)
     try:

@@ -4,9 +4,9 @@ import {readFileSync, writeFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
 const {port,token,scope,other,home,source}=JSON.parse(readFileSync(0,"utf8"));
-const chrome=spawn("google-chrome",["--headless","--disable-background-networking","--no-first-run",
+const chrome=spawn("/usr/bin/google-chrome",["--headless","--disable-background-networking","--no-first-run",
   "--disable-sync","--remote-debugging-pipe","--user-data-dir="+home+"/chrome","about:blank"],
-  {stdio:["ignore","ignore","ignore","pipe","pipe"]});
+  {env:{...process.env,PATH:"/usr/bin:/bin"},stdio:["ignore","ignore","ignore","pipe","pipe"]});
 let id=0, buf="", sessionId;
 const pending=new Map();
 chrome.stdio[4].setEncoding("utf8").on("data",chunk=>{
@@ -22,17 +22,17 @@ chrome.stdio[4].setEncoding("utf8").on("data",chunk=>{
 });
 function send(method,params={}) {
   return new Promise((resolve,reject)=>{
-    const timeout=setTimeout(()=>reject(Error("Timeout "+method)),20000);
+    const timeout=setTimeout(()=>reject(new Error("Timeout "+method)),20000);
     pending.set(++id,msg=>{
       clearTimeout(timeout);
-      if (msg.error) reject(Error(method)); else resolve(msg.result);
+      if (msg.error) reject(new Error(method)); else resolve(msg.result);
     });
     chrome.stdio[3].write(JSON.stringify({id,method,params,sessionId})+"\0");
   });
 }
 async function evaluate(expression) {
   const result=await send("Runtime.evaluate",{expression,returnByValue:true});
-  if (result.exceptionDetails) throw Error("Page evaluation failed");
+  if (result.exceptionDetails) throw new Error("Page evaluation failed");
   return result.result.value;
 }
 async function waitFor(expression) {
@@ -40,7 +40,7 @@ async function waitFor(expression) {
     if (await evaluate(expression)) return;
     await delay(80);
   }
-  throw Error("Dashboard state timed out: "+expression.split(".")[0]);
+  throw new Error("Dashboard state timed out: "+expression.split(".")[0]);
 }
 try {
   const {targetId}=await send("Target.createTarget",{url:"about:blank"});

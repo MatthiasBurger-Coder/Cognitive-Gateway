@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -70,11 +71,22 @@ def project_events(rows, scope):
             check(stage in ("failed", "timeout", "denied", "unavailable", "reconnected"))
         key = (turn, source, stage, row.get("sequence", 0))
         check(type(key[-1]) is int and key[-1] >= 0)
-        event = dict(turn=turn, session=session, at=at, source=source, stage=stage, sequence=key[-1])
+        event = {"turn": turn, "session": session, "at": at, "source": source, "stage": stage, "sequence": key[-1]}
         if key not in unique or at < unique[key]["at"]:
             unique[key] = event
     # Stable ties preserve journal order. Random turn IDs have no temporal meaning.
     return sorted(unique.values(), key=lambda e: (e["at"], e["sequence"]))[-512:]
+
+
+def add_lesson_details(item, row):
+    item["review"] = choice(row["review"], ("pending", "approved", "rejected", "stale"))
+    item["constraint"] = choice(row["constraint"], ("project", "revision", "task", "unknown"))
+    item["capture"] = choice(row["capture"], ("complete", "interrupted", "recovered"))
+    item["reviewed"] = timestamp(row["reviewed"]) if row.get("reviewed") is not None else None
+    item["recalled"] = None
+    if row.get("recalled") is not None and item["review"] == "approved":
+        check(item["reviewed"] is not None and item["at"] <= item["reviewed"] <= row["recalled"])
+        item["recalled"] = timestamp(row["recalled"])
 
 
 def knowledge(rows, allowed, lesson=False):
@@ -90,14 +102,7 @@ def knowledge(rows, allowed, lesson=False):
         item = {key: row[key] for key in fields}
         item["at"] = timestamp(row["at"])
         if lesson:
-            item["review"] = choice(row["review"], ("pending", "approved", "rejected", "stale"))
-            item["constraint"] = choice(row["constraint"], ("project", "revision", "task", "unknown"))
-            item["capture"] = choice(row["capture"], ("complete", "interrupted", "recovered"))
-            item["reviewed"] = timestamp(row["reviewed"]) if row.get("reviewed") is not None else None
-            item["recalled"] = None
-            if row.get("recalled") is not None and item["review"] == "approved":
-                check(item["reviewed"] is not None and item["at"] <= item["reviewed"] <= row["recalled"])
-                item["recalled"] = timestamp(row["recalled"])
+            add_lesson_details(item, row)
             key = item["outcome"], item["turn"]
         else:
             item["kind"] = choice(row["kind"], ("project", "git_cochange", "test_execution", "lesson"))
@@ -129,7 +134,7 @@ def capture_status(directory, verifier, scope):
         "capture_stalled", "capture_failed", "awaiting_capture", "wrong_schema",
         "store_unavailable", "disputed"))
     progress = data.get("last_progress")
-    return dict(status=state, at=timestamp(progress) if progress is not None else None)
+    return {"status": state, "at": timestamp(progress) if progress is not None else None}
 
 
 def decision(directory, verifier, selected, allowed, scope):
@@ -146,10 +151,14 @@ def decision(directory, verifier, selected, allowed, scope):
     check(data["version"] == 1 and data["decision"] == expected)
     check(cfg == read_private(profile) and record == read_private(Path(cfg["decision_record"])))
     direct = data.get("direct_observation")
-    result = dict(turn=turn, decision=expected, lookup=choice(data["lookup"], ("hit", "no_match", "unavailable")),
-                  direct=direct if direct and ref(direct) in allowed else None, contributions=[])
-    if result["lookup"] != "hit":
-        return result
+    lookup = choice(data["lookup"], ("hit", "no_match", "unavailable"))
+    return {"turn": turn, "decision": expected, "lookup": lookup,
+            "direct": direct if direct and ref(direct) in allowed else None,
+            "contributions": contributions(data, allowed) if lookup == "hit" else []}
+
+
+def contributions(data, allowed):
+    result = []
     seen = set()
     for c in data["contributions"]:
         keys = ("recommendation", "source", "revision")
@@ -163,7 +172,7 @@ def decision(directory, verifier, selected, allowed, scope):
             item.update(stage="presented", presentation=ref(c["presentation"]))
             if c.get("change") in allowed:
                 item.update(change=ref(c["change"]), influence=choice(c["influence"], ("applied", "rejected")))
-        result["contributions"].append(item)
+        result.append(item)
     return result
 
 
@@ -172,12 +181,27 @@ def impact(directory, scope, access):
     check(data["scope"] == scope and data["manifest"]["version"] == "learning-v1")
     check(digest(data) == ref(access["learning_digest"]))
     metrics = report(data, ref(access["frozen"]))
-    pairs = [dict(client=p["client"], seconds=p["seconds"][2], tokens=p["tokens"][2])
+    pairs = [{"client": p["client"], "seconds": p["seconds"][2], "tokens": p["tokens"][2]}
              for p in metrics["comparisons"] if p["seconds"][2] is not None and p["tokens"][2] is not None]
-    return dict(at=timestamp(data["at"]), start=metrics["start"], days=metrics["days"],
-                population=metrics["population"], missing=metrics["missing"], excluded=metrics["excluded"],
-                groups=metrics["groups"], pairs=pairs,
-                unmatched=metrics["unmatched"] + len(metrics["comparisons"]) - len(pairs))
+    return {"at": timestamp(data["at"]), "start": metrics["start"], "days": metrics["days"],
+            "population": metrics["population"], "missing": metrics["missing"], "excluded": metrics["excluded"],
+            "groups": metrics["groups"], "pairs": pairs,
+            "unmatched": metrics["unmatched"] + len(metrics["comparisons"]) - len(pairs)}
+
+
+def read_view(view, directory, access, bundle, allowed, verifier):
+    scope = access["scope"]
+    if view == "live":
+        rows = [r for r in bundle.get("events", [])
+                if r["turn"] in allowed and r["session"] in allowed]
+        return project_events(journal(directory) + rows, scope)
+    if view in ("memory", "lessons"):
+        return knowledge(bundle[view], allowed, view == "lessons")
+    if view == "decisions":
+        return decision(directory, verifier, bundle["selected"], allowed, scope)
+    if view == "impact":
+        return impact(directory, scope, access)
+    raise PermissionError
 
 
 def snapshot(directory, scope, verifier=None):
@@ -186,7 +210,7 @@ def snapshot(directory, scope, verifier=None):
         raise PermissionError
     views = access["views"]
     allowed = {ref(r) for r in access.get("references", [])}
-    result = dict(scope=scope, views=views, expires=access["expires"], unavailable=[])
+    result = {"scope": scope, "views": views, "expires": access["expires"], "unavailable": []}
     bundle = {}
     if "revision" in access and set(views).intersection(("live", "memory", "lessons", "decisions")):
         bundle = read_private(directory / "snapshot.json")
@@ -194,16 +218,7 @@ def snapshot(directory, scope, verifier=None):
         result.update(revision=bundle["revision"], observed=timestamp(bundle["at"]))
     for view in views:
         try:
-            if view == "live":
-                rows = [r for r in bundle.get("events", [])
-                        if r["turn"] in allowed and r["session"] in allowed]
-                result[view] = project_events(journal(directory) + rows, scope)
-            elif view in ("memory", "lessons"):
-                result[view] = knowledge(bundle[view], allowed, view == "lessons")
-            elif view == "decisions":
-                result[view] = decision(directory, verifier, bundle["selected"], allowed, scope)
-            elif view == "impact":
-                result[view] = impact(directory, scope, access)
+            result[view] = read_view(view, directory, access, bundle, allowed, verifier)
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
                 ArithmeticError, subprocess.SubprocessError):
             result["unavailable"].append(view)
@@ -220,7 +235,8 @@ def snapshot(directory, scope, verifier=None):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
-        pass
+        # Standard request logs could retain protected scope IDs.
+        return
 
     def setup(self):
         super().setup()
@@ -239,12 +255,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
+    def check_origin(self):
         host = f"127.0.0.1:{self.server.server_port}"
-        try:
-            if (self.headers.get_all("Host") != [host] or self.headers.get("Origin", "http://" + host) != "http://" + host
-                    or self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin")):
+        if (self.headers.get_all("Host") != [host]
+                or self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin")):
+            raise PermissionError
+        origins = self.headers.get_all("Origin", [])
+        if origins:
+            # Compare the incoming origin with this loopback listener. Never follow it.
+            if len(origins) != 1 or urlsplit(origins[0]) != ("http", host, "", "", ""):
                 raise PermissionError
+
+    def visible_scopes(self):
+        scopes = []
+        for key, path in self.server.scopes.items():
+            try:
+                if grant(path)["scope"] == key:
+                    scopes.append(key)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return scopes
+
+    def do_GET(self):
+        try:
+            self.check_origin()
             if self.path in ASSETS:
                 file, mime = ASSETS[self.path]
                 return self.reply(200, (HERE / "dashboard" / file).read_bytes(), mime)
@@ -253,14 +287,7 @@ class Handler(BaseHTTPRequestHandler):
                                        ("Bearer " + self.server.token).encode()):
                 raise PermissionError
             if self.path == "/v1/scopes":
-                scopes = []
-                for key, path in self.server.scopes.items():
-                    try:
-                        if grant(path)["scope"] == key:
-                            scopes.append(key)
-                    except (OSError, ValueError, KeyError, TypeError):
-                        continue
-                return self.reply(200, scopes)
+                return self.reply(200, self.visible_scopes())
             key = self.path.removeprefix("/v1/snapshot/")
             if key not in self.server.scopes or self.path != "/v1/snapshot/" + key:
                 raise PermissionError
@@ -296,7 +323,7 @@ def main():
         directory.mkdir(mode=0o700)
         with (private_directory(directory) / "access.json").open("x") as f:
             os.fchmod(f.fileno(), 0o600)
-            json.dump(dict(scope=digest(str(root)), views=["live"], expires=int(time.time()) + 28800), f)
+            json.dump({"scope": digest(str(root)), "views": ["live"], "expires": int(time.time()) + 28800}, f)
         return
     if args.verifier:
         check(args.verifier.is_absolute() and args.verifier.resolve(strict=True) == args.verifier
