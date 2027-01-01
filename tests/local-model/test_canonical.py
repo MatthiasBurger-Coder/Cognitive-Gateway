@@ -97,6 +97,17 @@ class SolverTests(unittest.TestCase):
 
         runtime.call = call
 
+    def test_solver_requires_canonical_loopback_before_any_probe(self):
+        for endpoint in ['http://127.0.0.1:65536', 'http://127.0.0.1:0', 'http://127.0.0.1:01',
+                         'http://user@127.0.0.1:11434', 'http://localhost:11434',
+                         'http://127.0.0.2:11434', 'http://127.0.0.1:11434/',
+                         'http://127.0.0.1:11434?', 'http://127.0.0.1:11434\n',
+                         'http://[invalid', 'http://127.0.0.1', None]:
+            self.registry.runtime.endpoint = endpoint
+            with self.subTest(endpoint=endpoint), self.assertRaises(ModelError):
+                invoke(self.registry, self.probe)
+        self.assertEqual(self.paths, [])
+
     def test_preview_identity_and_recheck(self):
         obs = invoke(self.registry, self.probe)
         self.assertEqual(self.paths, ['/api/ps'])

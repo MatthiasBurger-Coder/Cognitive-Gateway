@@ -6,6 +6,19 @@ must additionally be declared; readiness never adds SemanticTaskIR support.
 
 import datetime
 import re
+from urllib.parse import urlsplit, urlunsplit
+
+
+def solver_loopback(endpoint):
+    """Require the exact local Ollama origin, including a valid explicit port."""
+    if not isinstance(endpoint, str):
+        return False
+    try:
+        port = urlsplit(endpoint).port
+    except ValueError:
+        return False
+    # Compare the original input so URL normalization cannot hide extra components.
+    return bool(port) and endpoint == urlunsplit(('http', f'127.0.0.1:{port}', '', '', ''))
 
 
 def solver_observation(registry, profile, error_type):
@@ -17,7 +30,7 @@ def solver_observation(registry, profile, error_type):
             or profile.get('runtime') != 'ollama'
             or 'patch-v1' not in profile['supported_output_contracts']
             or runtime.acceleration != 'cpu'
-            or not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', runtime.endpoint)):
+            or not solver_loopback(runtime.endpoint)):
         raise error_type('contract_unsupported')
     source = profile.get('provenance', {}).get('source', '')
     variant = re.fullmatch(r'https://ollama\.com/library/qwen3:([0-9]+(?:\.[0-9]+)?b)(?:-[a-zA-Z0-9_.-]+)?', source)
