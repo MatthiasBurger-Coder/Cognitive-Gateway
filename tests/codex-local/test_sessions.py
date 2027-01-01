@@ -189,6 +189,72 @@ class SharedSessions(SessionFixture, unittest.TestCase):
         self.assertEqual(self.cli({'uri': uri}, 'session.result')['diagnostics'],
                          [{'code': 'CG_SCOPE_DENIED'}])
 
+    def test_solver_artifact_preview_and_execution(self):
+        self.configure()
+        started = self.start()
+        selection = {'schema': 'solver-selection/v1', 'mode': 'auto', 'preview': True}
+        preview = self.mutate('continue', started, 'preview', solver_selection=selection)
+        self.assertEqual(self.cli(preview)['status'], 'error')
+        scope = self.admission['mappings'][0]['canonical_scope']
+        binary = existing.BIN / 'cg-solver-profile'
+        profile = json.loads(subprocess.check_output([binary, 'template', scope]))
+        profile['enabled'] = True
+        profile['candidates'][0]['binding'].update(
+            variant='1.7b', runtime='ollama', quantization='q4_k_m',
+            memory_mib=2048, artifact_sha256='a' * 64)
+        env = dict(canonical.CHILD_ENV, CG_SOLVER_DATABASE=os.environ['CG_COGNITIVE_TEST_DATABASE'])
+        subprocess.run([binary, 'activate', scope], input=json.dumps(profile),
+                       text=True, capture_output=True, check=True, env=env)
+        self.assertEqual(self.cli(preview)['status'], 'error')
+        for origin in ('pi', 'codex'):
+            self.config['artifact_solver_origin'] = origin
+            self.save()
+            client = self.client()
+            try:
+                result = self.call(client, preview)
+                self.assertEqual(result['status'], 'ok', result)
+                self.assertEqual(result, self.cli(preview))
+                self.assertEqual(result['result']['session'], started['result']['session'])
+                self.assertEqual(result['result']['budget'], started['result']['budget'])
+                solver = result['result']['solver']
+                self.assertEqual(solver['selected'], 'context-artifact')
+                self.assertEqual(solver['attempts'], [])
+                pin = dict(selection, mode='manual', candidate_id='local', preview=False)
+                denied = self.call(client, self.mutate('continue', started, 'pinned', solver_selection=pin))
+                self.assertEqual(denied['status'], 'error')
+                self.assertEqual(self.cli(preview), result)
+                if origin == 'pi':
+                    second = self.start('pi-artifact', client=client)
+                    completed = self.call(client, self.mutate(
+                        'continue', second, 'pi-compile', solver_selection=dict(selection, preview=False)))
+                    self.assertEqual(completed['status'], 'ok', completed)
+                    self.assertEqual(completed['result']['session']['state'], 'completed')
+                    self.assertIsNone(completed['result']['solver']['attempts'][0]['observed'])
+                    self.assert_result(client, completed['result']['session'], 'verified')
+            finally:
+                self.assertEqual(client.close(), 0)
+        execute = self.mutate('continue', started, 'compile', solver_selection=dict(selection, preview=False))
+        done = self.cli(execute)
+        self.assertEqual(done['status'], 'ok', done)
+        self.assertEqual(done['result']['session']['state'], 'completed')
+        self.assertEqual(done['result']['budget']['actions'], 1)
+        self.assertEqual(done['result']['solver']['attempts'], [
+            {'ordinal': 1, 'candidate': 'context-artifact', 'observed': None, 'outcome': 'SUCCESS'}])
+        self.assertEqual(self.cli(execute)['status'], 'error')
+        client = self.client()
+        try:
+            self.assert_result(client, done['result']['session'], 'verified')
+        finally:
+            self.assertEqual(client.close(), 0)
+
+        pending = self.start('before-revoke')
+        subprocess.run([binary, 'revoke', scope, '1'], check=True, capture_output=True, env=env)
+        blocked = self.mutate('continue', pending, 'blocked', solver_selection=dict(selection, preview=False))
+        self.assertEqual(self.cli(blocked)['status'], 'error')
+        legacy = self.cli(self.mutate('continue', pending, 'ordinary'))
+        self.assertEqual(legacy['status'], 'ok', legacy)
+        self.assertEqual(legacy['result']['budget']['actions'], 1)
+
     def test_baseline_cli_mcp_restart_verified_evidence_and_replay(self):
         self.configure()
         client = self.client()

@@ -231,6 +231,7 @@ fn metadata_fixture() -> (PathBuf, ReadonlyRuntimeAdmission, LocalCodexHost) {
         .join("../../tests/fixtures/declarative-cli/intent.json");
     let intent = Intent::from_json(&std::fs::read_to_string(intent_path).unwrap()).unwrap();
     let config = crate::local_sessions::SessionAdmission {
+        artifact_solver_origin: None,
         semantic_clarification: None,
         experience_retention_seconds: None,
         experience_review: None,

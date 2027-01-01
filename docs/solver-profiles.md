@@ -22,11 +22,20 @@ Execution requires a new request with `preview` set to false. Inspect each
 attempt's `observed` model independently of the selected candidate. A
 successful proposal does not attest that an edit was verified or applied.
 
-A trusted embedding must register a launcher with `LocalApplication::with_solver`.
-It resolves the admitted plan from the session without calling the solver.
-The default installation has no launcher. Explicit selection then returns
-`CG_UNSUPPORTED_CAPABILITY` and cannot advance the ordinary session.
-Omit the field for the existing session workflow.
+For the deterministic context artifact, set `sessions.artifact_solver_origin`
+to `pi` or `codex` in the private host configuration and activate a scoped
+profile. The operator sets this origin. It does not authenticate a client.
+The built-in launcher accepts automatic selection only. It reserves one
+attempt with zero model spend and no external access. The handler checks
+the compiled artifact digest. The coordinator checks the session again
+before executing the ordinary continuation. Read the verified session
+result to confirm completion. A successful attempt alone is insufficient.
+
+Without an origin or a custom launcher, explicit selection returns
+`CG_UNSUPPORTED_CAPABILITY`. A revoked profile blocks explicit execution.
+Omit the field for the existing session workflow. Model-backed tasks still
+require a trusted embedding to register a launcher with
+`LocalApplication::with_solver`. A custom launcher takes precedence.
 
 ## Operator profile
 

@@ -14,7 +14,7 @@ enum Mode {
     Manual,
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     Pi,
@@ -397,7 +397,7 @@ pub fn snapshot(
     read_snapshot(store, limits, prior, false)
 }
 
-fn read_snapshot(
+pub(crate) fn read_snapshot(
     store: &CognitiveStore,
     limits: &Limits,
     prior: Option<&Snapshot>,

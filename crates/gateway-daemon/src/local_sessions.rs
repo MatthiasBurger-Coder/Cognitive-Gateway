@@ -1,4 +1,5 @@
 //! Launcher-owned current admission and v2 mapping. All lifecycle lives in application.
+mod artifact_solver;
 #[cfg(test)]
 #[path = "local_sessions/before_inspection_tests.rs"]
 mod before_inspection_tests;
@@ -93,6 +94,8 @@ fn qualification_profiles_support_both_cargo_layouts_and_reject_unrelated_paths(
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionAdmission {
+    #[serde(default)]
+    artifact_solver_origin: Option<crate::solver_profiles::Origin>,
     pub store_file: PathBuf,
     pub intent: Intent,
     #[serde(default)]
@@ -383,14 +386,17 @@ impl LocalApplication {
                 }
                 match store.command_outcome(&CommandKey {
                     owner: owner.clone(),
-                    command: at.command,
+                    command: at.command.clone(),
                 }) {
                     Ok(_) => return Err(SessionError::Duplicate.code()),
                     Err(SessionError::Unavailable) => {}
                     Err(error) => return Err(error.code()),
                 }
-                let launcher = self.solver.as_ref().ok_or("CG_UNSUPPORTED_CAPABILITY")?;
+                use crate::solver_profiles::host::Launcher;
+                let local = artifact_solver::ArtifactLauncher(coordinator.host.access.clone());
+                let launcher: &dyn Launcher = self.solver.as_deref().unwrap_or(&local);
                 let plan = launcher.plan(&session).map_err(SessionError::code)?;
+                let origin = plan.limits.origin;
                 let view = plan.run(&store, &session, selection).map_err(|error| {
                     use crate::solver_profiles::host::Error;
                     match error {
@@ -399,6 +405,11 @@ impl LocalApplication {
                         Error::Profile(_) => SessionError::AuthorityDenied.code(),
                     }
                 })?;
+                if self.solver.is_none() && !view.selection.preview {
+                    local
+                        .continue_artifact(&coordinator, &session, &at, &view, origin)
+                        .map_err(SessionError::code)?;
+                }
                 let current = coordinator
                     .details(&owner, &at.session)
                     .map_err(SessionError::code)?;
