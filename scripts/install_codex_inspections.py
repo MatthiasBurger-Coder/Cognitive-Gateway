@@ -1,7 +1,10 @@
 """Install explicitly scoped read-only profiles for the project's Codex hook."""
 
+import fcntl
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -253,14 +256,34 @@ def build(base, route, catalog, cg, *, desktop_client=None):
     return dict(schema_version=1, mappings=[mapping])
 
 
-def main():
-    cg, _, options = hook.launcher()
+def previous_set(pointer):
+    """Detect opt-out or individual capability revocation while staging."""
+    if not pointer.exists():
+        hook.require(not pointer.is_symlink(), "Invalid inspection pointer")
+        return None
+    hook.private_inspection(pointer)
+    raw = pointer.read_bytes()
+    marker = json.loads(raw)
+    hook.require(re.fullmatch("[a-f0-9]{64}", marker["revision"])
+                 and re.fullmatch("[a-f0-9]{32}", marker["generation"]),
+                 "Invalid inspection pointer")
+    folder = pointer.parent / marker["revision"] / marker["generation"]
+    hook.require(folder.resolve().is_relative_to(pointer.parent)
+                 and folder.resolve() == folder, "Invalid profile directory")
+    return raw, {p.name: hashlib.sha256(p.read_bytes()).digest()
+                 for p in folder.glob("*.json") if not p.is_symlink()}
+
+
+def install(cg, options, dest):
+    pointer = hook.inspection_pointer(dest)
+    before = previous_set(pointer)
+    binding = hook.inspection_binding(options)
     base = hook.select_mapping(
         json.loads(Path(options["--admission"]).read_text()), options
     )
     catalog = catalog_snapshot()
-    dest = hook.profile_root(options)
-    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    generation = os.urandom(16).hex()
+    hashes = {}
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         for name, route in hook.ROUTES.items():
             path = Path(tmp) / (route.capability + ".json")
@@ -268,10 +291,46 @@ def main():
             with path.open("x") as f:
                 path.chmod(0o600)
                 json.dump(profile, f)
+                f.flush()
+                os.fsync(f.fileno())
+            hashes[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
             hook.authorize(name, route, path)
-            print("Verified", route.capability)
-        for path in Path(tmp).iterdir():
-            path.replace(dest / path.name)
+        Path(tmp).rename(dest / generation)
+    marker = dict(revision=dest.name, binding=binding, generation=generation, files=hashes)
+    with tempfile.NamedTemporaryFile(dir=pointer.parent, delete=False) as staged:
+        try:
+            staged.write(json.dumps(marker).encode())
+            staged.flush()
+            os.fsync(staged.fileno())
+            for filename, expected in hashes.items():
+                path = dest / generation / filename
+                hook.private_inspection(path)
+                hook.require(hashlib.sha256(path.read_bytes()).hexdigest() == expected,
+                             "Staged inspection profile changed")
+            hook.require(hook.launcher()[::2] == (cg, options) and hook.profile_root(options) == dest
+                         and hook.inspection_binding(options) == binding
+                         and catalog_snapshot() == catalog and previous_set(pointer) == before,
+                         "Changed inspection inputs. Review again.")
+            os.replace(staged.name, pointer)
+        finally:
+            Path(staged.name).unlink(missing_ok=True)
+
+
+def main():
+    cg, _, options = hook.launcher()
+    dest = hook.profile_root(options)
+    dest.parent.mkdir(mode=0o700, exist_ok=True)
+    info = dest.parent.stat()
+    hook.require(dest.parent.resolve() == dest.parent and info.st_uid == os.getuid()
+                 and not info.st_mode & 0o022, "Invalid inspection root")
+    fd = os.open(dest.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_NB | fcntl.LOCK_EX)
+        dest.mkdir(mode=0o700, exist_ok=True)
+        hook.private_inspection(dest, folder=True)
+        install(cg, options, dest)
+    finally:
+        os.close(fd)
 
 
 if __name__ == "__main__":

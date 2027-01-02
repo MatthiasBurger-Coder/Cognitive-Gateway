@@ -239,10 +239,100 @@ def profile_root(options):
     return base.parent / "codex-inspections" / digest.hexdigest()
 
 
+def inspection_pointer(dest):
+    key = hashlib.sha256(str(ROOT).encode()).hexdigest()
+    return dest.parent / ("active-" + key + ".json")
+
+
+def inspection_binding(options):
+    data = json.dumps([options, ROUTES], sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def private_inspection(path, *, folder=False):
+    info = path.stat()
+    require(path.resolve() == path and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077
+            and (path.is_dir() if folder else path.is_file() and info.st_nlink == 1),
+            "invalid private storage")
+
+
+def other_inspection_revision(dest):
+    """Recognize flat and generation layouts without following storage links."""
+    root = dest.parent
+    try:
+        root.stat()
+    except FileNotFoundError:
+        return False
+    require(root.resolve() == root, "invalid private storage")
+    names = {route.capability + ".json" for route in ROUTES.values()}
+    for revision in root.iterdir():
+        if (revision == dest or not re.fullmatch("[a-f0-9]{64}", revision.name)
+                or revision.is_symlink() or not revision.is_dir()):
+            continue
+        for entry in revision.iterdir():
+            if entry.is_symlink():
+                continue
+            if entry.name in names and entry.is_file():
+                return True
+            if re.fullmatch("[a-f0-9]{32}", entry.name) and entry.is_dir():
+                if any(p.name in names and not p.is_symlink() and p.is_file()
+                       for p in entry.iterdir()):
+                    return True
+    return False
+
+
+def inspection_profile(options, route):
+    """Pin one complete set, including capabilities other than the requested one."""
+    try:
+        base = Path(options["--admission"])
+        select_mapping(json.loads(base.read_bytes()), options)
+        dest = profile_root(options)
+        pointer = inspection_pointer(dest)
+        try:
+            private_inspection(pointer)
+        except FileNotFoundError:
+            if other_inspection_revision(dest):
+                raise Blocked("another revision present") from None
+            raise Blocked("no active installation") from None
+        current = json.loads(pointer.read_bytes())
+        require(current["revision"] == dest.name, "different revision")
+        require(current["binding"] == inspection_binding(options), "changed assignments or launch")
+        require(re.fullmatch("[a-f0-9]{32}", current["generation"]), "invalid generation")
+        folder = dest / current["generation"]
+        private_inspection(dest, folder=True)
+        private_inspection(folder, folder=True)
+        for assigned in ROUTES.values():
+            filename = assigned.capability + ".json"
+            path = folder / filename
+            try:
+                private_inspection(path)
+                actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            except FileNotFoundError:
+                raise Blocked("missing " + assigned.capability) from None
+            require(current["files"][filename] == actual, "changed " + assigned.capability)
+        return folder / (route.capability + ".json")
+    except Blocked as error:
+        reason = str(error)
+    except OSError:
+        reason = "unreadable inputs"
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        reason = "invalid inputs"
+    project = json.dumps(options["--project"][:80])
+    raise Blocked(f"CG project {project} {route.capability} denied, {reason}. "
+                  "Review admission, catalog and assignments before running install_codex_inspections.py.")
+
+
 def authorize(prompt, route=DEFAULT, profile=None):
     cg, args, options = launcher()
-    if profile is None:
-        profile = profile_root(options) / (route.capability + ".json")
+    installed = profile is None
+    if installed:
+        profile = inspection_profile(options, route)
+
+    def recheck():
+        if installed:
+            require(launcher()[::2] == (cg, options) and inspection_profile(options, route) == profile,
+                    "Inspection generation changed")
     require(
         profile.is_file(),
         "Missing or stale CG inspection profile. Run the operator installer after reviewing changes.",
@@ -316,6 +406,7 @@ def authorize(prompt, route=DEFAULT, profile=None):
     require(proposed == expected, "The request does not match the admitted plan")
 
     def invoke(operation, inputs):
+        recheck()
         request = dict(
             schema_version="1.0",
             operation=operation,
@@ -383,6 +474,7 @@ def authorize(prompt, route=DEFAULT, profile=None):
         "Catalog skill has changed. Reinstall the inspection profiles.",
     )
     skill = json.loads(source)
+    recheck()
     return dict(
         output["stable"],
         capability=route.capability,
@@ -681,14 +773,46 @@ def ordinary_model_environment(options, prompt):
     }
 
 
-def installed_ordinary(options, prompt):
+def ordinary_marker(directory):
+    anchor = json.loads((directory / "enabled.json").read_bytes())
+    if "enrollment" not in anchor:
+        return anchor
+    identity = anchor["enrollment"]
+    if not re.fullmatch("[a-f0-9]{32}", identity):
+        raise ValueError("Invalid enrollment")
+    active = directory / ("active-" + identity + ".json")
+    info = active.stat()
+    if (active.resolve() != active or not active.is_file() or info.st_size >= 1048576
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("Invalid generation")
+    current = json.loads(active.read_bytes())
+    if (current.get("enrollment") != identity or "source_evidence" not in current
+            or current.get("source_evidence") != anchor["source_evidence"]):
+        raise ValueError("Changed enrollment")
+    return current
+
+
+def ordinary_overlay(directory, marker):
+    if "enrollment" not in marker:
+        return directory / "admission.json"
+    key = marker["overlay_sha256"]
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise ValueError("Invalid generation")
+    return directory / ("overlay-" + key + ".json")
+
+
+def installed_ordinary(options, prompt, *, snapshot=None, maintenance=False):
     """Select a private advisory overlay without changing the MCP admission."""
     base = Path(options["--admission"])
     directory = base.parent / "ordinary"
     marker = directory / "enabled.json"
-    overlay = directory / "admission.json"
     if not marker.is_file() or len(prompt.encode()) > 4096:
         return None
+    if (directory.resolve() != directory or marker.is_symlink()
+            or marker.stat().st_size >= 1048576):
+        return None
+    enabled = ordinary_marker(directory)
+    overlay = ordinary_overlay(directory, enabled)
     for path in (base, directory, marker, overlay, directory / "token", directory / "cg-prompt"):
         if path.resolve() != path:
             return None
@@ -697,7 +821,8 @@ def installed_ordinary(options, prompt):
             return None
     if max(p.stat().st_size for p in (base, marker, overlay)) >= 1_048_576:
         return None
-    enabled = json.loads(marker.read_bytes())
+    if "source_evidence" in enabled and snapshot is not None:
+        snapshot["marker"] = enabled
     source, candidate = base.read_bytes(), overlay.read_bytes()
     if (
         enabled.get("launch") != options
@@ -706,11 +831,19 @@ def installed_ordinary(options, prompt):
     ):
         return None
     document = json.loads(candidate)
-    profile = select_mapping(document, options).pop("natural_language")
+    mapping = select_mapping(document, options)
+    profile = mapping.pop("natural_language")
     if document != json.loads(source) or profile.get("model") is not None:
         return None
-    if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
+    if profile["ordinary_model"]["port"] != 18093 or (
+            not maintenance and time.time() >= profile["capture"]["expires_at"]):
         return None
+    if "source_evidence" in enabled:
+        import runpy
+        checks = runpy.run_path(str(Path(__file__).with_name("profile_renewal.py")))
+        checks["validate"](ROOT, directory, mapping, profile, enabled["source_evidence"])
+        if snapshot is not None:
+            snapshot["overlay"] = candidate
     # Legacy markers do not authorize sending arbitrary prompts to Qwen.
     return directory if enabled.get("prompt_scope") == "all-ordinary" else None
 
@@ -776,8 +909,19 @@ class PromptWorkerError(Exception):
 
 class PromptContext(NamedTuple):
     outline: str | None
-    canonical_ir: dict
+    canonical_ir: dict | None
     reserved: bool = False
+    tracked_options: tuple | None = None
+
+
+def still_current(binding, prompt):
+    options, directory, marker = binding
+    try:
+        snapshot = {}
+        return (installed_ordinary(options, prompt, snapshot=snapshot) == directory
+                and snapshot.get("marker") == marker)
+    except OPTIONAL_ERRORS:
+        return False
 
 
 class FocusTurn:
@@ -794,7 +938,7 @@ class FocusTurn:
         self.event_turn = event.get("turn_id")
         self.turn = focus_turn_id(session, event.get("turn_id"))
         self.previous = update_focus(self.path, self.begin)
-        raw = (directory / "admission.json").read_bytes()
+        raw = ordinary_overlay(directory, marker).read_bytes()
         if hashlib.sha256(raw).hexdigest() != marker["overlay_sha256"]:
             raise ValueError("Changed project overlay")
         self.document = json.loads(raw)
@@ -865,7 +1009,7 @@ class FocusTurn:
         if self.request and self.profile["ordinary_turn"]["input"] != hashlib.sha256(prompt.encode()).hexdigest():
             return False
         if installed_ordinary(self.options, prompt) != self.directory or self.scope != focus_digest(
-                json.loads((self.directory / "enabled.json").read_bytes()), self.options):
+                ordinary_marker(self.directory), self.options):
             return False
 
         def commit(state):
@@ -916,19 +1060,19 @@ def prompt_context(prompt, event=None):
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
         return None
     cg, args, options = launcher()
+    snapshot = {}
     try:
-        ordinary = installed_ordinary(options, prompt)
+        ordinary = installed_ordinary(options, prompt, snapshot=snapshot)
+        marker = ordinary_marker(ordinary) if ordinary else {}
+        if not isinstance(marker, dict):
+            raise ValueError("Invalid ordinary marker")
+        if (snapshot or "source_evidence" in marker) and marker != snapshot.get("marker"):
+            raise ValueError("Profile changed")
     except OPTIONAL_ERRORS:
-        ordinary = None
+        forget_focus(event, options)
+        return None
     focus = None
     if event:
-        try:
-            marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
-            if not isinstance(marker, dict):
-                raise ValueError("Invalid ordinary marker")
-        except OPTIONAL_ERRORS:
-            forget_focus(event, options)
-            return None
         if marker.get("prompt_scope") == "all-ordinary":
             focus = FocusTurn(ordinary, options, event, marker)
             if not focus.eligible:
@@ -959,9 +1103,13 @@ def prompt_context(prompt, event=None):
         except OPTIONAL_ERRORS:
             pass
     admission = focus.admission(prompt) if focus else None
+    tracked = "source_evidence" in marker
+    if tracked and not admission:
+        admission = snapshot["overlay"]
     try:
         if admission:
-            env["CG_PROMPT_REQUEST"] = focus.request
+            if focus:
+                env["CG_PROMPT_REQUEST"] = focus.request
             with tempfile.NamedTemporaryFile(dir=ordinary) as private:
                 private.write(admission)
                 private.flush()
@@ -977,6 +1125,10 @@ def prompt_context(prompt, event=None):
             section = project_ir(result.pop("canonical_ir", None), None, prompt, binary, args, env, options)
     except PromptWorkerError as error:
         return PromptContext(None, error.outcome, focus is not None)
+    binding = (options, ordinary, marker) if tracked else None
+    if binding and not still_current(binding, prompt):
+        forget_focus(event, options)
+        return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
     item = result.get("interpretation") if isinstance(result, dict) else None
     if isinstance(item, dict) and "focus_target" in item and (
         not focus or not focus.previous or item["focus_target"] != focus.previous["target"]
@@ -987,7 +1139,7 @@ def prompt_context(prompt, event=None):
         item = section["outcome"]["task"]
     if focus and not focus.finish(prompt, item if outline else None):
         return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
-    return PromptContext(outline, section, focus is not None) if section else outline
+    return PromptContext(outline, section, focus is not None, binding) if section or binding else outline
 
 
 def project_ir(envelope, focus, prompt, binary, args, env, options):
@@ -1287,6 +1439,9 @@ def report_reserved_turn(result, event, status, reason, history_included, starte
     notices = ["CG |", label]
     if reference:
         notices.append("Turn " + reference + ".")
+    # Canonical task delivery has no bound consultation receipt. Only the
+    # managed turn supervisor can report a completed fact lookup.
+    notices.append("Fact lookup unknown.")
     if history_included:
         notices.append("Verification history included.")
     if "systemMessage" in result:
@@ -1300,11 +1455,12 @@ def ordinary_prompt(prompt, event=None):
     parts = []
     result = {}
     section = None
+    binding = None
     reserved = history_included = False
     try:
         outline = prompt_context(prompt, event)
         if isinstance(outline, PromptContext):
-            outline, section, reserved = outline
+            outline, section, reserved, binding = outline
         if outline:
             parts.append(outline)
     except OPTIONAL_ERRORS:
@@ -1321,6 +1477,11 @@ def ordinary_prompt(prompt, event=None):
         )
     finally:
         _HISTORY_DEADLINE.reset(token)
+    if binding and not still_current(binding, prompt):
+        forget_focus(event, binding[0])
+        parts = [history] if history_included else []
+        section = delivery_outcome("rejected", "binding_mismatch")
+        reserved = False
     if section:
         status = add_canonical_context(parts, section, result)
         if reserved:
