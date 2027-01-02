@@ -511,3 +511,7 @@ fn asymmetric_stdio_limits_include_lf_and_reject_compression() {
     assert_eq!(response["error"]["code"], -32700);
     std::fs::remove_file(path).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[path = "support/diagnostic_disclosure.rs"]
+mod diagnostic_disclosure;
