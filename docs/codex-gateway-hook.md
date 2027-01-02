@@ -312,6 +312,32 @@ Codex skips untrusted hooks. Start a fresh session in this trusted checkout.
 Test the first example, then confirm that `CG: Ändere das README` is blocked
 and ordinary prompts still work.
 
+### Native installed-client denial probe
+
+Run the [isolated probe](../tests/scripts/probe-inspection-denial.py) from a
+reviewed checkout on a merged-/usr Linux host with Bubblewrap and a reviewed
+native Codex CLI 0.180.0 binary. Set `CODEX_BIN` to its absolute path.
+Only the fixture home receives trust for the two checked-in hook commands.
+The fixture has a disabled MCP server, no grants and a loopback Responses
+receiver. Its home and checkout disappear on exit.
+
+```sh
+bwrap --unshare-net --die-with-parent --clearenv \
+  --setenv PATH /usr/bin:/bin --setenv HOME /fixture --tmpfs /fixture \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+  --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp \
+  --ro-bind "$PWD" /repo --ro-bind "$CODEX_BIN" /codex --chdir /repo \
+  python3 -IB tests/scripts/probe-inspection-denial.py /codex
+```
+
+At `426fd91`, two turns with no installation and two with an inactive older
+revision produced four fresh turn markers, zero receiver requests and one
+operator warning per reason. Codex returned 0 for each blocked turn. The
+separate diagnostic command returned 2 each time. An ordinary message
+reached the receiver once without inspection approval. This covers denial
+and ordinary availability. Successful planning recovery still requires a
+qualified installation and reviewed current grants.
+
 ## What the decision covers
 
 The installer snapshots the project agents, skills and processes in
