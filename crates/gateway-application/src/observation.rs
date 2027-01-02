@@ -1,4 +1,6 @@
 //! Host-issued identifiers only. No method names, wire IDs or payloads.
+mod guard;
+pub use guard::{OperationGuard, OperationTrace};
 use crate::sessions::development::Assignment;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,6 +73,8 @@ pub struct Event {
     pub outcome: Option<Outcome>,
 }
 
+/// Implementors must be nonblocking and panic-free, including on loss.
+/// The port is optional and cannot report a decision to the caller.
 pub trait ObservabilityPort: Send + Sync {
     fn observe(&self, event: Event);
 }

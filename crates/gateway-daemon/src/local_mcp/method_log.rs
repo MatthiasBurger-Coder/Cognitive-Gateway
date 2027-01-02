@@ -94,17 +94,10 @@ impl MethodLog {
         self.dropped.load(Relaxed)
     }
     pub(super) fn request(&self, request: u64) -> Span {
-        let trace = Trace(
-            self.context.clone().map(|mut context| {
-                context.request = request;
-                Arc::new(Request {
-                    context,
-                    log: self.clone(),
-                    sequence: AtomicU64::new(1),
-                })
-            }),
-            None,
-        );
+        let trace = self.context.clone().map_or_else(Trace::default, |mut context| {
+            context.request = request;
+            Trace::admitted(context, self.clone(), Instant::now)
+        });
         trace.enter(Operation::Delivery)
     }
 }
@@ -164,39 +157,15 @@ pub(super) fn classify(response: &Value, class: FailureClass) -> Outcome {
     }
 }
 
-struct Request {
-    context: ObservationContext,
-    log: MethodLog,
-    sequence: AtomicU64,
+pub(super) type Trace = gateway_application::observation::OperationTrace<MethodLog>;
+pub(super) type Span = gateway_application::observation::OperationGuard<MethodLog>;
+
+pub(super) trait ObserveResponse {
+    fn observe(&self, operation: Operation, call: impl FnOnce() -> Value) -> Value;
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Trace(Option<Arc<Request>>, Option<u64>);
-impl Trace {
-    pub(super) fn enter(&self, operation: Operation) -> Span {
-        let mut trace = self.clone();
-        let started = self.0.as_ref().map(|request| {
-            let sequence = request.sequence.fetch_add(1, Relaxed);
-            trace.1 = Some(sequence);
-            request.log.observe(Event {
-                context: request.context.clone(),
-                span: sequence,
-                parent: self.1,
-                operation,
-                sequence,
-                elapsed_us: None,
-                outcome: None,
-            });
-            Instant::now()
-        });
-        Span {
-            trace,
-            parent: self.1,
-            operation,
-            started,
-        }
-    }
-    pub(super) fn observe(&self, operation: Operation, call: impl FnOnce() -> Value) -> Value {
+impl ObserveResponse for Trace {
+    fn observe(&self, operation: Operation, call: impl FnOnce() -> Value) -> Value {
         let span = self.enter(operation);
         let response = call();
         span.response(Some(&response));
@@ -204,44 +173,15 @@ impl Trace {
     }
 }
 
-pub(super) struct Span {
-    pub(super) trace: Trace,
-    operation: Operation,
-    parent: Option<u64>,
-    started: Option<Instant>,
+pub(super) trait FinishResponse {
+    fn response(self, response: Option<&Value>);
 }
-impl Span {
-    fn complete(&mut self, outcome: Outcome) {
-        if let (Some(request), Some(span), Some(started)) =
-            (&self.trace.0, self.trace.1, self.started.take())
-        {
-            request.log.observe(Event {
-                context: request.context.clone(),
-                span,
-                parent: self.parent,
-                operation: self.operation,
-                sequence: request.sequence.fetch_add(1, Relaxed),
-                elapsed_us: Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX)),
-                outcome: Some(outcome),
-            });
-        }
-    }
-    pub(super) fn finish(mut self, outcome: Outcome) {
-        self.complete(outcome)
-    }
-    pub(super) fn response(self, response: Option<&Value>) {
-        if self.started.is_some() {
+
+impl FinishResponse for Span {
+    fn response(self, response: Option<&Value>) {
+        if self.enabled() {
             self.finish(response.map_or(Outcome::Unknown, |v| classify(v, failure_class(v))));
         }
-    }
-}
-impl Drop for Span {
-    fn drop(&mut self) {
-        self.complete(if std::thread::panicking() {
-            Outcome::Panic
-        } else {
-            Outcome::Unknown
-        });
     }
 }
 
@@ -269,7 +209,7 @@ mod tests {
 
     #[test]
     fn disabled_saturated_interrupted_and_disk_full_are_bounded() {
-        assert!(MethodLog::default().request(1).started.is_none());
+        assert!(!MethodLog::default().request(1).enabled());
         let (log, rx) = fixture();
         let start = Instant::now();
         for n in 1..=QUEUE as u64 {
@@ -304,13 +244,13 @@ mod tests {
     fn late_result_does_not_override_delivery_or_expose_canaries() {
         let (log, rx) = fixture();
         let delivery = log.request(17);
-        let child = delivery.trace.enter(Operation::Worker);
+        let child = delivery.trace().enter(Operation::Worker);
         delivery.finish(Outcome::Timeout);
         child.response(Some(&json!({"result":"MODEL_SECRET"})));
         let failure = log.request(18);
         let panic = std::panic::catch_unwind(|| {
             failure
-                .trace
+                .trace()
                 .observe(Operation::Tool, || panic!("PANIC_SECRET"))
         });
         assert!(panic.is_err());

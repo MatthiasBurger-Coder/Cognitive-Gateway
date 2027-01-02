@@ -12,6 +12,7 @@ use gateway_application::{
     observation::{Client, ObservationContext, Operation, Outcome},
     sessions::development::Assignment,
 };
+use method_log::{FinishResponse, ObserveResponse};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -236,7 +237,7 @@ impl Server {
 
     fn logged_handle(&mut self, frame: &[u8], trace: &method_log::Trace) -> Option<Value> {
         let span = trace.enter(Operation::Handle);
-        let response = self.dispatch(frame, &span.trace);
+        let response = self.dispatch(frame, span.trace());
         span.response(response.as_ref());
         response
     }

@@ -277,7 +277,7 @@ impl Server {
                         }))
             });
             if !application_call {
-                if let Some(response) = self.logged_handle(&frame, &delivery.trace) {
+                if let Some(response) = self.logged_handle(&frame, delivery.trace()) {
                     self.emit(
                         transport,
                         response,
@@ -302,11 +302,11 @@ impl Server {
             worker.context = Some(context.clone());
             let (tx, rx) = mpsc::sync_channel(1);
             self.method_log = worker.method_log.clone();
-            let trace = delivery.trace.clone();
+            let trace = delivery.trace().clone();
             std::thread::Builder::new()
                 .spawn(move || {
                     let span = trace.enter(Operation::Worker);
-                    let response = worker.logged_handle(&frame, &span.trace);
+                    let response = worker.logged_handle(&frame, span.trace());
                     span.response(response.as_ref());
                     worker.context = None;
                     let _ = tx.send((worker, response));

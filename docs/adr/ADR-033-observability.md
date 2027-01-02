@@ -48,6 +48,23 @@ either dependency. Keep the existing stdio contract on every client.
    retry an effect to recover telemetry. Preserve mandatory owner failures
    even when optional diagnostics are disabled.
 
+## Guard contract (#384)
+
+The application exposes `OperationTrace<P>` and `OperationGuard<P>` at the
+existing port. A default trace has no sink. The host checks admission and
+supplies the monotonic clock. Zero identifiers or attempts and malformed
+binding digests disable observation. An absent binding means an unbound
+local observation. A valid digest shape grants no access. Each child
+inherits its parent's request and uses a distinct sequence number.
+Finishing consumes the guard. Dropping it unfinished records unknown or
+panic without inspecting the panic payload. The daemon still classifies
+responses and owns queue loss. The port and clock must never block or panic.
+The existing event layout and mandatory evidence paths are unchanged.
+
+Run `cargo test -p gateway-application --lib observation::guard` and
+`cargo test -p gateway-daemon --lib local_mcp::method_log` for the
+recording port, nested spans, loss and daemon classification.
+
 ## Migration and rollback
 
 | Sequence | Owner and exit evidence |
