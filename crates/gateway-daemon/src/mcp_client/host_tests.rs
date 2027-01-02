@@ -856,7 +856,7 @@ mod operator_api {
 
     fn deployment() -> Deployment {
         Deployment {
-            host: build(configuration()).unwrap(),
+            host: limits_host(configuration(), Arc::new(AtomicBool::new(true))),
             policy: policy(HEALTH_READ, CapabilityClass::Inspect),
             audit_down: Cell::new(false),
             authorized: Cell::new(None),
@@ -1053,6 +1053,23 @@ mod operator_api {
         deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
         deployment.policy.step.process = ProcessReadiness::Blocked;
         assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn revoked_health_target_hides_revision_and_audits_the_denial() {
+        let mut deployment = deployment();
+        let admitted = Arc::new(AtomicBool::new(true));
+        deployment.host = limits_host(configuration(), admitted.clone());
+        assert_eq!(handle(9443, &deployment, read()).status, 200);
+        admitted.store(false, Ordering::Release);
+        let stale = Request { expected_revision: Some("41"), ..read() };
+        for request in [read(), stale] {
+            let response = handle(9443, &deployment, request);
+            assert_eq!(response.status, 403);
+            assert_eq!(response.body, json!({"code":"denied"}));
+            assert_eq!(deployment.last.take(), Some(Err(Failure::Denied)));
+        }
         assert_eq!(deployment.host.health_snapshot().attempts, 0);
     }
 

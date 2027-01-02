@@ -166,7 +166,10 @@ fn snapshot(binding: Binding<'_>, expected: Option<&str>, read: Read) -> Result<
                 .admitted_limits()
                 .map_err(|_| Failure::Denied)?,
         ),
-        Read::Health => None,
+        Read::Health => {
+            binding.host.check_target_admission().map_err(|_| Failure::Denied)?;
+            None
+        }
     };
     let revision = binding.revision.to_string();
     if let Some(value) = expected {

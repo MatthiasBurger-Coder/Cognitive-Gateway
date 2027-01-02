@@ -63,7 +63,7 @@ reports `unavailable` even with no previous calls.
 
 ## Effective limits response · #376 and #377
 
-The limits handler checks current target admission through the host's
+Both handlers check current target admission through the host's
 read-only `admit_target` port before disclosing the revision. A failed
 admission returns 403. The host supplies the validated configuration
 already used by the session. Each directional frame ceiling is the smaller

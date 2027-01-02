@@ -160,6 +160,15 @@ try {
   await cleared();
   const chooseLimits = () => evaluate(`document.getElementById("view").value="limits";
     document.getElementById("view").dispatchEvent(new Event("input",{bubbles:true}))`);
+  paused=undefined;
+  await submit("stall");
+  for (let n=0;n<40 && !paused;n++) await delay(25);
+  assert(paused);
+  await chooseLimits();
+  await send("Fetch.failRequest",{requestId:paused,errorReason:"Aborted"}).catch(()=>{});
+  await delay(100);
+  assert(await evaluate(status+".includes('Ziel geändert')"));
+  assert(await evaluate("document.getElementById('report').hidden"));
   for (const bad of ["denyLimits","oversized","extra"]) {
     await chooseLimits();
     await submit("limits");
