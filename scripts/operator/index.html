@@ -30,14 +30,14 @@
     <small id="hint">Nur Kennungen eingeben. Die bestehende Sitzung muss für dieses Ziel freigegeben sein.</small>
   </form>
   <noscript>Für die Statusabfrage ist JavaScript erforderlich.</noscript>
-  <div id="status" role="status" aria-atomic="true">Noch keine Beobachtung abgerufen.</div>
+  <output id="status" aria-atomic="true">Noch keine Beobachtung abgerufen.</output>
   <section id="report" hidden aria-labelledby="heading">
     <nav aria-label="Freigegebene Ansicht">
       <a href="#heading">Zustand</a>
       <a href="#observation">Beobachtung</a>
     </nav>
     <article>
-      <h2 tabindex="-1" id="heading"></h2>
+      <h2 tabindex="-1" id="heading">Zustand</h2>
       <p id="reason"></p>
       <dl>
         <div><dt>Bereich</dt><dd id="area"></dd></div>

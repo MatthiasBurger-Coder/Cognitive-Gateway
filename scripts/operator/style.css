@@ -21,7 +21,7 @@ button:hover { box-shadow:inset 0 0 0 2px currentColor }
 button[aria-disabled=true] { cursor:wait }
 small { grid-column:1/-1; color:#425e67 }
 :focus-visible { outline:3px solid #ad4b00; outline-offset:3px }
-#status { margin:1rem 0; font-weight:600 }
+#status { display:block; margin:1rem 0; font-weight:600 }
 #status[data-error] { color:#903519 }
 nav { gap:1.5rem; margin-bottom:.65rem }
 a { color:#086760; font-weight:650; text-underline-offset:.25rem; padding:.45rem 0 }

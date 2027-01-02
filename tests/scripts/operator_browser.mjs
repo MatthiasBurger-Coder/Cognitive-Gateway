@@ -1,3 +1,4 @@
+import {chromePipe} from "./chrome_pipe.mjs";
 // Isolated Chrome profile and a private DevTools pipe. No network debugging port.
 import {spawn} from "node:child_process";
 import {readFileSync, mkdtempSync, rmSync} from "node:fs";
@@ -8,35 +9,8 @@ const home=mkdtempSync(tmpdir()+"/cg-operator-");
 const chrome=spawn("/usr/bin/google-chrome",["--headless","--disable-background-networking","--no-first-run",
   "--disable-sync","--remote-debugging-pipe","--user-data-dir="+home+"/chrome","about:blank"],
   {env:{...process.env,PATH:"/usr/bin:/bin"},stdio:["ignore","ignore","ignore","pipe","pipe"]});
-let id=0, buf="", sessionId;
-const pending=new Map();
-chrome.stdio[4].setEncoding("utf8").on("data",chunk=>{
-  buf+=chunk;
-  while (buf.includes("\0")) {
-    const end=buf.indexOf("\0"), msg=JSON.parse(buf.slice(0,end));
-    buf=buf.slice(end+1);
-    if (msg.method==="Fetch.requestPaused") void intercept(msg.params);
-    if (pending.has(msg.id)) {
-      pending.get(msg.id)(msg);
-      pending.delete(msg.id);
-    }
-  }
-});
-function send(method,params={}) {
-  return new Promise((resolve,reject)=>{
-    const timeout=setTimeout(()=>reject(new Error("Timeout "+method)),20000);
-    pending.set(++id,msg=>{
-      clearTimeout(timeout);
-      if (msg.error) reject(new Error(method)); else resolve(msg.result);
-    });
-    chrome.stdio[3].write(JSON.stringify({id,method,params,sessionId})+"\0");
-  });
-}
-async function evaluate(expression) {
-  const result=await send("Runtime.evaluate",{expression,returnByValue:true});
-  if (result.exceptionDetails) throw new Error("Page evaluation failed");
-  return result.result.value;
-}
+let sessionId;
+const {send,evaluate}=chromePipe(chrome,()=>sessionId,intercept);
 async function waitFor(expression) {
   for (let i=0;i<80;i++) {
     if (await evaluate(expression)) return;
@@ -74,7 +48,8 @@ async function intercept({requestId,request}) {
   if (reply==="offline") return send("Fetch.failRequest",{requestId,errorReason:"InternetDisconnected"});
   if (reply==="stall") { paused=requestId; return; }
   if (typeof reply==="number") return respond(reply,"application/json",JSON.stringify({code:"PRIVATE_CANARY"}));
-  const observed=Math.floor(Date.now()/1000)-(reply==="stale"?16:reply==="aging"?13:0);
+  const age={stale:16,aging:13}[reply] ?? 0;
+  const observed=Math.floor(Date.now()/1000)-age;
   const state=["stale","aging","invalid"].includes(reply)?"healthy":reply;
   const body={source:"mcp_host",revision:"18446744073709551615",observed_at:observed,
     expires_at:observed+15,state,partial:state==="unknown"};

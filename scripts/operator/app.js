@@ -55,7 +55,7 @@ function segment(id) {
 
 function valid(sample) {
   return sample?.source === "mcp_host" && Object.keys(sample).length === 6
-    && typeof sample.revision === "string" && /^(0|[1-9][0-9]{0,19})$/.test(sample.revision)
+    && typeof sample.revision === "string" && /^(0|[1-9]\d{0,19})$/.test(sample.revision)
     && BigInt(sample.revision) <= 18446744073709551615n
     && Number.isSafeInteger(sample.observed_at) && sample.observed_at >= 0
     && sample.expires_at === sample.observed_at + 15
@@ -141,11 +141,11 @@ target.onsubmit = async event => {
       return;
     }
     if (response.headers.get("Content-Type") !== "application/json"
-        || response.headers.get("Cache-Control") !== "no-store") throw new Error();
+        || response.headers.get("Cache-Control") !== "no-store") throw new Error("Unexpected response headers");
     const sample = await response.json();
     if (active !== controller) return;
     if (!valid(sample) || controller.signal.aborted
-        || (headers["X-CG-Expected-Revision"] ?? sample.revision) !== sample.revision) throw new Error();
+        || (headers["X-CG-Expected-Revision"] ?? sample.revision) !== sample.revision) throw new Error("Invalid health observation");
     show(sample, scope, connector);
   } catch {
     if (active === controller) {
