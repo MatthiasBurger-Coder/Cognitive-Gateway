@@ -718,7 +718,7 @@ fn tool_schema_does_not_release_metadata_revoked_inside_mapping() {
 }
 
 mod operator_api {
-    use super::{build, configuration};
+    use super::{Deny, DiscoveryAdmission, HostConfig, build, configuration};
     use crate::{mcp_client::McpConnectorHost, operator::*};
     use gateway_application::connectors::{
         ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget,
@@ -732,6 +732,7 @@ mod operator_api {
     use serde_json::json;
     use std::cell::Cell;
     use std::collections::BTreeMap;
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
     fn policy(capability: &str, class: CapabilityClass) -> HealthPolicy {
         let id = CapabilityId::new(capability).unwrap();
@@ -774,7 +775,26 @@ mod operator_api {
         host: McpConnectorHost,
         policy: HealthPolicy,
         audit_down: Cell<bool>,
+        authorized: Cell<Option<&'static str>>,
         last: Cell<Option<Result<(), Failure>>>,
+        limits_audit: Cell<Option<Result<(), Failure>>>,
+    }
+
+    impl Deployment {
+        fn binding(&self, principal: &ReferenceId) -> Binding<'_> {
+            assert_eq!(principal.as_str(), "private-principal");
+            // Deliberately return the same host even for a different scope.
+            Binding {
+                host: &self.host,
+                policy: HealthPolicy {
+                    principal: self.policy.principal.clone(),
+                    target: self.policy.target.clone(),
+                    authority: self.policy.authority.clone(),
+                    step: self.policy.step.clone(),
+                },
+                revision: 42,
+            }
+        }
     }
 
     impl Authority for Deployment {
@@ -791,18 +811,30 @@ mod operator_api {
             principal: &ReferenceId,
             _: &ConnectorTarget,
         ) -> Result<Binding<'_>, Failure> {
-            assert_eq!(principal.as_str(), "private-principal");
-            // Deliberately return the same host even for a different scope.
-            Ok(Binding {
-                host: &self.host,
-                policy: HealthPolicy {
-                    principal: self.policy.principal.clone(),
-                    target: self.policy.target.clone(),
-                    authority: self.policy.authority.clone(),
-                    step: self.policy.step.clone(),
-                },
-                revision: 42,
-            })
+            self.authorized.set(Some(HEALTH_READ));
+            Ok(self.binding(principal))
+        }
+
+        fn authorize_limits_read(
+            &self,
+            principal: &ReferenceId,
+            _: &ConnectorTarget,
+        ) -> Result<Binding<'_>, Failure> {
+            self.authorized.set(Some(LIMITS_READ));
+            Ok(self.binding(principal))
+        }
+
+        fn audit_limits_read(
+            &self,
+            _: Option<&ReferenceId>,
+            _: Option<&ConnectorTarget>,
+            outcome: Result<(), Failure>,
+        ) -> Result<(), Failure> {
+            self.limits_audit.set(Some(outcome));
+            if self.audit_down.get() {
+                return Err(Failure::Unavailable);
+            }
+            Ok(())
         }
 
         fn audit_health_read(
@@ -824,7 +856,9 @@ mod operator_api {
             host: build(configuration()).unwrap(),
             policy: policy(HEALTH_READ, CapabilityClass::Inspect),
             audit_down: Cell::new(false),
+            authorized: Cell::new(None),
             last: Cell::new(None),
+            limits_audit: Cell::new(None),
         }
     }
 
@@ -838,6 +872,124 @@ mod operator_api {
             raw_target: "/operator/v1/scopes/scope/connectors/example.records/health",
             expected_revision: Some("42"),
         }
+    }
+
+    fn limits() -> Request<'static> {
+        Request {
+            raw_target: "/operator/v1/scopes/scope/connectors/example.records/limits",
+            ..read()
+        }
+    }
+
+    fn limits_host(config: HostConfig, admitted: Arc<AtomicBool>) -> McpConnectorHost {
+        McpConnectorHost::new(
+            config,
+            Box::new(Deny),
+            Arc::new(DiscoveryAdmission(admitted)),
+            Box::new(Deny),
+            Arc::new(()),
+        ).unwrap()
+    }
+
+    #[test]
+    fn limits_are_effective_host_values_with_separate_permission_and_audit() {
+        let mut deployment = deployment();
+        let mut config = configuration();
+        config.limits = crate::mcp_client::Limits {
+            max_inbound_frame_bytes: 4096,
+            max_outbound_frame_bytes: 1024,
+            max_message_bytes: 2048,
+            inventory_bytes: 8192,
+            items: 17,
+            pages: 3,
+            events_per_request: 19,
+            call_timeout: std::time::Duration::from_nanos(5_000_123),
+            shutdown: std::time::Duration::from_nanos(456),
+        };
+        let admitted = Arc::new(AtomicBool::new(true));
+        deployment.host = limits_host(config, admitted.clone());
+        let denied = handle(9443, &deployment, Request {
+            expected_revision: Some("41"),
+            ..limits()
+        });
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.body, json!({"code":"denied"}));
+        assert_eq!(deployment.limits_audit.take(), Some(Err(Failure::Denied)));
+        assert_eq!(deployment.last.take(), None);
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
+        assert_eq!(handle(9443, &deployment, read()).status, 403);
+        assert_eq!(deployment.authorized.take(), Some(HEALTH_READ));
+        assert_eq!(deployment.last.take(), Some(Err(Failure::Denied)));
+        assert_eq!(deployment.limits_audit.take(), None);
+        let response = handle(9443, &deployment, limits());
+        assert_eq!(response.status, 200);
+        assert_eq!(deployment.authorized.take(), Some(LIMITS_READ));
+        assert!(response.headers.contains(&("Cache-Control", "no-store")));
+        let observed = response.body["observed_at"].as_u64().unwrap();
+        assert_eq!(response.body, json!({
+            "source": "mcp_host",
+            "revision": "42",
+            "observed_at": observed,
+            "expires_at": observed + 15,
+            "limits": {
+                "inbound_frame_bytes": 2048,
+                "outbound_frame_bytes": 1024,
+                "message_bytes": 2048,
+                "inventory_bytes": 8192,
+                "items": 17,
+                "pages": 3,
+                "events_per_request": 19,
+                "call_timeout_ns": 5_000_123,
+                "shutdown_ns": 456,
+            }
+        }));
+        assert_eq!(deployment.limits_audit.take(), Some(Ok(())));
+        assert_eq!(deployment.last.take(), None);
+        admitted.store(false, Ordering::Release);
+        let revoked = handle(9443, &deployment, Request {
+            expected_revision: Some("41"),
+            ..limits()
+        });
+        assert_eq!(revoked.status, 403);
+        assert_eq!(revoked.body, json!({"code":"denied"}));
+        assert_eq!(deployment.limits_audit.take(), Some(Err(Failure::Denied)));
+        admitted.store(true, Ordering::Release);
+        deployment.audit_down.set(true);
+        let unavailable = handle(9443, &deployment, limits());
+        assert_eq!(unavailable.status, 503);
+        assert_eq!(unavailable.body, json!({"code":"unavailable"}));
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn limits_recheck_session_scope_revision_and_current_policy_without_provider_calls() {
+        let mut deployment = deployment();
+        deployment.host = limits_host(configuration(), Arc::new(AtomicBool::new(true)));
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
+        for (request, status, failure) in [
+            (Request { session_cookie: None, ..limits() }, 401, Failure::Unauthenticated),
+            (Request { method: "POST", ..limits() }, 400, Failure::Invalid),
+            (Request { origin: Some("https://else"), ..limits() }, 403, Failure::Denied),
+            (Request { raw_target: "/operator/v1/scopes/else/connectors/example.records/limits", ..limits() }, 403, Failure::Denied),
+            (Request { raw_target: "/operator/v1/scopes/scope/connectors/else/limits", ..limits() }, 403, Failure::Denied),
+            (Request { raw_target: "/operator/v1/scopes/../connectors/example.records/limits", ..limits() }, 400, Failure::Invalid),
+            (Request { expected_revision: Some("41"), ..limits() }, 409, Failure::Stale),
+        ] {
+            let response = handle(9443, &deployment, request);
+            assert_eq!(response.status, status);
+            assert_eq!(response.body.as_object().unwrap().len(), 1);
+            assert!(response.body["code"].is_string());
+            assert_eq!(deployment.limits_audit.take(), Some(Err(failure)));
+            assert_eq!(deployment.last.take(), None);
+        }
+        deployment.policy.step.facts.authorizations.clear();
+        assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Mutate);
+        assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
+        deployment.policy.step.process = ProcessReadiness::Blocked;
+        assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
     }
 
     #[test]
