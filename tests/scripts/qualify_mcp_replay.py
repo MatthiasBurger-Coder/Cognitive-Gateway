@@ -109,13 +109,15 @@ def exchange(args, frames):
 def check_spans(request, names, outcome):
     require(not any(request[k] for k in ("incomplete", "duplicate", "conflict")))
     events = request["events"]
-    require(len(events) == 2 * len(names))
+    require(len(events) == 2 * len(names.split()))
     stack, opened = [], []
     for sequence, row in enumerate(events, 1):
         require(row["context"] == request["context"] and row["sequence"] == sequence)
         if row["outcome"] is None:
             require(row["elapsed_us"] is None and row["span"] == sequence)
             require(row["parent"] == (stack[-1]["span"] if stack else None))
+            if row["operation"] in ("facade", "output_check"):
+                require(stack and stack[-1]["operation"] == "tool")
             opened.append(row["operation"])
             stack.append(row)
         else:
@@ -148,7 +150,8 @@ def replay(root):
         return invoke(root / "cg-forensic", save(root / "profile", profile | changes))
 
     case = project()
-    require(case.returncode == 0 and project().stdout == case.stdout)
+    repeat = project()
+    require(case.returncode == repeat.returncode == 0 and repeat.stdout == case.stdout)
     for wrong in [dict(revoked=True), dict(trace_sha256="0"*64),
                   dict(assignment=dict(task, scope="other")), dict(client="pi")]:
         denied = project(**wrong)
@@ -189,7 +192,7 @@ def replay(root):
         checks.append(dict(classification=category, method_trace=rpc != 8, delivery="accepted"))
     require(not by_request)
     return dict(cases=checks, observed_events=len(methods), access_denials=4,
-                verified_effects=0, blocked=BLOCKED)
+                effect_evidence="not_evaluated", blocked=BLOCKED)
 
 
 def main():
