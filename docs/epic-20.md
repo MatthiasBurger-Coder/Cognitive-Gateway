@@ -109,13 +109,15 @@ bwrap --unshare-net --die-with-parent --clearenv \
   python3 -IB tests/scripts/probe-codex-summary.py /codex
 ```
 
-At `98bfb54` the real terminal showed the following counts at completion.
+At `895e9dd` the real terminal showed the following counts at completion.
 The loopback receiver checked the exact original input once per turn
 request and the absence of the summary from model input. The counts
 exclude the client's automatic title requests.
 
 | Case | Visible notices | Advisory worker launches | Turn requests |
 | --- | ---: | ---: | ---: |
+| Validated fixture task | 1 | 2 | 1 |
+| Clarification requested | 1 | 1 | 1 |
 | Service unavailable | 1 | 1 | 1 |
 | Display disabled | 0 | 1 | 1 |
 | Changed workspace binding | 0 | 0 | 1 |
@@ -123,12 +125,24 @@ exclude the client's automatic title requests.
 | HTTP 503 then retry | 1 | 1 | 2 |
 | Local MCP inventory continuation | 1 | 1 | 2 |
 
-The fixture intentionally fails the advisory worker. Each visible notice
-reported unavailable analysis. Hiding it preserved the same status in
-context. No qualified model, approved history, task monitor or live grant
-was involved. Successful suggestions, confirmed no-match, mandatory policy
-handling and correlation with an authorized monitor still need separate
-installed evidence. The final screen does not measure transient redraws.
+The [validated example](../tests/fixtures/ordinary-prompt-v1/validated.json)
+uses a synthetic advisory worker. It handles one `prompt.describe` and
+one `prompt.verify-delivery`, checking that the same example and input
+return. The clarification case returns `ambiguous_target`. Other worker
+launches fail intentionally. The probe checks the expected marker in
+model context and keeps the example target and clarification reason off
+the terminal.
+
+Each temporary workspace gets its own private live view. The probe reads
+the dashboard snapshot and matches each visible status and 12-character
+turn reference to the hook events. Hiding the notice preserved both
+context and monitor status. Neither unenrolled case produced events.
+
+These observations cover the interactive display and local monitor
+projection. They do not qualify domain validation, model inference,
+approved suggestions, confirmed no-match, mandatory policy handling,
+browser rendering or a production grant. The final screen does not
+measure transient redraws.
 
 ## Evidence handoff
 
