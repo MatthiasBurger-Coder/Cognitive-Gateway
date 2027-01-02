@@ -716,3 +716,549 @@ fn tool_schema_does_not_release_metadata_revoked_inside_mapping() {
         Err(Error::SessionDenied(ConnectorFailureCode::PermissionDenied))
     );
 }
+
+mod operator_api {
+    use super::{Deny, DiscoveryAdmission, HostConfig, configuration};
+    use crate::{
+        mcp_client::McpConnectorHost,
+        operator::{
+            Authority, Binding, Failure, HEALTH_READ, HealthPolicy, LIMITS_READ, Request, handle,
+        },
+    };
+    use gateway_application::connectors::{
+        ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget,
+    };
+    use gateway_application::policy_application::ResolvedStepPolicyInput;
+    use gateway_domain::{
+        CapabilityClass, CapabilityDefinition, CapabilityId, ExecutionProfile, OperatingMode,
+        PlanStepId, PolicyDefinition, PolicyId, ReferenceId,
+    };
+    use gateway_policy::{Approval, PolicyAuthority, ProcessReadiness, StepFacts};
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    fn policy(capability: &str, class: CapabilityClass) -> HealthPolicy {
+        let id = CapabilityId::new(capability).unwrap();
+        let authority = PolicyAuthority {
+            capabilities: BTreeMap::from([(
+                id.clone(),
+                CapabilityDefinition::new(id.clone(), class),
+            )]),
+            policies: vec![
+                PolicyDefinition::new(PolicyId::new("fixture").unwrap(), "Fixture", [id.clone()])
+                    .unwrap(),
+            ],
+            ..Default::default()
+        };
+        let step = ResolvedStepPolicyInput {
+            step: PlanStepId::new("inspect").unwrap(),
+            capabilities: authority.capabilities.clone(),
+            operating_mode: OperatingMode::Development,
+            execution_profile: ExecutionProfile::FullPath,
+            process: ProcessReadiness::Eligible,
+            resolved: true,
+            has_prerequisites: false,
+            constraints: Default::default(),
+            preconditions: Default::default(),
+            facts: StepFacts {
+                authorizations: BTreeMap::from([(id.clone(), Approval::Granted)]),
+                consents: BTreeMap::from([(id, Approval::Granted)]),
+                ..Default::default()
+            },
+        };
+        HealthPolicy {
+            principal: ReferenceId::new("private-principal").unwrap(),
+            target: configuration().target,
+            authority,
+            step,
+        }
+    }
+
+    struct Deployment {
+        host: McpConnectorHost,
+        policy: HealthPolicy,
+        audit_down: Cell<bool>,
+        authorized: Cell<Option<&'static str>>,
+        last: Cell<Option<Result<(), Failure>>>,
+        limits_audit: Cell<Option<Result<(), Failure>>>,
+    }
+
+    impl Deployment {
+        fn binding(&self, principal: &ReferenceId) -> Binding<'_> {
+            assert_eq!(principal.as_str(), "private-principal");
+            // Deliberately return the same host even for a different scope.
+            Binding {
+                host: &self.host,
+                policy: HealthPolicy {
+                    principal: self.policy.principal.clone(),
+                    target: self.policy.target.clone(),
+                    authority: self.policy.authority.clone(),
+                    step: self.policy.step.clone(),
+                },
+                revision: 42,
+            }
+        }
+    }
+
+    impl Authority for Deployment {
+        fn authenticate(&self, cookie: &str) -> Result<ReferenceId, Failure> {
+            match cookie {
+                "private-cookie" => Ok(ReferenceId::new("private-principal").unwrap()),
+                "offline" => Err(Failure::Unavailable),
+                _ => Err(Failure::Unauthenticated),
+            }
+        }
+
+        fn authorize_health_read(
+            &self,
+            principal: &ReferenceId,
+            _: &ConnectorTarget,
+        ) -> Result<Binding<'_>, Failure> {
+            self.authorized.set(Some(HEALTH_READ));
+            Ok(self.binding(principal))
+        }
+
+        fn authorize_limits_read(
+            &self,
+            principal: &ReferenceId,
+            _: &ConnectorTarget,
+        ) -> Result<Binding<'_>, Failure> {
+            self.authorized.set(Some(LIMITS_READ));
+            Ok(self.binding(principal))
+        }
+
+        fn audit_limits_read(
+            &self,
+            _: Option<&ReferenceId>,
+            _: Option<&ConnectorTarget>,
+            outcome: Result<(), Failure>,
+        ) -> Result<(), Failure> {
+            self.limits_audit.set(Some(outcome));
+            if self.audit_down.get() {
+                return Err(Failure::Unavailable);
+            }
+            Ok(())
+        }
+
+        fn audit_health_read(
+            &self,
+            _: Option<&ReferenceId>,
+            _: Option<&ConnectorTarget>,
+            outcome: Result<(), Failure>,
+        ) -> Result<(), Failure> {
+            self.last.set(Some(outcome));
+            if self.audit_down.get() {
+                return Err(Failure::Unavailable);
+            }
+            Ok(())
+        }
+    }
+
+    fn deployment() -> Deployment {
+        Deployment {
+            host: limits_host(configuration(), Arc::new(AtomicBool::new(true))),
+            policy: policy(HEALTH_READ, CapabilityClass::Inspect),
+            audit_down: Cell::new(false),
+            authorized: Cell::new(None),
+            last: Cell::new(None),
+            limits_audit: Cell::new(None),
+        }
+    }
+
+    fn read() -> Request<'static> {
+        Request {
+            method: "GET",
+            host: "127.0.0.1:9443",
+            origin: Some("https://127.0.0.1:9443"),
+            operator_header: Some("1"),
+            session_cookie: Some("private-cookie"),
+            raw_target: "/operator/v1/scopes/scope/connectors/example.records/health",
+            expected_revision: Some("42"),
+        }
+    }
+
+    fn limits() -> Request<'static> {
+        Request {
+            raw_target: "/operator/v1/scopes/scope/connectors/example.records/limits",
+            ..read()
+        }
+    }
+
+    fn limits_host(config: HostConfig, admitted: Arc<AtomicBool>) -> McpConnectorHost {
+        McpConnectorHost::new(
+            config,
+            Box::new(Deny),
+            Arc::new(DiscoveryAdmission(admitted)),
+            Box::new(Deny),
+            Arc::new(()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn limits_are_effective_host_values_with_separate_permission_and_audit() {
+        let mut deployment = deployment();
+        let mut config = configuration();
+        config.limits = crate::mcp_client::Limits {
+            max_inbound_frame_bytes: 4096,
+            max_outbound_frame_bytes: 1024,
+            max_message_bytes: 2048,
+            inventory_bytes: 8192,
+            items: 17,
+            pages: 3,
+            events_per_request: 19,
+            call_timeout: std::time::Duration::from_nanos(5_000_123),
+            shutdown: std::time::Duration::from_nanos(456),
+        };
+        let admitted = Arc::new(AtomicBool::new(true));
+        deployment.host = limits_host(config, admitted.clone());
+        let denied = handle(
+            9443,
+            &deployment,
+            Request {
+                expected_revision: Some("41"),
+                ..limits()
+            },
+        );
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.body, json!({"code":"denied"}));
+        assert_eq!(deployment.limits_audit.take(), Some(Err(Failure::Denied)));
+        assert_eq!(deployment.last.take(), None);
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
+        assert_eq!(handle(9443, &deployment, read()).status, 403);
+        assert_eq!(deployment.authorized.take(), Some(HEALTH_READ));
+        assert_eq!(deployment.last.take(), Some(Err(Failure::Denied)));
+        assert_eq!(deployment.limits_audit.take(), None);
+        let response = handle(9443, &deployment, limits());
+        assert_eq!(response.status, 200);
+        assert_eq!(deployment.authorized.take(), Some(LIMITS_READ));
+        assert!(response.headers.contains(&("Cache-Control", "no-store")));
+        let observed = response.body["observed_at"].as_u64().unwrap();
+        assert_eq!(
+            response.body,
+            json!({
+                "source": "mcp_host",
+                "revision": "42",
+                "observed_at": observed,
+                "expires_at": observed + 15,
+                "limits": {
+                    "inbound_frame_bytes": 2048,
+                    "outbound_frame_bytes": 1024,
+                    "message_bytes": 2048,
+                    "inventory_bytes": 8192,
+                    "items": 17,
+                    "pages": 3,
+                    "events_per_request": 19,
+                    "call_timeout_ns": 5_000_123,
+                    "shutdown_ns": 456,
+                }
+            })
+        );
+        assert_eq!(deployment.limits_audit.take(), Some(Ok(())));
+        assert_eq!(deployment.last.take(), None);
+        admitted.store(false, Ordering::Release);
+        let revoked = handle(
+            9443,
+            &deployment,
+            Request {
+                expected_revision: Some("41"),
+                ..limits()
+            },
+        );
+        assert_eq!(revoked.status, 403);
+        assert_eq!(revoked.body, json!({"code":"denied"}));
+        assert_eq!(deployment.limits_audit.take(), Some(Err(Failure::Denied)));
+        admitted.store(true, Ordering::Release);
+        deployment.audit_down.set(true);
+        let unavailable = handle(9443, &deployment, limits());
+        assert_eq!(unavailable.status, 503);
+        assert_eq!(unavailable.body, json!({"code":"unavailable"}));
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn limits_recheck_session_scope_revision_and_current_policy_without_provider_calls() {
+        let mut deployment = deployment();
+        deployment.host = limits_host(configuration(), Arc::new(AtomicBool::new(true)));
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
+        for (request, status, failure) in [
+            (
+                Request {
+                    session_cookie: None,
+                    ..limits()
+                },
+                401,
+                Failure::Unauthenticated,
+            ),
+            (
+                Request {
+                    method: "POST",
+                    ..limits()
+                },
+                400,
+                Failure::Invalid,
+            ),
+            (
+                Request {
+                    origin: Some("https://else"),
+                    ..limits()
+                },
+                403,
+                Failure::Denied,
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/else/connectors/example.records/limits",
+                    ..limits()
+                },
+                403,
+                Failure::Denied,
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/scope/connectors/else/limits",
+                    ..limits()
+                },
+                403,
+                Failure::Denied,
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/../connectors/example.records/limits",
+                    ..limits()
+                },
+                400,
+                Failure::Invalid,
+            ),
+            (
+                Request {
+                    expected_revision: Some("41"),
+                    ..limits()
+                },
+                409,
+                Failure::Stale,
+            ),
+        ] {
+            let response = handle(9443, &deployment, request);
+            assert_eq!(response.status, status);
+            assert_eq!(response.body.as_object().unwrap().len(), 1);
+            assert!(response.body["code"].is_string());
+            assert_eq!(deployment.limits_audit.take(), Some(Err(failure)));
+            assert_eq!(deployment.last.take(), None);
+        }
+        deployment.policy.step.facts.authorizations.clear();
+        assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Mutate);
+        assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
+        deployment.policy.step.process = ProcessReadiness::Blocked;
+        assert_eq!(handle(9443, &deployment, limits()).status, 403);
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn revoked_health_target_hides_revision_and_audits_the_denial() {
+        let mut deployment = deployment();
+        let admitted = Arc::new(AtomicBool::new(true));
+        deployment.host = limits_host(configuration(), admitted.clone());
+        assert_eq!(handle(9443, &deployment, read()).status, 200);
+        admitted.store(false, Ordering::Release);
+        let stale = Request {
+            expected_revision: Some("41"),
+            ..read()
+        };
+        for request in [read(), stale] {
+            let response = handle(9443, &deployment, request);
+            assert_eq!(response.status, 403);
+            assert_eq!(response.body, json!({"code":"denied"}));
+            assert_eq!(deployment.last.take(), Some(Err(Failure::Denied)));
+        }
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn local_snapshot_requires_live_authority_and_audit_each_time() {
+        let mut deployment = deployment();
+        let response = handle(9443, &deployment, read());
+        assert_eq!(response.status, 200);
+        let observed = response.body["observed_at"].as_u64().unwrap();
+        assert_eq!(
+            response.body,
+            json!({
+                "source": "mcp_host",
+                "state": "unknown",
+                "revision": "42",
+                "partial": true,
+                "observed_at": observed,
+                "expires_at": observed + 15
+            })
+        );
+        assert_eq!(deployment.last.get(), Some(Ok(())));
+        deployment
+            .host
+            .lifecycle(&configuration().target, ConnectorLifecycleCommand::Disable)
+            .unwrap();
+        assert_eq!(
+            handle(9443, &deployment, read()).body["state"],
+            "unavailable"
+        );
+        deployment.policy.step.facts.authorizations.clear();
+        assert_eq!(handle(9443, &deployment, read()).status, 403);
+        assert_eq!(deployment.last.get(), Some(Err(Failure::Denied)));
+        deployment.policy = policy(HEALTH_READ, CapabilityClass::Inspect);
+        deployment.audit_down.set(true);
+        let response = handle(9443, &deployment, read());
+        assert_eq!(response.status, 503);
+        assert_eq!(response.body, json!({"code": "unavailable"}));
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn cg09_requires_the_exact_current_inspection_before_revision_disclosure() {
+        let mut deployment = deployment();
+        let denied = |deployment: &Deployment| {
+            let request = Request {
+                expected_revision: Some("41"),
+                ..read()
+            };
+            let response = handle(9443, deployment, request);
+            assert_eq!(response.status, 403);
+            assert_eq!(response.body, json!({"code": "denied"}));
+            assert_eq!(deployment.last.take(), Some(Err(Failure::Denied)));
+        };
+        deployment.policy = policy("repository.read", CapabilityClass::Inspect);
+        denied(&deployment);
+        deployment.policy = policy(HEALTH_READ, CapabilityClass::Mutate);
+        denied(&deployment);
+        let changes: [fn(&mut HealthPolicy); 8] = [
+            |p| p.principal = ReferenceId::new("other").unwrap(),
+            |p| p.target.scope = gateway_domain::ContextScopeId::new("other").unwrap(),
+            |p| p.authority.policies.clear(),
+            |p| p.step.capabilities.clear(),
+            |p| p.step.process = ProcessReadiness::Blocked,
+            |p| p.step.process = ProcessReadiness::NotApplicable,
+            |p| p.step.resolved = false,
+            |p| p.step.preconditions = ["missing".to_owned()].into(),
+        ];
+        for change in changes {
+            deployment.policy = policy(HEALTH_READ, CapabilityClass::Inspect);
+            change(&mut deployment.policy);
+            denied(&deployment);
+        }
+    }
+
+    #[test]
+    fn direct_api_rejects_untrusted_inputs_without_returning_scoped_data() {
+        let deployment = deployment();
+        for (request, status, code) in [
+            (
+                Request {
+                    session_cookie: None,
+                    ..read()
+                },
+                401,
+                "unauthenticated",
+            ),
+            (
+                Request {
+                    session_cookie: Some("dashboard"),
+                    ..read()
+                },
+                401,
+                "unauthenticated",
+            ),
+            (
+                Request {
+                    session_cookie: Some("offline"),
+                    ..read()
+                },
+                503,
+                "unavailable",
+            ),
+            (
+                Request {
+                    method: "POST",
+                    ..read()
+                },
+                400,
+                "invalid_request",
+            ),
+            (
+                Request {
+                    origin: Some("https://foreign"),
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    host: "foreign",
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    operator_header: None,
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/else/connectors/example.records/health",
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/scope/connectors/else/health",
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/%2F/connectors/example.records/health",
+                    ..read()
+                },
+                400,
+                "invalid_request",
+            ),
+            (
+                Request {
+                    expected_revision: Some("041"),
+                    ..read()
+                },
+                400,
+                "invalid_request",
+            ),
+            (
+                Request {
+                    expected_revision: Some("41"),
+                    ..read()
+                },
+                409,
+                "stale_revision",
+            ),
+        ] {
+            deployment.last.set(None);
+            let response = handle(9443, &deployment, request);
+            assert_eq!(response.status, status);
+            assert_eq!(response.body, json!({"code": code}));
+            assert!(response.headers.contains(&("Cache-Control", "no-store")));
+            assert!(matches!(deployment.last.get(), Some(Err(_))));
+        }
+    }
+}

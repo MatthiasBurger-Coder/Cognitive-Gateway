@@ -1,3 +1,4 @@
+import {chromePipe} from "./chrome_pipe.mjs";
 // Isolated Chrome profile and a private DevTools pipe. No network debugging port.
 import {spawn} from "node:child_process";
 import {readFileSync, writeFileSync} from "node:fs";
@@ -7,34 +8,8 @@ const {port,token,scope,other,home,source,revision,otherSource}=JSON.parse(readF
 const chrome=spawn("/usr/bin/google-chrome",["--headless","--disable-background-networking","--no-first-run",
   "--disable-sync","--remote-debugging-pipe","--user-data-dir="+home+"/chrome","about:blank"],
   {env:{...process.env,PATH:"/usr/bin:/bin"},stdio:["ignore","ignore","ignore","pipe","pipe"]});
-let id=0, buf="", sessionId;
-const pending=new Map();
-chrome.stdio[4].setEncoding("utf8").on("data",chunk=>{
-  buf+=chunk;
-  while (buf.includes("\0")) {
-    const end=buf.indexOf("\0"), msg=JSON.parse(buf.slice(0,end));
-    buf=buf.slice(end+1);
-    if (pending.has(msg.id)) {
-      pending.get(msg.id)(msg);
-      pending.delete(msg.id);
-    }
-  }
-});
-function send(method,params={}) {
-  return new Promise((resolve,reject)=>{
-    const timeout=setTimeout(()=>reject(new Error("Timeout "+method)),20000);
-    pending.set(++id,msg=>{
-      clearTimeout(timeout);
-      if (msg.error) reject(new Error(method)); else resolve(msg.result);
-    });
-    chrome.stdio[3].write(JSON.stringify({id,method,params,sessionId})+"\0");
-  });
-}
-async function evaluate(expression) {
-  const result=await send("Runtime.evaluate",{expression,returnByValue:true});
-  if (result.exceptionDetails) throw new Error("Page evaluation failed");
-  return result.result.value;
-}
+let sessionId;
+const {send,evaluate}=chromePipe(chrome,()=>sessionId);
 async function waitFor(expression) {
   for (let i=0;i<80;i++) {
     if (await evaluate(expression)) return;

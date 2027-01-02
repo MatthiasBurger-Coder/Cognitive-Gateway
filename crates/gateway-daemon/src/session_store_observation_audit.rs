@@ -194,6 +194,120 @@ pub(super) fn validate(journal: &Journal, scope: &ContextScopeId) -> Result<(), 
     }
     Ok(())
 }
+pub(crate) struct ActivityPage {
+    pub(crate) observed_at: u64,
+    pub(crate) partial: bool,
+    pub(crate) events: Vec<PolicyEvent>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PolicyEvent {
+    recorded_at_ms: u64,
+    revision: String,
+    operation: &'static str,
+    stage: &'static str,
+    decision: &'static str,
+}
+
+impl PostgresSessionStore {
+    /// Read one validated live or indexed archived generation. Never join to
+    /// provider payloads, consent receipts, traces or session artifacts.
+    pub(crate) fn retained_activity(
+        &self,
+        scope: &ContextScopeId,
+        owner: &OwnerBinding,
+        session: &SessionId,
+        revision: Revision,
+        seconds: u64,
+        allowed: Option<bool>,
+    ) -> Result<ActivityPage, SessionError> {
+        if self.store.scope() != scope {
+            return Err(SessionError::ScopeDenied);
+        }
+        if !matches!(seconds, 3600 | 86400 | 604800) {
+            return Err(SessionError::InvalidInput);
+        }
+        self.lookup(Lookup::Session(session), |journal| {
+            let checkpoint = &journal.sessions[journal.index(owner, session)?].checkpoint;
+            if checkpoint.snapshot.revision != revision {
+                return Err(SessionError::StaleRevision);
+            }
+            project_activity(
+                journal.observation_policy_audits.iter().rev(),
+                owner,
+                session,
+                seconds,
+                allowed,
+                now_ms()?,
+            )
+        })
+    }
+}
+
+pub(super) fn project_activity<'a>(
+    entries: impl Iterator<Item = &'a ObservationPolicyAudit>,
+    owner: &OwnerBinding,
+    session: &SessionId,
+    seconds: u64,
+    allowed: Option<bool>,
+    now: u64,
+) -> Result<ActivityPage, SessionError> {
+    let observed_at = now / 1000;
+    let start = observed_at.saturating_sub(seconds) * 1000;
+    let mut page = ActivityPage {
+        observed_at,
+        partial: false,
+        events: Vec::new(),
+    };
+    for entry in entries {
+        let body: AuditBody =
+            serde_json::from_slice(&entry.bytes).map_err(|_| SessionError::StorageUnavailable)?;
+        if body.owner != *owner || body.binding.session != *session {
+            continue;
+        }
+        if body.recorded_at_ms > now {
+            return Err(SessionError::StorageUnavailable);
+        }
+        if body.recorded_at_ms < start {
+            continue;
+        }
+        let decision = match body.outcome["kind"].as_str() {
+            Some("ALLOWED") if body.outcome == json!({"kind":"ALLOWED"}) => true,
+            Some("DENIED")
+                if body.outcome["code"].is_string()
+                    && body.outcome.as_object().is_some_and(|o| o.len() == 2) =>
+            {
+                false
+            }
+            _ => return Err(SessionError::StorageUnavailable),
+        };
+        if allowed.is_some_and(|filter| filter != decision) {
+            continue;
+        }
+        if page.events.len() == 50 {
+            page.partial = true;
+            break;
+        }
+        // Contract and stage have already been validated by Journal.
+        page.events.push(PolicyEvent {
+            recorded_at_ms: body.recorded_at_ms,
+            revision: body.claim_revision.value().to_string(),
+            operation: if body.contract == EFFECT_CONTRACT {
+                "effect"
+            } else {
+                "observation"
+            },
+            stage: if body.stage == "AUTHORIZE" {
+                "authorize"
+            } else {
+                "pre_effect"
+            },
+            decision: if decision { "allowed" } else { "denied" },
+        });
+    }
+    Ok(page)
+}
+
 impl PostgresSessionStore {
     /// Persist the actual CG09 evaluation under the still-live, opaque preparation
     /// allocation. This changes neither checkpoint revision nor its fencing token.
