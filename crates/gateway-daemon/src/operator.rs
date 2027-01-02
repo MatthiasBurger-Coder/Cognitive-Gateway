@@ -1,5 +1,7 @@
 //! Read-only operator API. The deployment owns TLS, sessions and policy facts.
 //! This adapter starts no listener and supplies no default authority.
+pub mod activity;
+
 use crate::mcp_client::McpConnectorHost;
 use gateway_application::policy_application::ResolvedStepPolicyInput;
 use gateway_application::{connector_resilience::ConnectorHealth, connectors::ConnectorTarget};
@@ -72,27 +74,35 @@ impl HealthPolicy {
         target: &ConnectorTarget,
         read: Read,
     ) -> Result<(), Failure> {
-        let step = &self.step;
         let required = match read {
             Read::Health => HEALTH_READ,
             Read::Limits => LIMITS_READ,
         };
-        if self.principal != *principal
-            || self.target != *target
-            || step.process != ProcessReadiness::Eligible
+        if self.principal != *principal || self.target != *target {
+            return Err(Failure::Denied);
+        }
+        check_inspection(&self.authority, &self.step, required)
+    }
+}
+
+fn check_inspection(
+    authority: &PolicyAuthority,
+    step: &ResolvedStepPolicyInput,
+    required: &str,
+) -> Result<(), Failure> {
+        if step.process != ProcessReadiness::Eligible
             || step.capabilities.len() != 1
             || !step.capabilities.iter().any(|(id, definition)| {
                 id.as_str() == required
                     && definition.id() == id
                     && definition.class() == CapabilityClass::Inspect
             })
-            || PolicyEngine::evaluate(&self.authority, &step.as_input()).decision
+            || PolicyEngine::evaluate(authority, &step.as_input()).decision
                 != PolicyDecision::Allow
         {
             return Err(Failure::Denied);
         }
         Ok(())
-    }
 }
 
 pub struct Binding<'a> {
@@ -175,14 +185,7 @@ fn snapshot(binding: Binding<'_>, expected: Option<&str>, read: Read) -> Result<
         }
     };
     let revision = binding.revision.to_string();
-    if let Some(value) = expected {
-        if value.parse::<u64>().map(|n| n.to_string()).as_deref() != Ok(value) {
-            return Err(Failure::Invalid);
-        }
-        if value != revision {
-            return Err(Failure::Stale);
-        }
-    }
+    check_revision(&revision, expected)?;
     let observed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Failure::Unavailable)?
@@ -223,17 +226,19 @@ fn snapshot(binding: Binding<'_>, expected: Option<&str>, read: Read) -> Result<
     }))
 }
 
-/// Dispatch one parsed request from the dedicated loopback HTTPS listener.
-/// The configured port is trusted deployment input, never a request field.
-pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Response {
-    let mut principal = None;
-    let mut selected = None;
-    // Choose the audit operation even when authentication or origin checks fail.
-    let (read, path) = match request.raw_target.strip_suffix("/limits") {
-        Some(path) => (Read::Limits, Some(path)),
-        None => (Read::Health, request.raw_target.strip_suffix("/health")),
-    };
-    let result = (|| {
+fn check_revision(revision: &str, expected: Option<&str>) -> Result<(), Failure> {
+    if let Some(value) = expected {
+        if value.parse::<u64>().map(|n| n.to_string()).as_deref() != Ok(value) {
+            return Err(Failure::Invalid);
+        }
+        if value != revision {
+            return Err(Failure::Stale);
+        }
+    }
+    Ok(())
+}
+
+fn session_cookie<'a>(port: u16, request: &Request<'a>) -> Result<&'a str, Failure> {
         let host = format!("127.0.0.1:{port}");
         if request.host != host
             || request
@@ -246,10 +251,24 @@ pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Re
         if request.method != "GET" {
             return Err(Failure::Invalid);
         }
-        let cookie = request
+        request
             .session_cookie
             .filter(|value| !value.is_empty() && value.len() <= 4096)
-            .ok_or(Failure::Unauthenticated)?;
+            .ok_or(Failure::Unauthenticated)
+}
+
+/// Dispatch one parsed request from the dedicated loopback HTTPS listener.
+/// The configured port is trusted deployment input, never a request field.
+pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Response {
+    let mut principal = None;
+    let mut selected = None;
+    // Choose the audit operation even when authentication or origin checks fail.
+    let (read, path) = match request.raw_target.strip_suffix("/limits") {
+        Some(path) => (Read::Limits, Some(path)),
+        None => (Read::Health, request.raw_target.strip_suffix("/health")),
+    };
+    let result = (|| {
+        let cookie = session_cookie(port, &request)?;
         let identity = principal.insert(authority.authenticate(cookie)?);
         let object = selected.insert(target(path.ok_or(Failure::Invalid)?)?);
         let binding = match read {
@@ -267,6 +286,10 @@ pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Re
         Read::Health => authority.audit_health_read(principal.as_ref(), selected.as_ref(), outcome),
         Read::Limits => authority.audit_limits_read(principal.as_ref(), selected.as_ref(), outcome),
     };
+    response(audited, result)
+}
+
+fn response(audited: Result<(), Failure>, result: Result<Value, Failure>) -> Response {
     let (status, body) = match audited.map_err(|_| Failure::Unavailable).and(result) {
         Ok(value) => (200, value),
         Err(error) => {
