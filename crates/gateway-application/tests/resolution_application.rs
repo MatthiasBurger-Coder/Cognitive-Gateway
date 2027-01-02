@@ -12,7 +12,7 @@ mod support;
 
 fn input() -> ResolutionSnapshotInput {
     let mut input = composition::fixture();
-    input.processes=ProcessRegistry::from_sources([ProcessSource::new("synthetic.feature","@process(synthetic)\n@process-version(1)\n@cg-language(1)\nFeature: Synthetic CG02 compatibility\nRule: Process\nGiven state START is initial\nGiven state END is terminal\nGiven event finish\nGiven activity inspect requires capability architecture.dependency-analysis\nGiven activity inspect constrained by primary-agent=alpha\nScenario: finish\nGiven process state START\nWhen event finish occurs\nThen transition to state END\nThen authorize activity inspect\nThen complete process\n")]).unwrap();
+    input.processes=ProcessRegistry::from_sources([ProcessSource::new("synthetic.feature","@process(synthetic)\n@process-version(1)\n@cg-language(1)\nFeature: Synthetic CG02 compatibility\nRule: Process\nGiven state START is initial\nGiven state END is terminal\nGiven event finish\nGiven evidence report\nGiven activity inspect requires capability architecture.dependency-analysis\nGiven activity inspect produces evidence report\nGiven activity inspect constrained by primary-agent=alpha\nScenario: finish\nGiven process state START\nWhen event finish occurs\nThen transition to state END\nThen authorize activity inspect\nThen complete process\n")]).unwrap();
     support::with_process(input)
 }
 fn rules() -> CompositionRules {
@@ -622,4 +622,95 @@ fn intrinsic_constraint_without_v1_mapping_is_not_silently_discarded() {
             .problems
             .contains(&ProjectionProblem::UnmappedConstraints)
     );
+}
+
+#[test]
+fn task_composition_requires_current_catalog_output_and_external_evidence() {
+    use gateway_application::resolution_candidates::CandidateOutcome;
+    use gateway_process::EvidenceTypeId;
+    use TaskCompositionGap::*;
+
+    let app = DeclarativeResolutionApplication;
+    let input = input();
+    let step = input.plan.steps()[0].id();
+    let mut rules = rules();
+    let output = BTreeSet::from([EvidenceTypeId::new("report").unwrap()]);
+    rules.processes.output_evidence.insert(step.clone(), output.clone());
+    let resolved = app.resolve_plan(&input, &rules).unwrap();
+    let pin = app.inspect_resolution(&resolved).unwrap();
+    let catalog = catalog(&input);
+    let mapping = mapping(&resolved);
+    let policy = policy(&resolved);
+    let context = context(
+        OperatingMode::Hardening,
+        &["good"],
+        &["architecture.dependency-analysis"],
+    );
+    let inspect = |current: &ResolutionSnapshotInput, rules: &CompositionRules, policy, context| {
+        app.inspect_task_composition(
+            current,
+            &pin,
+            rules,
+            ProjectionInputs {
+                step,
+                mapping: Some(&mapping),
+                catalog: &catalog,
+                context,
+                policy,
+            },
+        )
+        .unwrap()
+    };
+    let result = inspect(&input, &rules, Some(&policy), Some(&context));
+    assert_eq!(result, inspect(&input, &rules, Some(&policy), Some(&context)));
+    assert_eq!(result.basis, pin.basis);
+    assert_eq!(result.rule_fingerprint, pin.rule_fingerprint);
+    let selected = result.composition.unwrap();
+    assert_eq!(selected.task, mapping.task);
+    assert_eq!(&selected.agent, context.primary_agent_id());
+    assert_eq!(selected.skills, context.skill_ids());
+    assert_eq!(selected.capabilities, policy.approved_capabilities);
+    assert_eq!(&selected.context, context.id());
+    assert_eq!(selected.output, output);
+    assert_eq!(selected.policy, policy.policy);
+    assert_eq!(selected.decision, policy.decision_reference);
+
+    let gaps = inspect(&input, &rules, None, None).composition.unwrap_err();
+    assert!(gaps.contains(&Projection(ProjectionProblem::MissingPolicy)));
+    assert!(gaps.contains(&Projection(ProjectionProblem::MissingExternalContext)));
+
+    let mut denied = policy.clone();
+    denied.decision = PolicyDecision::Deny;
+    let gaps = inspect(&input, &rules, Some(&denied), Some(&context)).composition.unwrap_err();
+    assert!(gaps.contains(&Projection(ProjectionProblem::PolicyNotApproved)));
+
+    let mut changed = rules.clone();
+    changed.processes.output_evidence.clear();
+    let gaps = inspect(&input, &changed, Some(&policy), Some(&context)).composition.unwrap_err();
+    assert!(gaps.contains(&MissingOutputContract));
+    assert!(gaps.contains(&StaleRules));
+
+    let mut foreign = input.clone();
+    foreign.scope = ContextScopeId::new("other-project").unwrap();
+    foreign.plan_scope = foreign.scope.clone();
+    foreign.situation_scope = foreign.scope.clone();
+    let gaps = inspect(&foreign, &rules, Some(&policy), Some(&context)).composition.unwrap_err();
+    assert!(gaps.contains(&StaleBasis));
+    assert!(gaps.contains(&Projection(ProjectionProblem::StalePolicy)));
+
+    let mut current = input.clone();
+    composition::edit_skill(&mut current, "good", "description", json!("revised skill"));
+    let revised = inspect(&current, &rules, Some(&policy), Some(&context));
+    assert_ne!(revised.basis.registry_fingerprint, pin.basis.registry_fingerprint);
+    assert!(revised.composition.unwrap_err().contains(&StaleBasis));
+
+    current.registry = gateway_registry::Registry::default();
+    current.index = current.registry.capability_index().unwrap();
+    let gaps = inspect(&current, &rules, Some(&policy), Some(&context)).composition.unwrap_err();
+    assert!(gaps.contains(&Requirement(
+        input.plan.capability_requirements()[0].id().clone(),
+        CandidateOutcome::UnknownCapability,
+    )));
+    assert!(gaps.contains(&StaleBasis));
+    assert_eq!(resolved.snapshot.input().instance, input.instance);
 }

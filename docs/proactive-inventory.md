@@ -87,6 +87,29 @@ or budget breach fails qualification. Product and QA must agree on numeric
 quality, latency and relevance thresholds and sample size before the trial.
 No improvement claim until that decision and the paired measurements exist.
 
+## Task composition · #663
+
+For one requested step, retain the owner's prior CG-08 inspection and
+call [inspect_task_composition](../crates/gateway-application/src/resolution_application/task.rs)
+with the current snapshot port, rules and CG-09/CG-10 projection inputs.
+The basis pins scope, plan, situation, registry, Process catalog and state.
+The rule fingerprint includes the required Process output evidence types.
+The owner supplies a current mapping, definition catalog, external decision
+and compiled context. An activity declaring an output does not prove that
+the output exists.
+
+The inspection reports only the unique eligible v1 binding with its
+required capabilities, ordered skills and context and decision references.
+It refuses optional work and excess approvals. A missing provider, changed
+basis or rule set, absent output contract or failed projection leaves gaps.
+An invalid snapshot or resolver error stops inspection. Preserve both the
+pin and the returned basis when investigating changes.
+
+The [component test](../crates/gateway-application/tests/resolution_application.rs)
+uses fixture evidence. Host authentication, current permissions, Process
+transitions, aggregate charging and dispatch remain with their owners.
+The inspection cannot establish freshness beyond the supplied snapshot.
+
 ## Refinement record
 
 On 2027-01-02 product, architecture and QA independently reviewed the #446
