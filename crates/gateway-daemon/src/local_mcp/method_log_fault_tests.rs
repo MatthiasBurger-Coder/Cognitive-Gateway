@@ -70,17 +70,25 @@ fn backend_outage_loses_only_failed_records_and_never_replays_the_call() {
         }
         let drops = log.dropped.clone();
         drop(log);
-        let mut sink = Recovering { failure, attempts: 0, output: Vec::new() };
+        let mut sink = Recovering {
+            failure,
+            attempts: 0,
+            output: Vec::new(),
+        };
         drain(rx, &mut sink, &mut None, &drops);
         assert_eq!(calls, 2);
         assert_eq!(sink.attempts, 8);
         assert_eq!(drops.load(Relaxed), 2);
         let text = String::from_utf8(sink.output).unwrap();
         assert!(!text.contains("CANARY"));
-        let events: Vec<Event> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let events: Vec<Event> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(events.len(), 6);
         for request in [1, 2] {
-            let outcomes: Vec<_> = events.iter()
+            let outcomes: Vec<_> = events
+                .iter()
                 .filter(|e| e.context.request == request)
                 .filter_map(|e| e.outcome)
                 .collect();
@@ -102,10 +110,15 @@ fn restart_rejects_late_completion_and_keeps_cancellation_and_uncertainty_distin
     // The restarted host may reuse a request counter. Its sink must reject
     // an old worker even when every other correlation field matches.
     worker.response(Some(&json!({"result":"PRIVATE_LATE_CANARY"})));
-    let previous: Vec<Event> = prior.try_iter().map(|record| {
-        let Record::Method(event) = record else { panic!("unexpected diagnostic") };
-        event
-    }).collect();
+    let previous: Vec<Event> = prior
+        .try_iter()
+        .map(|record| {
+            let Record::Method(event) = record else {
+                panic!("unexpected diagnostic")
+            };
+            event
+        })
+        .collect();
     assert_eq!(previous.len(), 4);
     assert_eq!(previous[2].outcome, Some(Outcome::Cancelled));
     assert_eq!(previous[3].outcome, Some(Outcome::Returned));
@@ -118,9 +131,16 @@ fn restart_rejects_late_completion_and_keeps_cancellation_and_uncertainty_distin
     drain(rx, &mut output, &mut None, &drops);
     let text = String::from_utf8(output).unwrap();
     assert!(!text.contains("CANARY"));
-    let events: Vec<Event> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let events: Vec<Event> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|e| e.context.instance == 2 && e.context.request == 7));
+    assert!(
+        events
+            .iter()
+            .all(|e| e.context.instance == 2 && e.context.request == 7)
+    );
     assert_eq!(events[0].outcome, None);
     assert_eq!(events[1].outcome, Some(Outcome::Unknown));
 }
@@ -135,7 +155,11 @@ fn malformed_diagnostic_is_dropped_before_an_uncertain_effect_is_reported() {
         }]}}});
         for correlation in ["PRIVATE_CORRELATION_CANARY", "cg-1-2-3"] {
             log.diagnostic(Diagnostic::finished(
-                correlation, failure_class(&response), None, Duration::ZERO, &response,
+                correlation,
+                failure_class(&response),
+                None,
+                Duration::ZERO,
+                &response,
             ));
         }
         let drops = log.dropped.clone();
