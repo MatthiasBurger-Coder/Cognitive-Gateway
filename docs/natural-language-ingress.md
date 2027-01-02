@@ -113,6 +113,34 @@ for the registered shape. Review the project references and rerun the installer
 after an admission change or 30 days. Remove `ordinary/enabled.json`
 to disable the profile immediately.
 
+### Opt in to checking live project sources
+
+For a project with an independently reviewed admission containing the
+Tiny-Swarm-World rules and process documents, run the ordinary installer
+from the enrolled repository on Linux with the existing inference choice
+and the additional flag, for example
+
+```sh
+python3 -IB scripts/install_codex_ordinary.py --conversation-focus --track-sources
+```
+
+This sends eligible ordinary prompts to the configured local service under
+the same conditions as above. It requires both `QUALITY.md` and
+`documentation/handbook/05-development/process/verification-state-policy.md`.
+The checks compare file bytes with the admitted document SHA-256 values,
+including edits outside Git. Each resource must have current matching
+provenance and scope. No other project is enrolled by this operation.
+
+The hook checks the inputs and qualified registry before use and again
+after inference and history lookup. On a mismatch it withholds the
+tracked projection. Ordinary interaction remains available. Review the
+changed file separately, have the admission owner confirm the new revision
+and update the source reference and provenance, then rerun the installer
+with the same options. A locally computed hash cannot grant approval.
+Timestamp-only changes do not require new evidence. To opt out remove
+`ordinary/enabled.json` while the installer is stopped. This option does
+not schedule renewal, regenerate inspection profiles or grant permissions.
+
 ### Independent interpretation and session authority
 
 [#517](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/517)

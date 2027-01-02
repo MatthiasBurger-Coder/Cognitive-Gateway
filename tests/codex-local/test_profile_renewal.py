@@ -123,6 +123,26 @@ class Renewal(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_path"):
             renewal.source_digest(self.root, "../outside")
 
+    def test_hardlink_and_redirected_directory(self):
+        os.link(self.root / "QUALITY.md", self.root.parent / "other")
+        with self.assertRaisesRegex(ValueError, "invalid_source"):
+            self.install()
+        (self.root.parent / "other").unlink()
+        directory = self.root / "documentation"
+        moved = directory.rename(self.root.parent / "elsewhere")
+        directory.symlink_to(moved)
+        with self.assertRaisesRegex(ValueError, "source_unavailable"):
+            self.install()
+
+    def test_duplicate_and_missing_resource(self):
+        mapping = copy.deepcopy(self.mapping)
+        mapping["resources"].append(mapping["resources"][0])
+        with self.assertRaisesRegex(ValueError, "invalid_reference"):
+            renewal.evidence(self.root, mapping)
+        mapping["resources"].clear()
+        with self.assertRaisesRegex(ValueError, "missing_source"):
+            renewal.evidence(self.root, mapping)
+
     def test_metadata_and_identity_are_bound(self):
         self.install()
         for key, value in [("freshness", "stale"), ("source_id", "other"),
@@ -170,6 +190,18 @@ class Renewal(unittest.TestCase):
             self.assertEqual(result.canonical_ir["outcome"]["reason"], "binding_mismatch")
             self.assertIsNone(hook.prompt_context("Inspect rules."))
             invoked.assert_called_once()
+
+    def test_withdrawal_during_turn_with_focus_reservation(self):
+        self.install()
+        event = dict(session_id="test", turn_id="one")
+        def withdraw(*args):
+            (self.directory / "enabled.json").unlink()
+            return {}
+        with patch.object(hook, "describe_prompt", side_effect=withdraw), \
+                patch.object(hook, "observe_dashboard"):
+            result = hook.prompt_context("Inspect rules.", event)
+        self.assertEqual(result.canonical_ir["outcome"]["reason"], "binding_mismatch")
+        self.assertIsNone(result.outline)
 
     def test_change_during_verification_history_discards_outline_and_task(self):
         self.install()
