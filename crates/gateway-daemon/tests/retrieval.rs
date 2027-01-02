@@ -775,3 +775,41 @@ fn matching_files_with_distinct_provenance_consume_separate_result_slots() {
     assert!(filtered.input().results.is_empty());
     assert_eq!(filtered.input().reason, RetrievalReason::BudgetReached);
 }
+
+#[test]
+fn vector_hits_keep_paths_and_revisions_paired_after_id_sort() {
+    let fixture = Fixture::new();
+    // z.rs sorts after docs by path, but before both documents by fragment ID.
+    fs::write(fixture.0.join("z.rs"), "fn z() {}\n").unwrap();
+    let repo = repository(&fixture.0);
+    let embeddings = TwoDimensionalEmbedding(model());
+    let index = VectorIndexAdapter::new(
+        RetrievalSourceId::new("vector").unwrap(),
+        RetrievalStrategyId::new("semantic").unwrap(),
+        &repo,
+        &embeddings,
+        model(),
+    );
+    index.build().unwrap();
+    let hits = index.retrieve(plan("retrieval", true).request()).unwrap();
+    assert_eq!(hits.len(), 3);
+    for hit in hits {
+        let location = hit.location.as_ref().unwrap();
+        let fragment = &hit.result().fragment;
+        assert_eq!(
+            fragment.provenance.source_reference(),
+            format!(
+                "{}@{}",
+                location.document.as_str(),
+                location.revision.as_str()
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.0.join(location.document.as_str())).unwrap(),
+            fragment.content.as_str()
+        );
+    }
+}
+
+#[path = "retrieval/jina.rs"]
+mod jina;

@@ -1,4 +1,5 @@
 //! Filesystem/Git and in-memory vector adapters at the outer retrieval boundary.
+pub mod jina;
 use gateway_application::codex::security::{credential_free_payload, credential_text};
 use gateway_application::ports::outbound::{
     EmbeddingPort, KnowledgeRetrievalPort, RetrievalAttemptFailure,
@@ -343,7 +344,9 @@ impl<'a> VectorIndexAdapter<'a> {
     }
 
     pub fn build(&self) -> Result<(), RetrievalError> {
-        let documents = self.repository.collect_fragments()?;
+        let mut documents = self.repository.collect_fragments()?;
+        // EmbeddingResult sorts by fragment id. Keep each location attached through that sort.
+        documents.sort_by(|a, b| a.0.id.cmp(&b.0.id));
         if documents.is_empty() {
             return Err(RetrievalError::InvalidResult);
         }
@@ -361,9 +364,7 @@ impl<'a> VectorIndexAdapter<'a> {
             model: self.model.clone(),
         };
         expected.ensure_compatible(embedding.metadata())?;
-        let mut sources = request.fragments;
-        sources.sort_by(|a, b| a.id.cmp(&b.id));
-        if embedding.sources() != sources {
+        if embedding.sources() != request.fragments {
             return Err(RetrievalError::IncompatibleEmbedding);
         }
         let locations = documents
