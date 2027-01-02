@@ -221,6 +221,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    include!("method_log_fault_tests.rs");
+
     fn fixture() -> (MethodLog, mpsc::Receiver<Record>) {
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         (
