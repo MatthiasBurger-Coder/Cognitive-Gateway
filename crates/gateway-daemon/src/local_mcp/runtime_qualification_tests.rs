@@ -26,12 +26,14 @@ fn check_cancelled_observer(result_ready: bool) {
     let request = InFlight {
         id: json!(42),
         correlation,
+        cancel_on_exit: CancelOnDrop(context.clone()),
         context,
+        rx,
         started,
         delivery: observer.method_log.request(1),
         write_timeout: Duration::from_secs(1),
     };
-    let sequence = observer.observe_worker(&mut wire, rx, 7, request).unwrap();
+    let sequence = observer.observe_worker(&mut wire, 7, request).unwrap();
     drop(tx);
 
     assert_eq!(sequence, 7);
@@ -43,6 +45,43 @@ fn check_cancelled_observer(result_ready: bool) {
     assert_eq!(wire.output.len(), 1);
     assert_eq!(wire.output[0]["id"], 42);
     assert_eq!(wire.output[0]["error"]["data"]["code"], "CG_CANCELLED");
+}
+
+#[test]
+fn observer_errors_cancel_the_pending_request() {
+    for expected in [TransportError::Limit, TransportError::Io] {
+        let (mut observer, mut wire) = setup(0, false, vec![]);
+        let started = Instant::now();
+        let correlation = String::from("observer-error");
+        let context = RequestContext::new(correlation.clone(), started + Duration::from_secs(30));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let request = InFlight {
+            id: json!(41),
+            correlation,
+            cancel_on_exit: CancelOnDrop(context.clone()),
+            context: context.clone(),
+            rx,
+            started,
+            delivery: observer.method_log.request(1),
+            write_timeout: Duration::from_secs(1),
+        };
+        // Wire's first request (42) either exceeds the budget or needs a busy reply.
+        wire.write_error = true;
+        let sequence = if expected == TransportError::Limit {
+            observer.limits.requests as u64
+        } else {
+            1
+        };
+        assert_eq!(
+            observer.observe_worker(&mut wire, sequence, request),
+            Err(expected)
+        );
+        assert_eq!(
+            context.check(),
+            Err(gateway_application::codex::FacadeError::Cancelled)
+        );
+        drop(tx);
+    }
 }
 
 struct PendingHost {

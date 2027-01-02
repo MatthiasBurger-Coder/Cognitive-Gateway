@@ -156,6 +156,8 @@ struct InFlight {
     id: Value,
     correlation: String,
     context: RequestContext,
+    cancel_on_exit: CancelOnDrop,
+    rx: mpsc::Receiver<(Server, Option<Value>)>,
     started: Instant,
     delivery: method_log::Span,
     write_timeout: Duration,
@@ -303,7 +305,7 @@ impl Server {
                 correlation.clone(),
                 started + Duration::from_millis(self.limits.request_timeout_ms),
             );
-            let _cancel_on_exit = CancelOnDrop(context.clone());
+            let cancel_on_exit = CancelOnDrop(context.clone());
             let mut worker = std::mem::replace(self, Server::new(self.binding.clone()));
             // Preserve configuration for the observer; worker alone owns application state.
             self.limits = worker.limits.clone();
@@ -323,12 +325,13 @@ impl Server {
                 .map_err(|_| TransportError::Io)?;
             sequence = self.observe_worker(
                 transport,
-                rx,
                 sequence,
                 InFlight {
                     id,
                     correlation,
                     context,
+                    cancel_on_exit,
+                    rx,
                     started,
                     delivery,
                     write_timeout,
@@ -341,19 +344,23 @@ impl Server {
     fn observe_worker(
         &mut self,
         transport: &mut impl Transport,
-        rx: mpsc::Receiver<(Server, Option<Value>)>,
         mut sequence: u64,
         request: InFlight,
     ) -> Result<u64, TransportError> {
         let InFlight {
             id,
             correlation,
-            context,
             started,
-            delivery,
             write_timeout,
+            ..
         } = request;
+        // On early errors disconnect the receiver and cancel the worker
+        // before dropping the delivery span, which can log an outcome.
+        let delivery = request.delivery;
+        let context = request.context;
+        let _cancel_on_exit = request.cancel_on_exit;
         let mut rejected_ids = BTreeSet::new();
+        let rx = request.rx;
         loop {
             match rx.recv_timeout(
                 Duration::from_millis(1)
