@@ -13,6 +13,13 @@ main>p:not(.eyebrow) { max-width:65ch; color:#425e67 }
 form,article { background:white; border:1px solid #cedee2; border-radius:14px; padding:clamp(1rem,3vw,2rem) }
 form { margin-top:1.65rem; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto auto; align-items:end; gap:1rem }
 label { display:grid; font-weight:600; gap:.35rem; min-width:0 }
+fieldset { grid-column:1/-1; min-width:0; border:1px solid #cedee2; border-radius:8px; padding:1rem }
+fieldset:not([hidden]) { display:flex; flex-wrap:wrap; gap:1rem }
+fieldset label { flex:1 1 12rem }
+#journal { list-style:none; padding:0 }
+#journal li { border-inline-start:4px solid #086760; background:#eff6f6; padding:.75rem; margin:.6rem 0; overflow-wrap:anywhere }
+#journal li[data-decision=denied] { border-color:#992b21; background:#fff3ee }
+#journal span { display:block }
 input,button,select { font:inherit; border:1px solid #708991; border-radius:7px; color:inherit; padding:.62rem .8rem; min-width:0; max-width:100% }
 input { font-weight:400 }
 button { cursor:pointer; font-weight:600; background:#fff }

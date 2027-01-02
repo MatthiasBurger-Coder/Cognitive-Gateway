@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Konnektorstatus · Cognitive Gateway</title>
+  <title>Betriebsübersicht · Cognitive Gateway</title>
   <link rel="stylesheet" href="/operator/style.css">
   <script defer src="/operator/app.js"></script>
 </head>
@@ -20,15 +20,29 @@
 </header>
 <main>
   <p class="eyebrow">ÜBERSICHT</p>
-  <h1>Konnektorstatus</h1>
-  <p>Der lokale MCP-Host meldet Zustand und Grenzwerte. Änderungen, Neustarts und Verbindungstests sind hier nicht verfügbar.</p>
+  <h1>Betriebsübersicht</h1>
+  <p>Prüfen Sie Konnektoren oder die Richtlinienentscheidungen einer Sitzung. Änderungen, Neustarts und Verbindungstests sind hier nicht verfügbar.</p>
   <form id="target" autocomplete="off" aria-label="Ziel auswählen">
     <label>Ansicht<select id="view">
       <option value="health">Zustand</option>
       <option value="limits">Grenzwerte</option>
+      <option value="activity">Sitzungsaktivität</option>
     </select></label>
     <label>Bereich<input id="scope" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
-    <label>Konnektor<input id="connector" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
+    <label><span id="target-type">Konnektor</span><input id="connector" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
+    <fieldset id="filters" hidden disabled>
+      <legend>Journal filtern</legend>
+      <label>Zeitraum<select id="period">
+        <option value="1h">Letzte Stunde</option>
+        <option value="24h">Letzte 24 Stunden</option>
+        <option value="7d">Letzte 7 Tage</option>
+      </select></label>
+      <label>Entscheidung<select id="decision">
+        <option value="all">Alle</option>
+        <option value="allowed">Erlaubt</option>
+        <option value="denied">Abgelehnt</option>
+      </select></label>
+    </fieldset>
     <button id="read" disabled>Abrufen</button>
     <button type="button" id="clear">Leeren</button>
     <small id="hint">Nur Kennungen eingeben. Die bestehende Sitzung muss für dieses Ziel freigegeben sein.</small>
@@ -45,7 +59,7 @@
       <p id="reason"></p>
       <dl>
         <div><dt>Bereich</dt><dd id="area"></dd></div>
-        <div><dt>Konnektor</dt><dd id="name"></dd></div>
+        <div><dt id="object-type">Konnektor</dt><dd id="name"></dd></div>
         <div><dt>Revision</dt><dd id="revision"></dd></div>
       </dl>
       <table id="limits" hidden>
@@ -55,10 +69,14 @@
         </thead>
         <tbody id="settings"></tbody>
       </table>
+      <section id="activity" hidden aria-label="Sitzungsaktivität">
+        <p id="retention"></p>
+        <ol id="journal"></ol>
+      </section>
       <table id="observation" tabindex="-1">
         <caption>Beobachtung</caption>
         <tbody>
-          <tr><th scope="row">Quelle</th><td>Lokaler MCP-Host</td></tr>
+          <tr><th scope="row">Quelle</th><td id="source"></td></tr>
           <tr><th scope="row">Erfasst</th><td id="observed"></td></tr>
           <tr><th scope="row">Gültig bis</th><td id="expires"></td></tr>
         </tbody>

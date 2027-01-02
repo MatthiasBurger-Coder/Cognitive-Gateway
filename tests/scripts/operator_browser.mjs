@@ -26,6 +26,23 @@ const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const requests=[];
 let reply="unknown", paused;
+function activityResponse(pathname,respond) {
+  const {kind,period,decision}=reply;
+  assert.equal(pathname,"/operator/v1/scopes/team-a/sessions/fixture-1/activity/"+period+"/"+decision);
+  if (kind==="revoked") return respond(403,"application/json","{}");
+  const now=Math.floor(Date.now()/1000);
+  const row={recorded_at_ms:now*1000-1,revision:"40",operation:"effect",stage:"pre_effect",decision:"denied"};
+  const body={source:"session_policy_audit",revision:"42",observed_at:now,expires_at:now+15,
+    partial:kind==="partial",events:[row]};
+  if (kind==="partial") body.events=Array(50).fill(row);
+  if (kind==="over") body.events=Array(51).fill(row);
+  if (kind==="empty") body.events=[];
+  if (kind==="payload") row.secret="PRIVATE_CANARY";
+  if (kind==="wrong") row.decision="allowed";
+  if (kind==="future") row.revision="43";
+  if (kind==="past") row.recorded_at_ms=(now-3601)*1000;
+  return respond(200,"application/json",JSON.stringify(body));
+}
 async function intercept({requestId,request}) {
   const {pathname,origin:host,search}=new URL(request.url);
   assert.equal(host,origin);
@@ -41,11 +58,12 @@ async function intercept({requestId,request}) {
     return respond(200,type,readFileSync(new URL("../../scripts/operator/"+file,import.meta.url)));
   }
   if (pathname==="/favicon.ico") return respond(404,"text/plain","");
-  const view=["limits","oversized","extra","denyLimits"].includes(reply)?"limits":"health";
-  assert.equal(pathname,"/operator/v1/scopes/team-a/connectors/fixture-1/"+view);
   const headers=new Headers(request.headers);
   assert.equal(headers.get("X-CG-Operator"),"1");
   requests.push(headers.get("X-CG-Expected-Revision"));
+  if (typeof reply==="object") return activityResponse(pathname,respond);
+  const view=["limits","oversized","extra","denyLimits"].includes(reply)?"limits":"health";
+  assert.equal(pathname,"/operator/v1/scopes/team-a/connectors/fixture-1/"+view);
   if (reply==="denyLimits") return respond(403,"application/json","{}");
   if (reply==="offline") return send("Fetch.failRequest",{requestId,errorReason:"InternetDisconnected"});
   if (reply==="stall") { paused=requestId; return; }
@@ -184,6 +202,44 @@ try {
     assert.equal(await evaluate("document.getElementById('settings').rows.length"),0);
     await cleared();
   }
+  const select = (field,value) => evaluate(`{
+    const control=document.getElementById(${JSON.stringify(field)});
+    control.value=${JSON.stringify(value)};
+    control.dispatchEvent(new Event("input",{bubbles:true}));
+  }`);
+  const rows="document.getElementById('journal').children.length";
+  const shown="document.getElementById('report').dataset.state==='activity'";
+  await select("view","activity");
+  await submit({kind:"one",period:"1h",decision:"all"});
+  await waitFor(shown);
+  assert(await evaluate("document.getElementById('journal').innerText.includes('Abgelehnt')"));
+  assert(await evaluate("document.getElementById('reason').innerText.includes('bleibt offen')"));
+  await select("decision","denied");
+  assert.equal(await evaluate(rows),0);
+  await select("period","7d");
+  await submit({kind:"partial",period:"7d",decision:"denied"});
+  await waitFor(shown);
+  assert.equal(requests.at(-1),null);
+  assert.equal(await evaluate(rows),50);
+  assert(await evaluate("document.getElementById('retention').innerText.includes('50')"));
+  await submit({kind:"revoked",period:"7d",decision:"denied"});
+  await waitFor(status+".includes('verweigert')");
+  assert.equal(requests.at(-1),"42");
+  await cleared();
+  for (const kind of ["wrong","over","payload","future","past"]) {
+    await select("view","activity");
+    await select("decision","denied");
+    await submit({kind,period:"1h",decision:"denied"});
+    await waitFor(status+".includes('Kein gültiger')");
+    assert.equal(await evaluate(rows),0);
+    await cleared();
+  }
+  await select("view","activity");
+  await submit({kind:"empty",period:"1h",decision:"all"});
+  await waitFor(shown);
+  assert(await evaluate("document.getElementById('heading').innerText.includes('Keine gespeicherten Treffer')"));
+  await select("view","health");
+  assert(await evaluate("document.getElementById('report').hidden && !document.getElementById('connector').value"));
   assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
   console.log(JSON.stringify({fixture:"operator/v1",requests:requests.length,keyboard:true,expiry:true,denial:true}));
 } finally {
