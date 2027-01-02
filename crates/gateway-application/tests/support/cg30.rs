@@ -16,16 +16,16 @@ use super::super::routing_fixtures as routing_fixture;
 fn digest(value: &impl serde::Serialize) -> String {
     format!("{:x}", Sha256::digest(serde_json::to_vec(value).unwrap()))
 }
-fn detected_procedure() -> (LearnedProcedure, PatternReport) {
+fn verified_history(rows: &[(&str, &str)]) -> (
+    LearnedProcedure,
+    MemoryApplication<memory_adapter::InMemoryMemoryStore>,
+    experience_adapter::InMemoryVerifiedExecutionSource,
+) {
     let template = procedure(&fixture());
     let scope = template.fingerprint().scope().clone();
     let mut memory = MemoryApplication::new(memory_adapter::InMemoryMemoryStore::default());
     let mut source = experience_adapter::InMemoryVerifiedExecutionSource::default();
-    for (name, outcome) in [
-        ("success-a", "SUCCESS"),
-        ("success-b", "SUCCESS"),
-        ("failure", "FAILURE"),
-    ] {
+    for &(name, outcome) in rows {
         let record = ExperienceRecord {
             schema_version: MEMORY_SCHEMA_VERSION,
             id: promotion::id(name),
@@ -85,6 +85,16 @@ fn detected_procedure() -> (LearnedProcedure, PatternReport) {
             )
             .unwrap();
     }
+    (template, memory, source)
+}
+
+fn detected_procedure() -> (LearnedProcedure, PatternReport) {
+    let (template, memory, source) = verified_history(&[
+        ("success-a", "SUCCESS"),
+        ("success-b", "SUCCESS"),
+        ("failure", "FAILURE"),
+    ]);
+    let scope = template.fingerprint().scope().clone();
     let report = inspect_patterns(
         &memory,
         &source,
@@ -109,6 +119,88 @@ fn detected_procedure() -> (LearnedProcedure, PatternReport) {
     .unwrap();
     assert_eq!(p.source_candidate(), candidate.id());
     (p, report)
+}
+
+#[test]
+fn paired_history_only_ranks_current_eligible_strategies() {
+    use gateway_application::reasoning_strategy::*;
+    use gateway_domain::cognitive_routing::{PrivacyBoundary, TaskClass};
+    use std::collections::BTreeMap;
+
+    struct Adapter;
+    impl ReasoningAdapter for Adapter {
+        fn supported_strategies(&self) -> BTreeSet<ReasoningStrategy> {
+            [ReasoningStrategy::Direct, ReasoningStrategy::MultiPass].into()
+        }
+        fn capabilities(&self) -> BTreeSet<ReasoningCapability> {
+            [ReasoningCapability::MultiplePasses].into()
+        }
+        fn attempt(&self, _: StrategyHandoff<'_>) -> Result<StrategyAttempt, StrategyAttemptFailure> {
+            panic!("preview cannot dispatch")
+        }
+    }
+    struct Traces(experience_adapter::InMemoryVerifiedExecutionSource);
+    impl ExperienceIngestionPort for Traces {
+        fn list_verified(&self, scope: &ContextScopeId, limits: PatternLimits) -> Result<Vec<VerifiedExecution>, PatternError> {
+            self.0.list_verified(scope, limits)
+        }
+    }
+    impl StrategyTraceSource for Traces {
+        fn attribution(&self, row: &NormalizedExperience, policy: &StrategyPolicy, _: &ReasoningStrategyContract)
+            -> Result<(ReferenceId, ReasoningStrategy), PatternError> {
+            if policy.revision != promotion::id("approved") {
+                return Err(PatternError::InvalidExecution);
+            }
+            let strategy = match row.trace.as_str() {
+                "trace-first" => ReasoningStrategy::MultiPass,
+                "trace-second" => ReasoningStrategy::Direct,
+                _ => return Err(PatternError::InvalidExecution),
+            };
+            Ok((promotion::id("case"), strategy))
+        }
+    }
+    let (template, memory, source) = verified_history(&[("first", "FAILURE"), ("second", "SUCCESS")]);
+    let history = StrategyHistory {
+        memory: &memory, source: &Traces(source), situation: template.fingerprint(),
+        runtime: &promotion::id("fixture-runtime-v1"), at: UnixTimestamp::new(20), minimum_pairs: 1,
+    };
+    let contract = ReasoningStrategyContract::new(
+        ReasoningStrategy::MultiPass, Adapter.capabilities(), "json".into(), VerificationExpectation::None,
+        StrategyBudget {iterations:1,retrieval_rounds:0,cost:0,cost_unit:"credits".into(),latency_ms:5,tokens:10},
+        Some(StrategyFallback {strategy: ReasoningStrategy::Direct, reason:"one pass accepted".into()}),
+        REASONING_STRATEGY_VERSION,
+    ).unwrap();
+    let session = StrategySession::new(contract);
+    let evidence = SufficiencyAssessment {
+        state: SufficiencyFinding::Sufficient, findings: [SufficiencyFinding::Sufficient].into(),
+        accepted: BTreeSet::new(), rejected: BTreeSet::new(), rejection_reasons: BTreeMap::new(),
+        validated_evidence: BTreeSet::new(), missing_evidence: BTreeSet::new(),
+        missing_provenance: BTreeSet::new(), missing_evidence_count: 0,
+    };
+    let requirements = StrategyRequirements {
+        tasks:[TaskClass::Reasoning].into(),privacy:PrivacyBoundary::OnDevice,
+        cost:0,latency_ms:5,tokens:10,retrieval_rounds:0,
+    };
+    let mut policy = StrategyPolicy {
+        revision:promotion::id("approved"),task:TaskClass::Reasoning,max_privacy:PrivacyBoundary::OnDevice,
+        cost_unit:"credits".into(),approved:Adapter.supported_strategies().into_iter()
+            .map(|s| (s,requirements.clone())).collect(),
+    };
+    let plan = |p: &StrategyPolicy, h: &StrategyHistory<'_, _, _>| session.plan_ranked(&Adapter,&evidence,p,h).unwrap();
+    let (choice, comparison) = plan(&policy, &history);
+    assert_eq!(choice.primary,StrategyEligibility::LowerHistoricalSuccess);
+    assert_eq!(choice.selection.selected,ReasoningStrategy::Direct);
+    assert_eq!(comparison,HistoryComparison::Paired {pairs:1,primary_successes:0,fallback_successes:1});
+    assert_eq!(plan(&policy,&history),(choice,comparison));
+    let expired = StrategyHistory { at: UnixTimestamp::new(101), ..history };
+    assert_eq!(plan(&policy,&expired).1,HistoryComparison::Incomplete);
+    policy.revision = promotion::id("other");
+    let (unchanged, comparison) = plan(&policy,&history);
+    assert_eq!(unchanged.selection.selected,ReasoningStrategy::MultiPass);
+    assert_eq!(comparison,HistoryComparison::Unavailable);
+    policy.approved.remove(&ReasoningStrategy::Direct);
+    assert_eq!(plan(&policy,&history).1,HistoryComparison::NoAlternative);
+    assert_eq!(session.usage(),&StrategyUsage::default());
 }
 
 struct Governor;

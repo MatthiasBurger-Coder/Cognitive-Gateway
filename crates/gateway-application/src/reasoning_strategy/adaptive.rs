@@ -37,6 +37,7 @@ pub enum StrategyEligibility {
     Privacy,
     InvalidEstimate,
     OverBudget,
+    LowerHistoricalSuccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,16 @@ impl StrategySession {
         adapter: &dyn ReasoningAdapter,
         evidence: &SufficiencyAssessment,
         policy: &StrategyPolicy,
+    ) -> Result<StrategyPlan, StrategyDispatchError> {
+        self.plan_with_preference(adapter, evidence, policy, |_| false)
+    }
+
+    pub(super) fn plan_with_preference(
+        &self,
+        adapter: &dyn ReasoningAdapter,
+        evidence: &SufficiencyAssessment,
+        policy: &StrategyPolicy,
+        prefer_fallback: impl FnOnce(ReasoningStrategy) -> bool,
     ) -> Result<StrategyPlan, StrategyDispatchError> {
         if self.terminal {
             return Err(StrategyDispatchError::Terminal);
@@ -134,14 +145,22 @@ impl StrategySession {
             Eligible
         };
         let primary = eligibility(requested);
-        let eligible = policy
+        let mut eligible: BTreeSet<_> = policy
             .approved
             .keys()
             .copied()
             .filter(|s| eligibility(*s) == StrategyEligibility::Eligible)
             .collect();
         // CG-20C alone can choose a fallback and check its retained capabilities.
-        let selection = select_supported(&self.contract, evidence, &eligible, &capabilities)?;
+        let mut selection = select_supported(&self.contract, evidence, &eligible, &capabilities)?;
+        let mut primary = primary;
+        if eligible.remove(&requested)
+            && let Ok(alternative) = select_supported(&self.contract, evidence, &eligible, &capabilities)
+            && prefer_fallback(alternative.selected)
+        {
+            selection = alternative;
+            primary = StrategyEligibility::LowerHistoricalSuccess;
+        }
         Ok(StrategyPlan {
             version: REASONING_STRATEGY_VERSION,
             policy_revision: policy.revision.clone(),

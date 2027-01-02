@@ -441,6 +441,23 @@ fn budget() -> ReflexBudget {
     }
 }
 #[test]
+fn advisory_reflex_nomination_cannot_reserve_or_override_later_blockers() {
+    let (mut engine, mut inputs, mut runtime) = setup(true);
+    let cohort = promotion::id("pilot");
+    let expected = ProcedureVersion::of(&inputs.p);
+    assert_eq!(engine.preview(&cohort, budget(), &mut inputs), Ok(expected));
+    inputs.blocked = true;
+    let result = engine.run(promotion::id("execution"), cohort.clone(), budget(), &mut inputs, &mut runtime);
+    assert_eq!(result.failure, Some(ReflexFailure::Blocked));
+    assert_eq!(runtime.calls, 0);
+    let (engine, mut inputs, _) = setup(false);
+    assert!(engine.preview(&cohort, budget(), &mut inputs).is_err());
+    let (engine, mut inputs, _) = setup(true);
+    inputs.clock.set(26);
+    assert_eq!(engine.preview(&cohort, budget(), &mut inputs), Err(ReflexFailure::StaleEvidence));
+}
+
+#[test]
 fn reflex_executes_verified_active_procedure_without_model() {
     let (mut engine, mut inputs, mut runtime) = setup(true);
     let result = engine.run(

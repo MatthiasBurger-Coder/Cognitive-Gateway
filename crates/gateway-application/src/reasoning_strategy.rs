@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 
 mod adaptive;
 pub use adaptive::*;
+mod history;
+pub use history::*;
 
 /// Adapter support is a declared capability matrix, not a permission grant.
 pub trait ReasoningAdapter {
