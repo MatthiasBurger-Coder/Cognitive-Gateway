@@ -73,7 +73,8 @@ try {
     JSON.stringify(kind)+";document.querySelector('#filter-kind').onchange()");
   await filterKind("test_execution");
   assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
-  assert(await contains("Unvollständig") && await contains("Prüfung"));
+  const fact=await evaluate("document.querySelector('tbody').innerText");
+  assert(fact.includes("Testausführung") && fact.includes("Unvollständig") && fact.includes("Prüfung"));
   await evaluate("document.querySelectorAll('tbody details').forEach(d=>d.open=true)");
   for (const id of [source,revision]) {
     assert(await evaluate("document.body.innerText.includes("+JSON.stringify(id)+")"));
@@ -96,11 +97,17 @@ try {
   await waitFor("document.getElementById('content').innerText.includes('Keine freigegebenen Einträge')");
   assert(!await contains(source));
   assert.equal(await evaluate("document.getElementById('pages').textContent"),"");
+  access.references.push(source);
+  writeFileSync(grant,JSON.stringify(access));
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.querySelectorAll('tbody tr').length===10");
+  assert(await contains(source));
   const change="document.getElementById('scope').value="+JSON.stringify(other)+";document.getElementById('scope').onchange()";
   assert.equal(await evaluate(change+";document.getElementById('content').textContent"),"");
   await waitFor("document.querySelector('tbody')!==null");
   assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
   assert(await contains(otherSource));
+  assert(!await contains(source) && !await contains(revision));
   for (const id of [source,revision,scope]) {
     assert(!await evaluate("document.getElementById('content').innerHTML.includes("+JSON.stringify(id)+")"));
     assert(!JSON.stringify(await send("Page.getNavigationHistory")).includes(id));
