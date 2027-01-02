@@ -90,19 +90,18 @@ fn check_inspection(
     step: &ResolvedStepPolicyInput,
     required: &str,
 ) -> Result<(), Failure> {
-        if step.process != ProcessReadiness::Eligible
-            || step.capabilities.len() != 1
-            || !step.capabilities.iter().any(|(id, definition)| {
-                id.as_str() == required
-                    && definition.id() == id
-                    && definition.class() == CapabilityClass::Inspect
-            })
-            || PolicyEngine::evaluate(authority, &step.as_input()).decision
-                != PolicyDecision::Allow
-        {
-            return Err(Failure::Denied);
-        }
-        Ok(())
+    if step.process != ProcessReadiness::Eligible
+        || step.capabilities.len() != 1
+        || !step.capabilities.iter().any(|(id, definition)| {
+            id.as_str() == required
+                && definition.id() == id
+                && definition.class() == CapabilityClass::Inspect
+        })
+        || PolicyEngine::evaluate(authority, &step.as_input()).decision != PolicyDecision::Allow
+    {
+        return Err(Failure::Denied);
+    }
+    Ok(())
 }
 
 pub struct Binding<'a> {
@@ -239,22 +238,22 @@ fn check_revision(revision: &str, expected: Option<&str>) -> Result<(), Failure>
 }
 
 fn session_cookie<'a>(port: u16, request: &Request<'a>) -> Result<&'a str, Failure> {
-        let host = format!("127.0.0.1:{port}");
-        if request.host != host
-            || request
-                .origin
-                .is_some_and(|o| o != format!("https://{host}"))
-            || request.operator_header != Some("1")
-        {
-            return Err(Failure::Denied);
-        }
-        if request.method != "GET" {
-            return Err(Failure::Invalid);
-        }
-        request
-            .session_cookie
-            .filter(|value| !value.is_empty() && value.len() <= 4096)
-            .ok_or(Failure::Unauthenticated)
+    let host = format!("127.0.0.1:{port}");
+    if request.host != host
+        || request
+            .origin
+            .is_some_and(|o| o != format!("https://{host}"))
+        || request.operator_header != Some("1")
+    {
+        return Err(Failure::Denied);
+    }
+    if request.method != "GET" {
+        return Err(Failure::Invalid);
+    }
+    request
+        .session_cookie
+        .filter(|value| !value.is_empty() && value.len() <= 4096)
+        .ok_or(Failure::Unauthenticated)
 }
 
 /// Dispatch one parsed request from the dedicated loopback HTTPS listener.

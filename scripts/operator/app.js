@@ -150,7 +150,7 @@ function renderActivity(sample) {
   }
   element("activity").hidden = false;
   return [sample.events.length ? "Richtlinienentscheidungen" : "Keine gespeicherten Treffer",
-    "Die Ansicht enthält nur gespeicherte Konnektorentscheidungen der eigenen Sitzung. Ob die Aktion ausgeführt wurde, bleibt offen."];
+    "Die Ansicht enthält nur gespeicherte Konnektorentscheidungen der eigenen Sitzung. Löschung und Aufbewahrungsfristen können Lücken verursachen. Ob die Aktion ausgeführt wurde, bleibt offen."];
 }
 
 function renderDetails(sample) {
