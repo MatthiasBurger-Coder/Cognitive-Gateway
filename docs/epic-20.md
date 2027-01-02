@@ -92,6 +92,15 @@ to hide the participation summary. The noninteractive `codex exec`
 and `exec --json` probes did not display this message. Model context alone
 cannot establish visibility.
 
+The ordinary hook reports `Fact lookup unknown.` alongside task analysis.
+Its worker supplies no bound fact lookup receipt. A validated task, empty
+verification history or a worker outage cannot confirm an empty search.
+The monitor therefore keeps the hook's task stage. Only a separate pilot
+or receipt source can record a hit or confirmed no-match. The
+[managed Codex pilot](turn-consultation.md#codex-terminal-summary-629)
+shows `Lookup complete. No match.` for a validated empty response and
+stops on denial or required lookup failure.
+
 The [terminal probe](../tests/scripts/probe-codex-summary.py) runs on native
 merged-/usr Linux with Bubblewrap, GNU Screen and a reviewed native Codex
 binary at `CODEX_BIN`. It reuses the [isolated hook fixture](codex-gateway-hook.md#native-installed-client-denial-probe).
@@ -109,7 +118,7 @@ bwrap --unshare-net --die-with-parent --clearenv \
   python3 -IB tests/scripts/probe-codex-summary.py /codex
 ```
 
-At `895e9dd` the real terminal showed the following counts at completion.
+At `4ddaaa6` the real terminal showed the following counts at completion.
 The loopback receiver checked the exact original input once per turn
 request and the absence of the summary from model input. The counts
 exclude the client's automatic title requests.
@@ -137,6 +146,8 @@ Each temporary workspace gets its own private live view. The probe reads
 the dashboard snapshot and matches each visible status and 12-character
 turn reference to the hook events. Hiding the notice preserved both
 context and monitor status. Neither unenrolled case produced events.
+Each visible notice included the unknown lookup status. No notice or
+lookup label appeared in the model input.
 
 These observations cover the interactive display and local monitor
 projection. They do not qualify domain validation, model inference,
