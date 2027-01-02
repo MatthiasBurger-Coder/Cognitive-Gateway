@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), forbid(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 
 pub mod budgeted;
 pub mod compiled;

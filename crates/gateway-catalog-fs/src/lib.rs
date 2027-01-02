@@ -1,4 +1,5 @@
 //! Filesystem adapter for operator-selected, stable catalog trees.
+#![cfg_attr(not(test), forbid(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 use gateway_domain::catalog_source::{CatalogKind, DiscoveryError, RegistrySource};
 use std::{
     fs, io,

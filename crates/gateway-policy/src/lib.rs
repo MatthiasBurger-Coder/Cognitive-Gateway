@@ -1,6 +1,7 @@
 //! Deterministic authorization over trusted governance and explicit step facts.
 //! Callers authenticate governance/facts; plans and retrieved text cannot supply them.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), forbid(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro))]
 
 use gateway_domain::{
     CapabilityClass, CapabilityDefinition, CapabilityId, Constraint, ConstraintKind,
