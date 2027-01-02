@@ -20,7 +20,7 @@ BINDING = ("--client-name codex --client-version 1.0 --principal operator "
            "--workspace workspace-example --project project-example --binding binding-example").split()
 CANARY = "PRIVATE_MCP_529"
 COUNT = 100
-MODES = ("disabled", "stderr", "mirror", "existing", "invalid", "relative",
+MODES = ("disabled", "stderr", "sampled", "mirror", "existing", "invalid", "relative",
          "full", "mirror_full", "blocked")
 
 
@@ -89,8 +89,12 @@ def probe(binary, root, mode):
     targets = {"stderr": "stderr", "blocked": "stderr", "full": "stderr",
                "relative": "relative.log", "invalid": str(root / "absent" / "log")}
     args = [] if mode == "disabled" else ["--method-log", targets.get(mode, str(path))]
+    if mode == "sampled":
+        args = ["--method-log", "stderr", "--method-sample-every", "4"]
     errors, replies, samples = [], [], []
     timed_out = False
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    peak_kib = None
     with open("/dev/full", "wb") as full, subprocess.Popen(
         [binary, *BINDING, *args], env={}, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=full if mode == "full" else subprocess.PIPE, bufsize=0,
@@ -105,6 +109,10 @@ def probe(binary, root, mode):
         try:
             if mode != "relative":
                 exchange(child, replies, samples)
+                if len(samples) == COUNT:
+                    status = Path(f"/proc/{child.pid}/status").read_text()
+                    peak_kib = next(int(line.split()[1]) for line in status.splitlines()
+                                    if line.startswith("VmHWM:"))
             child.stdin.close()
             child.wait(timeout=2)
         except (TimeoutError, subprocess.TimeoutExpired):
@@ -118,6 +126,8 @@ def probe(binary, root, mode):
             elif child.stderr:
                 errors.append(child.stderr.read())
         trailing = child.stdout.read()
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
     logs = b"".join(errors)
     mirror = path.read_bytes() if path.is_file() else b""
     if CANARY.encode() in logs + mirror or trailing:
@@ -133,6 +143,8 @@ def probe(binary, root, mode):
         try:
             row = json.loads(line)
             if "span" in row:
+                if mode == "sampled" and row.get("context", {}).get("request", -1) % 4:
+                    raise ValueError("unsampled request emitted a method event")
                 events["start" if row["outcome"] is None else "terminal"] += 1
             elif row["event"] in {"method_enter", "method_return", "method_error",
                                   "method_unwind", "local_call_finished"}:
@@ -142,12 +154,13 @@ def probe(binary, root, mode):
         except (ValueError, KeyError):
             events["diagnostic"] += 1
     result = dict(exit=child.returncode, timeout=timed_out, replies=len(replies),
+                  child_cpu_ms=round(cpu * 1000, 2), peak_before_close_kib=peak_kib,
                   mirror_bytes=len(mirror), events=dict(events))
     starts = events["start"] + events["method_enter"]
     ends = sum(events[key] for key in ("terminal", "method_error", "method_return", "method_unwind"))
     if mode == "disabled" and (starts or ends):
         raise ValueError("method events emitted by default")
-    if mode in ("stderr", "mirror") and (not starts or starts != ends):
+    if mode in ("stderr", "mirror", "sampled") and (not starts or starts != ends):
         raise ValueError("missing or unbalanced method events")
     if len(samples) == COUNT:
         result.update(median_us=round(statistics.median(samples), 1),
