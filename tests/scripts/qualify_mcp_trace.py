@@ -39,7 +39,7 @@ def requests():
         yield "ping", {}
 
 
-def response(stream):
+def response(stream, limit=65536):
     deadline = time.monotonic() + 2
     data = bytearray()
     while not data.endswith(b"\n"):
@@ -49,7 +49,7 @@ def response(stream):
         if not chunk:
             break
         data.extend(chunk)
-        if len(data) > 65536:
+        if len(data) > limit:
             raise ValueError("oversized RPC reply")
     return data
 
