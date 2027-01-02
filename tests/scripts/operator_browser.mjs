@@ -83,7 +83,8 @@ async function intercept({requestId,request}) {
 }
 async function key(key,code) {
   for (const type of ["keyDown","keyUp"]) await send("Input.dispatchKeyEvent",{
-    type,key,code:key,windowsVirtualKeyCode:code
+    type,key,code:key,windowsVirtualKeyCode:code,
+    text:type==="keyDown" && key==="Enter"?"\r":""
   });
 }
 async function submit(next) {
@@ -176,5 +177,7 @@ try {
 } finally {
   chrome.kill();
   if (chrome.exitCode===null) await Promise.race([new Promise(done=>chrome.once("exit",done)),delay(1500)]);
-  if (chrome.exitCode!==null || chrome.signalCode!==null) rmSync(home,{recursive:true,force:true});
+  if (chrome.exitCode!==null || chrome.signalCode!==null) {
+    rmSync(home,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  }
 }
