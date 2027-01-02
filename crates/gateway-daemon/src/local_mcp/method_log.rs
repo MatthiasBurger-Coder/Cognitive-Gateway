@@ -236,6 +236,18 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    fn private_log_directory() -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "cg-log-{}-{}",
+            std::process::id(),
+            RandomState::new().hash_one(())
+        ));
+        crate::trusted_file::create_directory(&directory).unwrap();
+        directory
+    }
+
+    #[cfg(unix)]
     #[test]
     fn foreign_events_and_credential_canaries_never_reach_either_sink() {
         let (log, rx) = fixture();
@@ -268,6 +280,7 @@ mod tests {
             r#"{"nested":{"api_key":"PRIVATE"}}"#.to_owned(),
             "-----BEGIN PRIVATE KEY-----\nPRIVATE".to_owned(),
             "OPENAI_API_KEY=PRIVATE".to_owned(),
+            "Bearer synthetic_token_1234567890".to_owned(),
             "x".repeat(1025),
         ] {
             let mut invalid = event.clone();
@@ -278,9 +291,16 @@ mod tests {
         let dropped = log.dropped.clone();
         drop(log);
         let mut output = Vec::new();
-        drain(rx, &mut output, &mut None, &dropped);
-        assert_eq!(dropped.load(Relaxed), 9);
+        let directory = private_log_directory();
+        let path = directory.join("mirror");
+        let mut mirror = Some(crate::trusted_file::PrivateMirror::new(path.clone()).unwrap());
+        drain(rx, &mut output, &mut mirror, &dropped);
+        drop(mirror);
+        assert_eq!(dropped.load(Relaxed), 10);
         assert_eq!(serde_json::from_slice::<Event>(&output).unwrap(), event);
+        assert_eq!(std::fs::read(&path).unwrap(), output);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]
@@ -356,12 +376,7 @@ mod tests {
     fn mirror_does_not_follow_rotation_reuse_or_permission_changes() {
         use crate::trusted_file::PrivateMirror;
         use std::{fs, os::unix::fs::PermissionsExt};
-        let directory = std::env::temp_dir().join(format!(
-            "cg-log-{}-{}",
-            std::process::id(),
-            RandomState::new().hash_one(())
-        ));
-        crate::trusted_file::create_directory(&directory).unwrap();
+        let directory = private_log_directory();
         let temp = directory.join("trace");
         let rotated = temp.with_extension("rotated");
         let mut file = PrivateMirror::new(temp.clone()).unwrap();
