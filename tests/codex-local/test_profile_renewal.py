@@ -452,7 +452,8 @@ class Renewal(unittest.TestCase):
         (other / "schemas").mkdir()
         (other / "schemas/artifact-inspection-output.schema.json").write_text("{}")
         options = dict(self.options, **{"--admission": str(base), "--project": "control"})
-        with patch.object(installer, "ROOT", other), patch("time.time", return_value=1000000), \
+        with patch.object(installer, "ROOT", other), patch.object(hook, "ROOT", other), \
+                patch("time.time", return_value=1000000), \
                 patch.object(hook, "launcher", return_value=(other / "cg", [], options)):
             installer._install(vars(hook), [], options, directory, base, vars(renewal), False, True)
 
