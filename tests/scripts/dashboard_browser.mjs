@@ -69,9 +69,9 @@ try {
   assert(!await contains(otherSource));
   assert(!await contains("/private/hidden"));
   assert(await contains("Git-Hinweis") && await contains("Veraltet"));
-  const filterKind = kind => evaluate("document.querySelector('#filter-kind').value="+
-    JSON.stringify(kind)+";document.querySelector('#filter-kind').onchange()");
-  await filterKind("test_execution");
+  const pick = (id,value) => evaluate("document.getElementById("+JSON.stringify(id)+").value="+
+    JSON.stringify(value)+";document.getElementById("+JSON.stringify(id)+").onchange()");
+  await pick("filter-kind","test_execution");
   assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
   const fact=await evaluate("document.querySelector('tbody').innerText");
   assert(fact.includes("Testausführung") && fact.includes("Unvollständig") && fact.includes("Prüfung"));
@@ -79,7 +79,21 @@ try {
   for (const id of [source,revision]) {
     assert(await evaluate("document.body.innerText.includes("+JSON.stringify(id)+")"));
   }
-  await filterKind("");
+  await pick("filter-kind","");
+  const {memory}=JSON.parse(readFileSync(home+"/snapshot.json","utf8"));
+  const [first,prior,sibling,current]=memory;
+  const rows=()=>evaluate("Array.from(document.querySelectorAll('tbody tr'),r=>r.textContent)");
+  await pick("filter-revision",prior.revision);
+  const matching=await rows();
+  assert.equal(matching.length,2);
+  assert(matching.some(row=>row.includes(prior.id)) && matching.some(row=>row.includes(sibling.id)));
+  await pick("turn",sibling.turn);
+  assert.equal((await rows()).length,2);
+  await pick("filter-revision",revision);
+  const selected=await rows();
+  assert.equal(selected.length,1);
+  assert(selected[0].includes(current.id) && !selected[0].includes(first.id));
+  await pick("turn","");
   await evaluate("document.querySelector('#pages button:last-child').click()");
   assert(await evaluate("document.getElementById('pages').textContent.includes('2 / 3')"));
   for (const page of ["lessons","decisions","impact"]) {
@@ -91,6 +105,21 @@ try {
   await evaluate("document.querySelectorAll('tbody details').forEach(d=>d.open=true)");
   const grant=home+"/access.json";
   const access=JSON.parse(readFileSync(grant));
+  await pick("turn",sibling.turn);
+  await pick("filter-revision",prior.revision);
+  assert.equal((await rows()).length,1);
+  assert((await rows())[0].includes(sibling.id));
+  await evaluate("document.querySelectorAll('tbody details').forEach(d=>d.open=true)");
+  access.references=access.references.filter(id=>id!==prior.revision);
+  writeFileSync(grant,JSON.stringify(access));
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('filter-revision')?.options.length===2");
+  assert(!await contains(prior.revision));
+  assert(!await contains(sibling.id));
+  assert(!JSON.stringify(await send("Page.getNavigationHistory")).includes(prior.revision));
+  assert.equal((await rows()).length,1);
+  assert((await rows())[0].includes(current.id));
+  await pick("turn","");
   access.references=access.references.filter(id=>id!==source);
   writeFileSync(grant,JSON.stringify(access));
   await evaluate("document.getElementById('refresh').click()");
