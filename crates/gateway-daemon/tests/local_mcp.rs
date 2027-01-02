@@ -201,7 +201,13 @@ fn diagnostic_formats_agree_without_changing_protocol_or_leaking_wire_ids() {
         let replies = String::from_utf8(output.stdout)
             .unwrap()
             .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone())
+            .map(|line| {
+                let mut reply = serde_json::from_str::<Value>(line).unwrap();
+                let field = &mut reply["result"]["_meta"]["cg/correlation_id"];
+                assert!(field.as_str().unwrap().starts_with("cg-"));
+                *field = Value::Null;
+                reply
+            })
             .collect::<Vec<_>>();
         assert_eq!(replies.len(), 6);
         let text = String::from_utf8(output.stderr).unwrap();
