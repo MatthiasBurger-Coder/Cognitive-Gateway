@@ -482,30 +482,46 @@ fn admitted_stdio(observe: bool) {
     if !observe {
         return;
     }
-    assert_eq!(responses[4]["result"]["structuredContent"]["diagnostics"][0]["code"], "CG_UNSUPPORTED_VERSION");
+    assert_eq!(
+        responses[4]["result"]["structuredContent"]["diagnostics"][0]["code"],
+        "CG_UNSUPPORTED_VERSION"
+    );
     for (index, reply) in responses.iter().enumerate().skip(1) {
-        let correlation = reply["result"]["_meta"]["cg/correlation_id"].as_str()
-            .or_else(||reply["error"]["data"]["correlation_id"].as_str()).unwrap();
-        let request = correlation.rsplit('-').next().unwrap().parse::<u64>().unwrap();
-        let events: Vec<_> = methods.iter().filter(|e|e["context"]["request"] == request).collect();
+        let correlation = reply["result"]["_meta"]["cg/correlation_id"]
+            .as_str()
+            .or_else(|| reply["error"]["data"]["correlation_id"].as_str())
+            .unwrap();
+        let request = correlation
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let events: Vec<_> = methods
+            .iter()
+            .filter(|e| e["context"]["request"] == request)
+            .collect();
         if index == 2 || index == 3 {
             assert!(events.is_empty());
             continue;
         }
-        let tool = events.iter().find(|e|e["operation"] == "tool").unwrap();
-        for operation in ["facade","output_check"] {
-            let pair:Vec<_> = events.iter().filter(|e|e["operation"] == operation).collect();
+        let tool = events.iter().find(|e| e["operation"] == "tool").unwrap();
+        for operation in ["facade", "output_check"] {
+            let pair: Vec<_> = events
+                .iter()
+                .filter(|e| e["operation"] == operation)
+                .collect();
             if operation == "facade" && index == 4 {
                 assert!(pair.is_empty());
                 continue;
             }
-            assert_eq!(pair.len(),2);
-            assert_eq!(pair[0]["context"],tool["context"]);
-            assert_eq!(pair[0]["parent"],tool["span"]);
-            assert_eq!(pair[1]["span"],pair[0]["span"]);
+            assert_eq!(pair.len(), 2);
+            assert_eq!(pair[0]["context"], tool["context"]);
+            assert_eq!(pair[0]["parent"], tool["span"]);
+            assert_eq!(pair[1]["span"], pair[0]["span"]);
             assert!(pair[0]["elapsed_us"].is_null());
             assert!(pair[1]["elapsed_us"].is_u64());
-            assert_eq!(pair[1]["outcome"],"returned");
+            assert_eq!(pair[1]["outcome"], "returned");
         }
     }
 }

@@ -637,8 +637,8 @@ mod tests {
         for (start, name, outcome) in [(4, "facade", "failed"), (6, "output_check", "returned")] {
             assert_eq!(events[start]["operation"], name);
             assert_eq!(events[start]["parent"], events[3]["span"]);
-            assert_eq!(events[start+1]["span"], events[start]["span"]);
-            assert_eq!(events[start+1]["outcome"], outcome);
+            assert_eq!(events[start + 1]["span"], events[start]["span"]);
+            assert_eq!(events[start + 1]["outcome"], outcome);
         }
         assert!(!log.contains("cg_registry_inspect_v1"));
     }

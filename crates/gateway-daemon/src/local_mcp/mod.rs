@@ -482,7 +482,8 @@ impl Server {
             };
             if facade.enabled() {
                 let class = runtime::envelope_class(&envelope);
-                let outcome = if class == runtime::FailureClass::None && envelope["status"] != "ok" {
+                let outcome = if class == runtime::FailureClass::None && envelope["status"] != "ok"
+                {
                     Outcome::Unknown
                 } else {
                     method_log::classify(&envelope, class)
