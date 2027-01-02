@@ -130,7 +130,9 @@ pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Re
     let result = (|| {
         let host = format!("127.0.0.1:{port}");
         if request.host != host
-            || request.origin.is_some_and(|o| o != format!("https://{host}"))
+            || request
+                .origin
+                .is_some_and(|o| o != format!("https://{host}"))
             || request.operator_header != Some("1")
         {
             return Err(Failure::Denied);
@@ -168,7 +170,10 @@ pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Re
             ("Cache-Control", "no-store"),
             ("Content-Type", "application/json"),
             ("X-Content-Type-Options", "nosniff"),
-            ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'none'; frame-ancestors 'none'",
+            ),
         ],
         body,
     }

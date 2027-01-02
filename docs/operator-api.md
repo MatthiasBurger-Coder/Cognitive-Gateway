@@ -1,0 +1,84 @@
+# Operator API v1 — connector host health
+
+[#373](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/373)
+implements the first read handler from [ADR-032](adr/ADR-032-operator-interface.md)
+in [gateway-daemon](../crates/gateway-daemon/src/operator.rs). It operates
+on parsed HTTP fields. No listener, session issuer or production policy
+binding is installed. Keep the administrative origin disabled until these
+deployment dependencies have been verified. The developer monitor and its
+bearer grants stay separate.
+
+## Request
+
+`GET /operator/v1/scopes/{scope}/connectors/{connector}/health` requires
+a live operator session and current health-read permission for the exact
+connector in that scope. Both path segments accept 1–128 ASCII letters,
+digits, underscores, hyphens and dots, excluding dot and double-dot segments.
+Use the raw request target without query parameters or percent encoding.
+The scope must also satisfy domain identifier rules.
+
+The dedicated HTTPS listener must supply its configured loopback port,
+preserve the Host and Origin fields and require one `X-CG-Operator: 1`
+header. Same-origin GET requests can omit Origin. The handler rejects
+foreign origins and requires the custom header even when Origin is absent.
+Disable CORS. Pass the single `__Host-cg-operator` cookie as the session
+handle. Use Secure, HttpOnly, SameSite=Strict and Path=/ with no Domain.
+Reject ambiguous headers, duplicate cookies, bodies and transfer encoding
+at the HTTP boundary. Bound header sizes, timeouts, rates and concurrency.
+Never log credentials or raw targets.
+
+The optional `X-CG-Expected-Revision` header is a canonical unsigned
+decimal u64. It identifies the deployed binding revision, independent of
+health observations. Check it only after authorization and matching the
+host's configured target to the request.
+
+## Response
+
+A 200 response contains only the following fields.
+
+```json
+{
+  "source": "mcp_host",
+  "revision": "42",
+  "observed_at": 1780000000,
+  "expires_at": 1780000015,
+  "partial": true,
+  "state": "unknown"
+}
+```
+
+Times are Unix seconds for the local host observation. Discard the display
+after 15 seconds or on a failed refresh or scope change. This measures the
+host's current local resilience state without contacting a provider. It
+does not measure provider reachability or the age of a successful call.
+Healthy with no recorded success becomes `unknown` with `partial=true`.
+Other states are `healthy`, `degraded` and `unavailable`. A disabled host
+reports `unavailable` even with no previous calls.
+
+All responses require the returned headers including `Cache-Control: no-store`.
+Errors contain only a `code` string.
+
+| HTTP | Code | Condition |
+| --- | --- | --- |
+| 400 | invalid_request | Unsupported method, invalid path or revision syntax |
+| 401 | unauthenticated | Missing, invalid or expired session |
+| 403 | denied | Origin, host, required header, scope, permission or binding mismatch |
+| 409 | stale_revision | Authorized binding revision changed |
+| 503 | unavailable | Required owner, clock or audit unavailable |
+
+## Composition and pending qualification
+
+Implement `Authority` against the deployment session owner and current
+application policy. Resolve the principal for each request, enforce
+expiry and rotation, check the exact permission through CG-09 and return
+the admitted host with its public revision. Keep binding and permission
+valid through the read. Audit each decision including denial with a safe
+reference and outcome. Treat the requested target as untrusted even on
+denial. An audit failure suppresses the response data.
+
+The [contract tests](../crates/gateway-daemon/src/mcp_client/host_tests.rs)
+use a fixture authority and the real MCP host. Installed TLS, session
+revocation, current policy, durable audit and browser behavior remain
+unqualified. No write operation or preview is supported. Before adding
+commands require the CSRF, replay, idempotency, concurrency and audit
+controls in ADR-032 and separate #379 qualification.

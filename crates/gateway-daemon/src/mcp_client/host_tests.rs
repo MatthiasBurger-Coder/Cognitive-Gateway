@@ -720,7 +720,9 @@ fn tool_schema_does_not_release_metadata_revoked_inside_mapping() {
 mod operator_api {
     use super::{build, configuration};
     use crate::{mcp_client::McpConnectorHost, operator::*};
-    use gateway_application::connectors::{ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget};
+    use gateway_application::connectors::{
+        ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget,
+    };
     use gateway_domain::ReferenceId;
     use serde_json::json;
     use std::cell::Cell;
@@ -810,8 +812,14 @@ mod operator_api {
             })
         );
         assert_eq!(deployment.last.get(), Some(Ok(())));
-        deployment.host.lifecycle(&configuration().target, ConnectorLifecycleCommand::Disable).unwrap();
-        assert_eq!(handle(9443, &deployment, read()).body["state"], "unavailable");
+        deployment
+            .host
+            .lifecycle(&configuration().target, ConnectorLifecycleCommand::Disable)
+            .unwrap();
+        assert_eq!(
+            handle(9443, &deployment, read()).body["state"],
+            "unavailable"
+        );
         deployment.revoked.set(true);
         assert_eq!(handle(9443, &deployment, read()).status, 403);
         assert_eq!(deployment.last.get(), Some(Err(Failure::Denied)));
@@ -827,18 +835,102 @@ mod operator_api {
     fn direct_api_rejects_untrusted_inputs_without_returning_scoped_data() {
         let deployment = deployment();
         for (request, status, code) in [
-            (Request { session_cookie: None, ..read() }, 401, "unauthenticated"),
-            (Request { session_cookie: Some("dashboard"), ..read() }, 401, "unauthenticated"),
-            (Request { session_cookie: Some("offline"), ..read() }, 503, "unavailable"),
-            (Request { method: "POST", ..read() }, 400, "invalid_request"),
-            (Request { origin: Some("https://foreign"), ..read() }, 403, "denied"),
-            (Request { host: "foreign", ..read() }, 403, "denied"),
-            (Request { operator_header: None, ..read() }, 403, "denied"),
-            (Request { raw_target: "/operator/v1/scopes/else/connectors/example.records/health", ..read() }, 403, "denied"),
-            (Request { raw_target: "/operator/v1/scopes/scope/connectors/else/health", ..read() }, 403, "denied"),
-            (Request { raw_target: "/operator/v1/scopes/%2F/connectors/example.records/health", ..read() }, 400, "invalid_request"),
-            (Request { expected_revision: Some("041"), ..read() }, 400, "invalid_request"),
-            (Request { expected_revision: Some("41"), ..read() }, 409, "stale_revision"),
+            (
+                Request {
+                    session_cookie: None,
+                    ..read()
+                },
+                401,
+                "unauthenticated",
+            ),
+            (
+                Request {
+                    session_cookie: Some("dashboard"),
+                    ..read()
+                },
+                401,
+                "unauthenticated",
+            ),
+            (
+                Request {
+                    session_cookie: Some("offline"),
+                    ..read()
+                },
+                503,
+                "unavailable",
+            ),
+            (
+                Request {
+                    method: "POST",
+                    ..read()
+                },
+                400,
+                "invalid_request",
+            ),
+            (
+                Request {
+                    origin: Some("https://foreign"),
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    host: "foreign",
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    operator_header: None,
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/else/connectors/example.records/health",
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/scope/connectors/else/health",
+                    ..read()
+                },
+                403,
+                "denied",
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/%2F/connectors/example.records/health",
+                    ..read()
+                },
+                400,
+                "invalid_request",
+            ),
+            (
+                Request {
+                    expected_revision: Some("041"),
+                    ..read()
+                },
+                400,
+                "invalid_request",
+            ),
+            (
+                Request {
+                    expected_revision: Some("41"),
+                    ..read()
+                },
+                409,
+                "stale_revision",
+            ),
         ] {
             deployment.last.set(None);
             let response = handle(9443, &deployment, request);
