@@ -31,6 +31,7 @@ enum Record {
 #[derive(Clone, Default)]
 pub(super) struct MethodLog {
     pub(super) format: DiagnosticFormat,
+    pub(super) sample_every: Option<std::num::NonZeroU16>,
     tx: Option<mpsc::SyncSender<Record>>,
     dropped: Arc<AtomicU64>,
     context: Option<ObservationContext>,
@@ -106,6 +107,9 @@ impl MethodLog {
         self.dropped.load(Relaxed)
     }
     pub(super) fn request(&self, request: u64) -> Span {
+        if self.sample_every.is_some_and(|n| !request.is_multiple_of(u64::from(n.get()))) {
+            return Trace::default().enter(Operation::Delivery);
+        }
         let trace = self
             .context
             .clone()
@@ -222,6 +226,23 @@ mod tests {
     use serde_json::json;
 
     include!("method_log_fault_tests.rs");
+
+    #[test]
+    fn sampling_keeps_whole_requests_and_does_not_count_exclusions_as_loss() {
+        let (mut log, rx) = fixture();
+        log.sample_every = std::num::NonZeroU16::new(3);
+        for request in 1..=6 {
+            let span = log.request(request);
+            assert_eq!(span.enabled(), request % 3 == 0);
+            span.finish(Outcome::Returned);
+        }
+        let ids = rx.try_iter().map(|record| match record {
+            Record::Method(event) => event.context.request,
+            _ => panic!("unexpected diagnostic"),
+        }).collect::<Vec<_>>();
+        assert_eq!(ids, [3, 3, 6, 6]);
+        assert_eq!(log.dropped(), 0);
+    }
 
     fn fixture() -> (MethodLog, mpsc::Receiver<Record>) {
         let (tx, rx) = mpsc::sync_channel(QUEUE);

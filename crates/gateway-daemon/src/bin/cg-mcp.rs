@@ -13,6 +13,7 @@ fn main() {
     }));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
+        eprintln!("Optional --method-sample-every N (1..65535) with --method-log stderr only, without assignment.");
         eprintln!(
             "Optional --diagnostic-format json-v1 or --diagnostic-format console-v1 for stderr."
         );
@@ -92,6 +93,16 @@ fn main() {
             }
             path
         });
+    let sample = args.as_chunks::<2>().0.iter()
+        .position(|pair| pair[0] == "--method-sample-every")
+        .map(|pair| {
+            if method_log.as_deref() != Some("stderr") || assignment.is_some() {
+                fail();
+            }
+            let every = args.remove(pair * 2 + 1).parse::<std::num::NonZeroU16>().unwrap_or_else(|_| fail());
+            args.remove(pair * 2);
+            every
+        });
     let keys = [
         "--client-name",
         "--client-version",
@@ -148,7 +159,9 @@ fn main() {
     let read_timeout = Duration::from_millis(limits.idle_timeout_ms);
     let write_timeout = Duration::from_millis(limits.write_timeout_ms);
     server = server.with_limits(limits).unwrap_or_else(|_| fail());
-    if let Some(target) = method_log {
+    if let Some(every) = sample {
+        server = server.with_sampled_method_logging(every);
+    } else if let Some(target) = method_log {
         let mirror = (target != "stderr").then(|| std::path::Path::new(&target));
         server = match assignment {
             Some(path) => server.with_method_assignment(
