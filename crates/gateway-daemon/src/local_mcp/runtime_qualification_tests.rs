@@ -1,4 +1,49 @@
 // Deterministic fault cases included only inside runtime's existing test module.
+#[test]
+fn cancellation_after_worker_result() {
+    check_cancelled_observer(true);
+}
+
+#[test]
+fn cancellation_while_worker_pending() {
+    check_cancelled_observer(false);
+}
+
+fn check_cancelled_observer(result_ready: bool) {
+    let (mut observer, mut wire) = setup(0, false, vec![]);
+    let started = Instant::now();
+    let correlation = String::from("cancel-order");
+    let context = RequestContext::new(correlation.clone(), started + Duration::from_secs(30));
+    let (tx, rx) = mpsc::sync_channel(1);
+    context.cancel();
+    if result_ready {
+        let (mut worker, _) = setup(0, false, vec![]);
+        worker.seen.insert("worker-only".into());
+        tx.send((worker, Some(result(json!(42), json!({}))))).unwrap();
+    }
+    // Keep the sender alive so the pending case polls instead of disconnecting.
+    let request = InFlight {
+        id: json!(42),
+        correlation,
+        context,
+        started,
+        delivery: observer.method_log.request(1),
+        write_timeout: Duration::from_secs(1),
+    };
+    let sequence = observer.observe_worker(&mut wire, rx, 7, request).unwrap();
+    drop(tx);
+
+    assert_eq!(sequence, 7);
+    assert_eq!(observer.seen.contains("worker-only"), result_ready);
+    assert_eq!(observer.phase, Phase::Closed);
+    assert_eq!(observer.metrics.cancelled, 1);
+    assert_eq!(observer.metrics.completed, 1);
+    assert_eq!(observer.metrics.failed, 1);
+    assert_eq!(wire.output.len(), 1);
+    assert_eq!(wire.output[0]["id"], 42);
+    assert_eq!(wire.output[0]["error"]["data"]["code"], "CG_CANCELLED");
+}
+
 struct PendingHost {
     started: Sender<RequestContext>,
 }
