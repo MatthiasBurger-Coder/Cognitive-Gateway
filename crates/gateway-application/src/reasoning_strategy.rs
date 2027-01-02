@@ -7,6 +7,8 @@ use gateway_domain::{
 };
 use std::collections::BTreeSet;
 
+mod preview;
+pub use preview::*;
 mod adaptive;
 pub use adaptive::*;
 mod history;

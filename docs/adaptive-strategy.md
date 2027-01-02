@@ -67,3 +67,18 @@ independent comparison in the [inventory](proactive-inventory.md) remain open.
 Focused tests cover replay, preferred strategy removal, incompatible and
 over-budget choices, preservation of the compiled context and exhaustion
 across ordinary and adaptive attempts.
+
+## Comparing one nominated procedure
+
+For one already compiled step, `StrategySession::compare_reflex` returns the
+current adaptive strategy plan together with an explicitly nominated active
+procedure version. A trusted host supplies the cohort, procedure digest and
+remaining reflex limits. The comparison caps iterations at the remaining
+session iterations. Resource units and model costs remain distinct.
+
+The engine reads one situation, checks both scopes and blockers before
+registry access, and requires one declared step. The procedure must match
+the compiled process, capability, policy, observations and current compilation.
+A missing match, different version or failed check returns an error without a
+fallback plan. No reservation, dispatch or budget charge occurs. The host must
+recheck permissions, consent and shared budget before any subsequent action.

@@ -345,11 +345,17 @@ struct Inputs {
     p: LearnedProcedure,
     batch: ScopedObservationBatch,
     blocked: bool,
+    situation_reads: usize,
+    rewind: bool,
     selected: BTreeSet<ReferenceId>,
     clock: std::rc::Rc<std::cell::Cell<i64>>,
 }
 impl ReflexInputs for Inputs {
     fn situation(&mut self) -> Result<ReflexSituation, ReflexFailure> {
+        self.situation_reads += 1;
+        if self.rewind {
+            self.clock.set(self.clock.get() - 1);
+        }
         Ok(ReflexSituation {
             fingerprint: self.p.fingerprint().clone(),
             observations: self.batch.clone(),
@@ -419,6 +425,8 @@ fn setup(active: bool) -> (ReflexEngine<Authority, Store>, Inputs, Runtime) {
             p,
             batch: batch(false, "20", "before", true),
             blocked: false,
+            situation_reads: 0,
+            rewind: false,
             selected: BTreeSet::new(),
             clock: clock.clone(),
         },
@@ -794,3 +802,164 @@ fn reflex_honors_stop_after_dispatch_and_explicit_stale_quality() {
 
 #[path = "cg30.rs"]
 mod cg30;
+
+#[test]
+fn compare_one_reflex_with_current_strategy_without_dispatch() {
+    use gateway_application::reasoning_strategy::*;
+    use gateway_domain::cognitive_routing::{PrivacyBoundary, TaskClass};
+    use std::collections::BTreeMap;
+
+    struct PreviewOnly;
+    impl ReasoningAdapter for PreviewOnly {
+        fn supported_strategies(&self) -> BTreeSet<ReasoningStrategy> {
+            BTreeSet::from([ReasoningStrategy::MultiPass])
+        }
+        fn capabilities(&self) -> BTreeSet<ReasoningCapability> {
+            BTreeSet::from([ReasoningCapability::MultiplePasses])
+        }
+        fn attempt(
+            &self,
+            _: StrategyHandoff<'_>,
+        ) -> Result<StrategyAttempt, StrategyAttemptFailure> {
+            panic!("preview dispatched a reasoning step")
+        }
+    }
+
+    let session = StrategySession::new(
+        ReasoningStrategyContract::new(
+            ReasoningStrategy::MultiPass,
+            PreviewOnly.capabilities(),
+            "application/json".into(),
+            VerificationExpectation::None,
+            StrategyBudget {
+                iterations: 2,
+                retrieval_rounds: 0,
+                cost: 0,
+                cost_unit: "units".into(),
+                latency_ms: 100,
+                tokens: 10,
+            },
+            None,
+            "1.0",
+        )
+        .unwrap(),
+    );
+    let policy = StrategyPolicy {
+        revision: promotion::id("policy"),
+        task: TaskClass::Reasoning,
+        max_privacy: PrivacyBoundary::OnDevice,
+        cost_unit: "units".into(),
+        approved: BTreeMap::from([(
+            ReasoningStrategy::MultiPass,
+            StrategyRequirements {
+                tasks: BTreeSet::from([TaskClass::Reasoning]),
+                privacy: PrivacyBoundary::OnDevice,
+                cost: 0,
+                latency_ms: 10,
+                tokens: 2,
+                retrieval_rounds: 0,
+            },
+        )]),
+    };
+    let evidence = SufficiencyAssessment {
+        state: SufficiencyFinding::Sufficient,
+        findings: BTreeSet::from([SufficiencyFinding::Sufficient]),
+        accepted: BTreeSet::new(),
+        rejected: BTreeSet::new(),
+        rejection_reasons: BTreeMap::new(),
+        validated_evidence: BTreeSet::new(),
+        missing_evidence: BTreeSet::new(),
+        missing_provenance: BTreeSet::new(),
+        missing_evidence_count: 0,
+    };
+    let (engine, mut inputs, runtime) = setup(true);
+    let step = inputs.f.compile().unwrap();
+    let version = ProcedureVersion::of(&inputs.p);
+    let compare = |engine: &ReflexEngine<Authority, Store>,
+                   inputs: &mut Inputs,
+                   version: &ProcedureVersion,
+                   budget| {
+        session.compare_reflex(
+            &step,
+            &PreviewOnly,
+            &evidence,
+            &policy,
+            ReflexNomination {
+                engine,
+                inputs,
+                cohort: &promotion::id("pilot"),
+                version,
+                budget,
+            },
+        )
+    };
+    let first = compare(&engine, &mut inputs, &version, budget()).unwrap();
+    assert_eq!(inputs.situation_reads, 1);
+    assert_eq!(first.procedure, version);
+    assert_eq!(first.strategy.policy_revision, policy.revision);
+    assert_eq!(
+        first,
+        compare(&engine, &mut inputs, &version, budget()).unwrap()
+    );
+    let mut wrong = version.clone();
+    wrong.version += 1;
+    let denied = |e| Err(PreviewError::Reflex(e));
+    assert_eq!(
+        compare(&engine, &mut inputs, &wrong, budget()),
+        denied(ReflexFailure::BindingMismatch)
+    );
+    assert_eq!(
+        compare(
+            &engine,
+            &mut inputs,
+            &version,
+            ReflexBudget {
+                max_iterations: 0,
+                ..budget()
+            }
+        ),
+        denied(ReflexFailure::BudgetExhausted)
+    );
+    assert_eq!(inputs.situation_reads, 3);
+    let (inactive, mut other, _) = setup(false);
+    assert_eq!(
+        compare(&inactive, &mut other, &version, budget()),
+        denied(ReflexFailure::NovelSituation)
+    );
+    other.blocked = true;
+    assert_eq!(
+        compare(&inactive, &mut other, &version, budget()),
+        denied(ReflexFailure::Blocked)
+    );
+    inputs.clock.set(26);
+    assert_eq!(
+        compare(&engine, &mut inputs, &version, budget()),
+        denied(ReflexFailure::StaleEvidence)
+    );
+    inputs.clock.set(20);
+    inputs.rewind = true;
+    assert_eq!(
+        compare(&engine, &mut inputs, &version, budget()),
+        denied(ReflexFailure::BudgetExhausted)
+    );
+    inputs.rewind = false;
+    inputs.clock.set(20);
+    inputs.batch = ScopedObservationBatch::new(
+        ContextScopeId::new("other-project").unwrap(),
+        inputs.batch.snapshot().clone(),
+        inputs.batch.records().clone(),
+    )
+    .unwrap();
+    // Inactive would return NovelSituation if we looked up a procedure before scope validation.
+    assert_eq!(
+        compare(&inactive, &mut inputs, &version, budget()),
+        denied(ReflexFailure::BindingMismatch)
+    );
+    inputs.batch = batch(true, "20", "changed", true);
+    assert_eq!(
+        compare(&engine, &mut inputs, &version, budget()),
+        denied(ReflexFailure::BindingMismatch)
+    );
+    assert_eq!(session.usage(), &StrategyUsage::default());
+    assert_eq!(runtime.calls, 0);
+}
