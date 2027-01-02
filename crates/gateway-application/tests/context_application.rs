@@ -1035,6 +1035,36 @@ fn strategy_handoff_uses_authorized_bounded_context_and_keeps_aggregate_usage() 
     assert_eq!(session.usage().iterations, 1);
     assert_eq!(session.usage().tokens, 2);
 
+    use gateway_domain::cognitive_routing::{PrivacyBoundary, TaskClass};
+    let requirements = StrategyRequirements {
+        tasks: BTreeSet::from([TaskClass::Reasoning]),
+        privacy: PrivacyBoundary::OnDevice,
+        cost: 1,
+        latency_ms: 3,
+        tokens: 2,
+        retrieval_rounds: 0,
+    };
+    let policy = StrategyPolicy {
+        revision: ReferenceId::new("policy-2").unwrap(),
+        task: TaskClass::Reasoning,
+        max_privacy: PrivacyBoundary::OnDevice,
+        cost_unit: "microcredits".into(),
+        approved: BTreeMap::from([(ReasoningStrategy::Direct, requirements)]),
+    };
+    let adaptive_adapter = DirectAdapter(Cell::new(0));
+    let mut adaptive = StrategySession::new(contract(Some(StrategyFallback {
+        strategy: ReasoningStrategy::Direct,
+        reason: "one pass".into(),
+    })));
+    let (plan, result) = adaptive.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy).unwrap();
+    assert_eq!(plan.selection, result.selection);
+    assert_eq!(result.context_id, decision.context_id);
+    assert_eq!(result.cumulative_usage, decision.cumulative_usage);
+    assert!(adaptive.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy).is_err());
+    assert!(session.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy).is_err());
+    assert_eq!(adaptive_adapter.0.get(), 1);
+    assert_eq!(adaptive.usage(), session.usage());
+
     struct ReportAdapter(u8);
     impl ReasoningAdapter for ReportAdapter {
         fn supported_strategies(&self) -> BTreeSet<ReasoningStrategy> {

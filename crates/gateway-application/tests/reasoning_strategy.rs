@@ -10,6 +10,85 @@ use gateway_domain::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+struct Available;
+impl ReasoningAdapter for Available {
+    fn supported_strategies(&self) -> BTreeSet<Strategy> {
+        BTreeSet::from([Strategy::Direct, Strategy::MultiPass, Strategy::PlanExecute])
+    }
+    fn capabilities(&self) -> BTreeSet<Capability> {
+        BTreeSet::from([Capability::MultiplePasses, Capability::Planning])
+    }
+    fn attempt(&self, _: StrategyHandoff<'_>) -> Result<StrategyAttempt, StrategyAttemptFailure> {
+        panic!("preview must never dispatch")
+    }
+}
+
+#[test]
+fn adaptive_selection_replays_and_only_degrades_to_declared_eligible_fallback() {
+    use gateway_application::reasoning_strategy::{
+        StrategyEligibility, StrategyPolicy, StrategyRequirements, StrategySession,
+    };
+    use gateway_domain::cognitive_routing::{PrivacyBoundary, TaskClass};
+
+    let session = StrategySession::new(multi(
+        Some(StrategyFallback {
+            strategy: Strategy::Direct,
+            reason: "single pass allowed".into(),
+        }),
+        VerificationExpectation::EvidenceBacked,
+    ));
+    let requirement = StrategyRequirements {
+        tasks: BTreeSet::from([TaskClass::Reasoning]),
+        privacy: PrivacyBoundary::OnDevice,
+        cost: 0,
+        latency_ms: 10,
+        tokens: 20,
+        retrieval_rounds: 0,
+    };
+    let mut policy = StrategyPolicy {
+        revision: ReferenceId::new("policy-1").unwrap(),
+        task: TaskClass::Reasoning,
+        max_privacy: PrivacyBoundary::OnDevice,
+        cost_unit: "microcredits".into(),
+        approved: Available.supported_strategies().into_iter()
+            .map(|s| (s, requirement.clone())).collect(),
+    };
+    let sufficient = evidence(&[SufficiencyFinding::Sufficient]);
+    let plan = |p: &StrategyPolicy| session.plan_adaptive(&Available, &sufficient, p);
+    let first = plan(&policy).unwrap();
+    assert_eq!(first, plan(&policy).unwrap());
+    assert_eq!(first.policy_revision, policy.revision);
+    assert_eq!(first.version, "1.0");
+    assert_eq!(first.primary, StrategyEligibility::Eligible);
+    assert_eq!(first.selection.selected, Strategy::MultiPass);
+    let missing = session.plan_adaptive(&DirectOnly, &sufficient, &policy).unwrap();
+    assert_eq!(missing.primary, StrategyEligibility::Unsupported);
+    assert_eq!(missing.selection.selected, Strategy::Direct);
+    assert_eq!(missing.selection.fallback_reason.as_deref(), Some("single pass allowed"));
+    for (requirements, reason) in [
+        (StrategyRequirements { tasks: BTreeSet::new(), ..requirement.clone() }, StrategyEligibility::TaskMismatch),
+        (StrategyRequirements { privacy: PrivacyBoundary::External, ..requirement.clone() }, StrategyEligibility::Privacy),
+        (StrategyRequirements { latency_ms: 11, ..requirement.clone() }, StrategyEligibility::OverBudget),
+        (StrategyRequirements { cost: 1, ..requirement.clone() }, StrategyEligibility::OverBudget),
+        (StrategyRequirements { tokens: 0, ..requirement.clone() }, StrategyEligibility::InvalidEstimate),
+    ] {
+        policy.approved.insert(Strategy::MultiPass, requirements);
+        let fallback = plan(&policy).unwrap();
+        assert_eq!(fallback.primary, reason);
+        assert_eq!(fallback.selection.selected, Strategy::Direct);
+    }
+    policy.approved.remove(&Strategy::MultiPass);
+    assert_eq!(plan(&policy).unwrap().primary, StrategyEligibility::Unapproved);
+    let conflict = evidence(&[SufficiencyFinding::Sufficient, SufficiencyFinding::Conflicting]);
+    assert_eq!(session.plan_adaptive(&Available, &conflict, &policy),
+        Err(StrategyDispatchError::Contract(StrategyError::InsufficientEvidence)));
+    policy.approved.remove(&Strategy::Direct);
+    assert_eq!(plan(&policy), Err(StrategyDispatchError::Contract(StrategyError::IncompatibleFallback)));
+    policy.cost_unit = "unknown".into();
+    assert_eq!(plan(&policy), Err(StrategyDispatchError::Contract(StrategyError::InvalidBudget)));
+    assert_eq!(session.usage(), &StrategyUsage::default());
+}
+
 struct DirectOnly;
 impl ReasoningAdapter for DirectOnly {
     fn supported_strategies(&self) -> BTreeSet<Strategy> {
