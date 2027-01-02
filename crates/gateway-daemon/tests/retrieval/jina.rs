@@ -86,7 +86,7 @@ fn synthetic(request: Value) -> Value {
                 assert_eq!(input.len(), 1);
                 assert!(matches!(
                     query,
-                    "Wo wird gezÃ¤hlt?" | "Where is counting implemented?"
+                    "Wo wird gezählt?" | "Where is counting implemented?"
                 ));
                 true
             } else {
@@ -128,7 +128,7 @@ fn scoped_nl2code_keeps_revision_and_lines_then_degrades_on_outage() {
         fusion: fusion(),
         reranker: None,
     };
-    for query in ["Wo wird gezÃ¤hlt?", "Where is counting implemented?"] {
+    for query in ["Wo wird gezählt?", "Where is counting implemented?"] {
         let batch = port
             .retrieve(&plan(query, true), RetrievalRound(n(1)), &usage())
             .unwrap();
