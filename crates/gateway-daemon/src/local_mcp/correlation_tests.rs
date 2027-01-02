@@ -73,9 +73,9 @@ fn same_wire_ids_do_not_join_projects_or_overwrite_cancelled_delivery() {
         assert_eq!(events[1].operation, Operation::Worker);
         assert_eq!(events[1].parent, Some(events[0].span));
         if cancel {
-            let terminal = events.iter().find(|e| {
-                e.operation == Operation::Delivery && e.outcome.is_some()
-            });
+            let terminal = events
+                .iter()
+                .find(|e| e.operation == Operation::Delivery && e.outcome.is_some());
             assert_eq!(terminal.unwrap().outcome, Some(Outcome::Cancelled));
         } else {
             assert_eq!(events.len(), 8);
