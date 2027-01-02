@@ -155,11 +155,26 @@ mod tests {
         let disabled = OperationTrace::<Recorder>::default().enter(Operation::Tool);
         assert!(!disabled.enabled());
         for value in [
-            ObservationContext { instance: 0, ..context() },
-            ObservationContext { request: 0, ..context() },
-            ObservationContext { attempt: 0, ..context() },
-            ObservationContext { binding: Some("SYNTHETIC_SECRET".into()), ..context() },
-            ObservationContext { binding: Some("G".repeat(64)), ..context() },
+            ObservationContext {
+                instance: 0,
+                ..context()
+            },
+            ObservationContext {
+                request: 0,
+                ..context()
+            },
+            ObservationContext {
+                attempt: 0,
+                ..context()
+            },
+            ObservationContext {
+                binding: Some("SYNTHETIC_SECRET".into()),
+                ..context()
+            },
+            ObservationContext {
+                binding: Some("G".repeat(64)),
+                ..context()
+            },
         ] {
             let trace = OperationTrace::admitted(value, port.clone(), Instant::now);
             trace.enter(Operation::Delivery).finish(Outcome::Returned);

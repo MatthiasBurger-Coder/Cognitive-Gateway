@@ -1,7 +1,7 @@
 //! Host-issued identifiers only. No method names, wire IDs or payloads.
 mod guard;
-pub use guard::{OperationGuard, OperationTrace};
 use crate::sessions::development::Assignment;
+pub use guard::{OperationGuard, OperationTrace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

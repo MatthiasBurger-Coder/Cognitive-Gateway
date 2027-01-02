@@ -94,10 +94,13 @@ impl MethodLog {
         self.dropped.load(Relaxed)
     }
     pub(super) fn request(&self, request: u64) -> Span {
-        let trace = self.context.clone().map_or_else(Trace::default, |mut context| {
-            context.request = request;
-            Trace::admitted(context, self.clone(), Instant::now)
-        });
+        let trace = self
+            .context
+            .clone()
+            .map_or_else(Trace::default, |mut context| {
+                context.request = request;
+                Trace::admitted(context, self.clone(), Instant::now)
+            });
         trace.enter(Operation::Delivery)
     }
 }
