@@ -10,6 +10,7 @@ const labels = {
   git_cochange:"Git-Hinweis", test_execution:"Testausführung", project:"Projekt", lesson:"Lektion",
   unknown:"Unbekannt", current:"Aktuell", stale:"Veraltet", partial:"Unvollständig", approved:"Freigegeben",
   pending:"Prüfung offen", retrieved:"Abgerufen", applied:"Übernommen", complete:"Erfasst",
+  eligible:"Zulässig", ineligible:"Nicht zulässig",
   recovered:"Wiederhergestellt", interrupted:"Unterbrochen", revision:"Revision", task:"Aufgabe",
   history:"Verlauf", verification:"Prüfung", task_match:"Aufgabenbezug", revision_match:"Revisionsbezug",
   receipt:"Beleg", diagnostic:"Diagnose", pilot:"Pilot", hook:"Codex-Hook",
@@ -174,9 +175,11 @@ function render() {
     ]),"Freigegebene Fakten",true);
   } else if (view==="lessons") {
     const shown=filter(rows.filter(selected),[["review","Prüfstatus"]]);
-    table(["Lektion","Aufgabe A","Ergebnis","Erfasst","Zustand","Prüfung","Geprüft","Gültigkeit","Aufgabe B","Abgerufen","Quelle","Revision"],
-      shown.map(r=>[ref(r.id),ref(r.origin),ref(r.outcome),date(r.at),label(r.capture),label(r.review),date(r.reviewed),
-        label(r.constraint),ref(r.turn),date(r.recalled),ref(r.source),ref(r.revision)]),"Von der Erfassung zum Abruf",true);
+    table(["Lektion","Aufgabe A","Ergebnis","Ergebnisbeleg","Erfasst","Zustand","Prüfung","Prüfbeleg","Geprüft",
+      "Gültigkeit","Aktuelle Zulässigkeit","Aufgabe B","Abgerufen","Quelle","Revision"],
+      shown.map(r=>[ref(r.id),ref(r.origin),ref(r.outcome),ref(r.validation_ref),date(r.at),label(r.capture),
+        label(r.review),ref(r.review_ref),date(r.reviewed),label(r.constraint),label(r.eligibility),
+        ref(r.turn),date(r.recalled),ref(r.source),ref(r.revision)]),"Von der Erfassung zum Abruf",true);
     content.append(node("small","Ein Abruf allein belegt keine Anwendung."));
   } else if (view==="decisions") {
     if (!selected(rows)) { content.append(node("p","Keine Entscheidung für diese Aufgabe freigegeben.")); return; }

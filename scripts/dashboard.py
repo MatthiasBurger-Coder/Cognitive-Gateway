@@ -83,6 +83,14 @@ def add_lesson_details(item, row):
     item["constraint"] = choice(row["constraint"], ("project", "revision", "task", "unknown"))
     item["capture"] = choice(row["capture"], ("complete", "interrupted", "recovered"))
     item["reviewed"] = timestamp(row["reviewed"]) if row.get("reviewed") is not None else None
+    if item["reviewed"] is not None:
+        check(item["reviewed"] >= item["at"])
+    item["eligibility"] = choice(row.get("eligibility", "unknown"), ("eligible", "ineligible", "unknown"))
+    if item["eligibility"] == "eligible":
+        check(item["review"] == "approved" and item["reviewed"] is not None
+              and item["capture"] != "interrupted" and item["constraint"] != "unknown"
+              and "validation_ref" in item and "review_ref" in item
+              and item["validation_ref"] != item["review_ref"])
     item["recalled"] = None
     if row.get("recalled") is not None and item["review"] == "approved":
         check(item["reviewed"] is not None and item["at"] <= item["reviewed"] <= row["recalled"])
@@ -95,6 +103,7 @@ def knowledge(rows, allowed, lesson=False):
         fields = ["id", "turn", "source", "revision"]
         if lesson:
             fields += ["outcome", "origin"]
+            fields += [key for key in ("validation_ref", "review_ref") if key in row]
         if any(ref(row[k]) not in allowed for k in fields):
             continue
         if any(ref(item) not in allowed for item in row.get("requires", [])):

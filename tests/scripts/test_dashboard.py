@@ -36,6 +36,7 @@ def sample(directory, root):
     memory = [dict(id=i, turn=task, source=source, revision=rev, at=now, kind="git_cochange",
                    freshness="current", reason="history", path="/private/hidden") for i in ids[9:]]
     lesson = dict(id=ids[-1], turn=task, source=source, revision=rev, at=now-80, review="approved",
+                  validation_ref=ids[12], review_ref=ids[13], eligibility="eligible",
                   constraint="revision", capture="recovered", reviewed=now-70, recalled=now,
                   origin=origin, outcome=outcome)
     row = dict(turn=task, scope=scope, session=ids[10], stage="no_match", source="receipt", at=now)
@@ -94,6 +95,24 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.read()["lessons"], [])
         with self.assertRaises(PermissionError):
             app.snapshot(self.home, "e"*64)
+
+    def test_lesson_eligibility_requires_distinct_visible_owner_records(self):
+        lesson = self.bundle["lessons"][0]
+        self.assertEqual(self.read()["lessons"][0]["eligibility"], "eligible")
+        for change in (dict(review="pending"), dict(capture="interrupted"), dict(reviewed=None),
+                       dict(review_ref=lesson["validation_ref"]), dict(constraint="unknown")):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    app.knowledge([dict(lesson, **change)], set(self.ids), lesson=True)
+        for status in ("pending", "rejected", "stale"):
+            row = dict(lesson, review=status, eligibility="ineligible")
+            projected = app.knowledge([row], set(self.ids), lesson=True)[0]
+            self.assertEqual(projected["review"], status)
+            self.assertIsNone(projected["recalled"])
+        legacy = {k:v for k,v in lesson.items() if k not in ("validation_ref", "review_ref", "eligibility")}
+        self.assertEqual(app.knowledge([legacy], set(self.ids), lesson=True)[0]["eligibility"], "unknown")
+        for key in ("review_ref", "validation_ref"):
+            self.assertEqual(app.knowledge([lesson], set(self.ids)-{lesson[key]}, lesson=True), [])
 
     def test_equal_second_turns_preserve_observation_order(self):
         first = dict(self.bundle["events"][0], turn="f"*64, stage="unavailable")

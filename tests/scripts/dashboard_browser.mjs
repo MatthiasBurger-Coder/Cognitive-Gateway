@@ -101,6 +101,13 @@ async function checkDashboard() {
   for (const page of ["lessons","decisions","impact"]) {
     await evaluate("document.getElementById('nav-"+page+"').click()");
     assert(await evaluate("document.getElementById('content').textContent.length>0"));
+    if (page==="lessons") {
+      assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
+      const lesson=await evaluate("document.getElementById('content').innerText");
+      for (const word of ["Ergebnisbeleg","Prüfbeleg","Zulässig","Wiederhergestellt","keine Anwendung"]) {
+        assert(lesson.includes(word));
+      }
+    }
   }
   assert(await evaluate("document.body.innerText.includes('-10') && document.body.innerText.includes('13')"));
   await evaluate("document.getElementById('nav-memory').click()");

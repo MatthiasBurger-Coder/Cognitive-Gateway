@@ -111,6 +111,13 @@ All times are UTC Unix seconds. The helper `digest` below refers to
   source, revision and at. Memory adds kind, freshness and reason.
   Lessons add origin (turn A), outcome, review, constraint, capture,
   reviewed and recalled. The turn is B. Use null for absent dates.
+  Supply optional opaque `validation_ref` and `review_ref` from the outcome
+  verifier and independent reviewer. Grant both for display. Withdrawing
+  either hides the row. The owner can supply current `eligibility` as
+  `eligible`, `ineligible` or `unknown`. Omission means unknown. A positive
+  status requires distinct references, a complete or recovered capture,
+  a known constraint and dated approval. The dashboard cannot authenticate
+  reviewers or grant access. Owners must validate these facts at publication.
   Add a `requires` list of dependent opaque grants on any row that
   must disappear with another source. Remove revoked rows and their
   dependent suggestions on refresh.
