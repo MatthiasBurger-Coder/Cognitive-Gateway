@@ -1056,12 +1056,22 @@ fn strategy_handoff_uses_authorized_bounded_context_and_keeps_aggregate_usage() 
         strategy: ReasoningStrategy::Direct,
         reason: "one pass".into(),
     })));
-    let (plan, result) = adaptive.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy).unwrap();
+    let (plan, result) = adaptive
+        .attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy)
+        .unwrap();
     assert_eq!(plan.selection, result.selection);
     assert_eq!(result.context_id, decision.context_id);
     assert_eq!(result.cumulative_usage, decision.cumulative_usage);
-    assert!(adaptive.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy).is_err());
-    assert!(session.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy).is_err());
+    assert!(
+        adaptive
+            .attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy)
+            .is_err()
+    );
+    assert!(
+        session
+            .attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy)
+            .is_err()
+    );
     assert_eq!(adaptive_adapter.0.get(), 1);
     assert_eq!(adaptive.usage(), session.usage());
 

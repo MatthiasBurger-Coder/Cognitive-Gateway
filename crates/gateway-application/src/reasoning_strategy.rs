@@ -174,7 +174,12 @@ impl StrategySession {
         selection: StrategySelection,
     ) -> Result<StrategyDecision, StrategyDispatchError> {
         let result = dispatch_strategy(
-            adapter, step, &self.contract, evidence, &mut self.usage, selection,
+            adapter,
+            step,
+            &self.contract,
+            evidence,
+            &mut self.usage,
+            selection,
         );
         if matches!(
             result,

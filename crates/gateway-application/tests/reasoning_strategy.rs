@@ -50,8 +50,11 @@ fn adaptive_selection_replays_and_only_degrades_to_declared_eligible_fallback() 
         task: TaskClass::Reasoning,
         max_privacy: PrivacyBoundary::OnDevice,
         cost_unit: "microcredits".into(),
-        approved: Available.supported_strategies().into_iter()
-            .map(|s| (s, requirement.clone())).collect(),
+        approved: Available
+            .supported_strategies()
+            .into_iter()
+            .map(|s| (s, requirement.clone()))
+            .collect(),
     };
     let sufficient = evidence(&[SufficiencyFinding::Sufficient]);
     let plan = |p: &StrategyPolicy| session.plan_adaptive(&Available, &sufficient, p);
@@ -61,16 +64,51 @@ fn adaptive_selection_replays_and_only_degrades_to_declared_eligible_fallback() 
     assert_eq!(first.version, "1.0");
     assert_eq!(first.primary, StrategyEligibility::Eligible);
     assert_eq!(first.selection.selected, Strategy::MultiPass);
-    let missing = session.plan_adaptive(&DirectOnly, &sufficient, &policy).unwrap();
+    let missing = session
+        .plan_adaptive(&DirectOnly, &sufficient, &policy)
+        .unwrap();
     assert_eq!(missing.primary, StrategyEligibility::Unsupported);
     assert_eq!(missing.selection.selected, Strategy::Direct);
-    assert_eq!(missing.selection.fallback_reason.as_deref(), Some("single pass allowed"));
+    assert_eq!(
+        missing.selection.fallback_reason.as_deref(),
+        Some("single pass allowed")
+    );
     for (requirements, reason) in [
-        (StrategyRequirements { tasks: BTreeSet::new(), ..requirement.clone() }, StrategyEligibility::TaskMismatch),
-        (StrategyRequirements { privacy: PrivacyBoundary::External, ..requirement.clone() }, StrategyEligibility::Privacy),
-        (StrategyRequirements { latency_ms: 11, ..requirement.clone() }, StrategyEligibility::OverBudget),
-        (StrategyRequirements { cost: 1, ..requirement.clone() }, StrategyEligibility::OverBudget),
-        (StrategyRequirements { tokens: 0, ..requirement.clone() }, StrategyEligibility::InvalidEstimate),
+        (
+            StrategyRequirements {
+                tasks: BTreeSet::new(),
+                ..requirement.clone()
+            },
+            StrategyEligibility::TaskMismatch,
+        ),
+        (
+            StrategyRequirements {
+                privacy: PrivacyBoundary::External,
+                ..requirement.clone()
+            },
+            StrategyEligibility::Privacy,
+        ),
+        (
+            StrategyRequirements {
+                latency_ms: 11,
+                ..requirement.clone()
+            },
+            StrategyEligibility::OverBudget,
+        ),
+        (
+            StrategyRequirements {
+                cost: 1,
+                ..requirement.clone()
+            },
+            StrategyEligibility::OverBudget,
+        ),
+        (
+            StrategyRequirements {
+                tokens: 0,
+                ..requirement.clone()
+            },
+            StrategyEligibility::InvalidEstimate,
+        ),
     ] {
         policy.approved.insert(Strategy::MultiPass, requirements);
         let fallback = plan(&policy).unwrap();
@@ -78,14 +116,34 @@ fn adaptive_selection_replays_and_only_degrades_to_declared_eligible_fallback() 
         assert_eq!(fallback.selection.selected, Strategy::Direct);
     }
     policy.approved.remove(&Strategy::MultiPass);
-    assert_eq!(plan(&policy).unwrap().primary, StrategyEligibility::Unapproved);
-    let conflict = evidence(&[SufficiencyFinding::Sufficient, SufficiencyFinding::Conflicting]);
-    assert_eq!(session.plan_adaptive(&Available, &conflict, &policy),
-        Err(StrategyDispatchError::Contract(StrategyError::InsufficientEvidence)));
+    assert_eq!(
+        plan(&policy).unwrap().primary,
+        StrategyEligibility::Unapproved
+    );
+    let conflict = evidence(&[
+        SufficiencyFinding::Sufficient,
+        SufficiencyFinding::Conflicting,
+    ]);
+    assert_eq!(
+        session.plan_adaptive(&Available, &conflict, &policy),
+        Err(StrategyDispatchError::Contract(
+            StrategyError::InsufficientEvidence
+        ))
+    );
     policy.approved.remove(&Strategy::Direct);
-    assert_eq!(plan(&policy), Err(StrategyDispatchError::Contract(StrategyError::IncompatibleFallback)));
+    assert_eq!(
+        plan(&policy),
+        Err(StrategyDispatchError::Contract(
+            StrategyError::IncompatibleFallback
+        ))
+    );
     policy.cost_unit = "unknown".into();
-    assert_eq!(plan(&policy), Err(StrategyDispatchError::Contract(StrategyError::InvalidBudget)));
+    assert_eq!(
+        plan(&policy),
+        Err(StrategyDispatchError::Contract(
+            StrategyError::InvalidBudget
+        ))
+    );
     assert_eq!(session.usage(), &StrategyUsage::default());
 }
 

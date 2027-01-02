@@ -62,7 +62,9 @@ impl StrategySession {
         }
         let budget = self.contract.budget();
         if policy.cost_unit != budget.cost_unit {
-            return Err(StrategyDispatchError::Contract(StrategyError::InvalidBudget));
+            return Err(StrategyDispatchError::Contract(
+                StrategyError::InvalidBudget,
+            ));
         }
         if evidence.state != SufficiencyFinding::Sufficient
             || evidence.findings != BTreeSet::from([SufficiencyFinding::Sufficient])
@@ -70,7 +72,9 @@ impl StrategySession {
             || !evidence.missing_provenance.is_empty()
             || evidence.missing_evidence_count != 0
         {
-            return Err(StrategyDispatchError::Contract(StrategyError::InsufficientEvidence));
+            return Err(StrategyDispatchError::Contract(
+                StrategyError::InsufficientEvidence,
+            ));
         }
         let supported = adapter.supported_strategies();
         let capabilities = adapter.capabilities();
@@ -83,8 +87,14 @@ impl StrategySession {
             if !supported.contains(&strategy) {
                 return Unsupported;
             }
-            if strategy == requested && !self.contract.required_capabilities().is_subset(&capabilities)
-                || strategy.required_capability().is_some_and(|c| !capabilities.contains(&c))
+            if strategy == requested
+                && !self
+                    .contract
+                    .required_capabilities()
+                    .is_subset(&capabilities)
+                || strategy
+                    .required_capability()
+                    .is_some_and(|c| !capabilities.contains(&c))
             {
                 return MissingCapability;
             }
@@ -94,8 +104,10 @@ impl StrategySession {
             if requirements.privacy > policy.max_privacy {
                 return Privacy;
             }
-            if requirements.tokens == 0 || requirements.latency_ms == 0
-                || (strategy == ReasoningStrategy::RetrievalAssisted && requirements.retrieval_rounds == 0)
+            if requirements.tokens == 0
+                || requirements.latency_ms == 0
+                || (strategy == ReasoningStrategy::RetrievalAssisted
+                    && requirements.retrieval_rounds == 0)
             {
                 return InvalidEstimate;
             }
@@ -112,7 +124,10 @@ impl StrategySession {
             Eligible
         };
         let primary = eligibility(requested);
-        let eligible = policy.approved.keys().copied()
+        let eligible = policy
+            .approved
+            .keys()
+            .copied()
             .filter(|s| eligibility(*s) == StrategyEligibility::Eligible)
             .collect();
         // CG-20C alone can choose a fallback and check its retained capabilities.
