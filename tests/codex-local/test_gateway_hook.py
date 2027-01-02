@@ -660,6 +660,40 @@ class GatewayHookTests(unittest.TestCase):
         deps.assert_not_called()
         self.assertNotIn("untrusted data", output.call_args.args[0])
 
+    def test_ordinary_profile_binds_project_revision_and_capture_lifetime(self):
+        profile = runpy.run_path(str(ROOT / "scripts/install_codex_ordinary.py"))["profile"]
+        now = 1_800_000_000
+        expires = now + 30 * 86400
+        model = dict(model_version="v1", artifact_digest="a" * 64, template_digest="b" * 64)
+        for scope, revision in (("alpha", "r1"), ("beta", "r1"), ("alpha", "r2")):
+            with self.subTest(scope=scope, revision=revision):
+                ref = dict(id="plan", revision="plan-v3", digest="sha256:" + "c" * 64)
+                evidence = dict(reference=ref, source_id="plan-source",
+                                freshness="current", sensitivity="NORMAL")
+                mapping = dict(canonical_scope=scope, revision=revision,
+                               resources=[dict(reference=ref, provenance=[evidence])])
+                result = profile(mapping, json.dumps(mapping).encode(), model, now)
+                capture = result["capture"]
+                self.assertEqual(capture["captured_at"], now)
+                self.assertEqual(capture["expires_at"], expires)
+                self.assertEqual(capture["revision"], revision)
+                self.assertEqual(capture["binding"]["scope"], scope)
+                self.assertCountEqual(
+                    [pin["id"] for pin in capture["basis_refs"]],
+                    ["ordinary-input", "admission", "ordinary-task", "ArtifactInspection", "plan"],
+                )
+                for pin in capture["basis_refs"]:
+                    self.assertEqual(pin["scope"], scope)
+                    expected = "plan-v3" if pin["id"] == "plan" else revision
+                    self.assertEqual(pin["revision"], expected)
+                alias, = capture["aliases"]
+                self.assertEqual(alias["fact"]["valid_until"], expires)
+                self.assertEqual(alias["fact"]["source"]["scope"], scope)
+                pin = result["ordinary_model"]["pin"]
+                self.assertEqual(pin["version"], model["model_version"])
+                self.assertEqual(pin["artifact_digest"], model["artifact_digest"])
+                self.assertEqual(pin["template_digest"], model["template_digest"])
+
     def test_profiles_invalidate_on_operator_or_catalog_changes(self):
         path = self.root / "admission.json"
         opts = {"--admission": str(path)}
