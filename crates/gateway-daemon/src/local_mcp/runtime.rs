@@ -129,9 +129,9 @@ pub(super) fn diagnostic(id: Value, code: &'static str, correlation: &str) -> Va
     error["error"]["data"] = json!({"code":code,"class":"runtime","correlation_id":correlation,"retry":false,"outcome":"unknown_if_dispatched","task_observation":"detached"});
     error
 }
-fn method_observation_allowed(v: &Value) -> bool {
+fn method_observation_allowed(v: &Value, scope: &Value) -> bool {
     match v["method"].as_str() {
-        Some("tools/call") => v["params"]["name"]
+        Some("tools/call") => v["params"]["arguments"]["scope"] == *scope && v["params"]["name"]
             .as_str()
             .is_some_and(|name| name != crate::natural_language::TOOL && !name.ends_with("_v2")),
         Some("resources/read") => v["params"]["uri"]
@@ -151,6 +151,36 @@ impl Drop for CancelOnDrop {
     }
 }
 impl Server {
+    // Both projections use one host-issued counter. Wire IDs are only
+    // response and cancellation selectors, never observation identities.
+    fn begin_delivery(
+        &self,
+        safe: Option<&Value>,
+        busy_parent: Option<&str>,
+    ) -> (String, method_log::Span) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let request = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let correlation = match busy_parent {
+            Some(parent) => format!("{parent}-busy-{request}"),
+            None => format!(
+                "cg-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+                request
+            ),
+        };
+        let delivery = if safe.is_some_and(|v| method_observation_allowed(v, &self.binding.scope)) {
+            self.method_log.request(request)
+        } else {
+            method_log::Trace::default().enter(Operation::Delivery)
+        };
+        (correlation, delivery)
+    }
+
     pub fn with_limits(mut self, limits: RuntimeLimits) -> Result<Self, TransportError> {
         limits.validate()?;
         self.limits = limits;
@@ -251,27 +281,12 @@ impl Server {
             if sequence > self.limits.requests as u64 {
                 return Err(TransportError::Limit);
             }
-            static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let request = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let correlation = format!(
-                "cg-{}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos(),
-                request
-            );
             let started = Instant::now();
             let decoded = decode::decode(&frame).ok();
             let safe = decoded.as_ref().filter(|v| security::credential_free(v));
             // No method spans for credential-bearing, free text, session and
             // malformed requests. Preserve the existing delivery diagnostic.
-            let delivery = if safe.is_some_and(method_observation_allowed) {
-                self.method_log.request(request)
-            } else {
-                method_log::Trace::default().enter(Operation::Delivery)
-            };
+            let (correlation, delivery) = self.begin_delivery(safe, None);
             let application_call = safe.is_some_and(|v| {
                 v["method"] == "tools/call"
                     || (v["method"] == "resources/read"
@@ -420,14 +435,8 @@ impl Server {
                             if let Some(other_id) = value.get("id").filter(|id| request_id(id)) {
                                 rejected_ids.insert(other_id.to_string());
                                 self.metrics.rejected += 1;
-                                let busy =
-                                    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let busy_correlation = format!("{correlation}-busy-{busy}");
-                                let rejected = if method_observation_allowed(&value) {
-                                    self.method_log.request(busy)
-                                } else {
-                                    method_log::Trace::default().enter(Operation::Delivery)
-                                };
+                                let (busy_correlation, rejected) =
+                                    self.begin_delivery(Some(&value), Some(&correlation));
                                 self.emit(
                                     transport,
                                     diagnostic(
@@ -701,6 +710,7 @@ mod tests {
         }
     }
     include!("runtime_qualification_tests.rs");
+    include!("correlation_tests.rs");
 
     #[test]
     fn overload_and_unknown_cancellation_do_not_restart_work() {

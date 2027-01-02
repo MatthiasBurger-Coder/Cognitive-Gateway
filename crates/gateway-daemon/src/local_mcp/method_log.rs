@@ -111,7 +111,11 @@ impl MethodLog {
             .clone()
             .map_or_else(Trace::default, |mut context| {
                 context.request = request;
-                Trace::admitted(context, self.clone(), Instant::now)
+                // A worker can outlive delivery. Pin its own request instead
+                // of accepting any request from the same host instance.
+                let mut sink = self.clone();
+                sink.context = Some(context.clone());
+                Trace::admitted(context, sink, Instant::now)
             });
         trace.enter(Operation::Delivery)
     }
@@ -119,12 +123,7 @@ impl MethodLog {
 impl ObservabilityPort for MethodLog {
     fn observe(&self, event: Event) {
         let context = &event.context;
-        if !self.context.as_ref().is_some_and(|host| {
-            host.instance == context.instance
-                && host.attempt == context.attempt
-                && host.binding == context.binding
-                && context.request != 0
-        }) {
+        if context.request == 0 || self.context.as_ref() != Some(context) {
             self.dropped.fetch_add(1, Relaxed);
             return;
         }
@@ -253,9 +252,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn foreign_events_and_credential_canaries_never_reach_either_sink() {
-        let (log, rx) = fixture();
+        let (mut log, rx) = fixture();
         let mut context = log.context.clone().unwrap();
         context.request = 9;
+        log.context = Some(context.clone());
         let event = Event {
             context,
             span: 1,
@@ -276,7 +276,10 @@ mod tests {
             foreign.context.binding = Some(value);
             log.observe(foreign);
         }
-        assert_eq!(log.dropped(), 5);
+        let mut sibling = event.clone();
+        sibling.context.request += 1;
+        log.observe(sibling);
+        assert_eq!(log.dropped(), 6);
         assert!(rx.try_recv().is_err());
         // Inject behind admission to exercise the final byte check independently.
         for value in [
@@ -299,7 +302,7 @@ mod tests {
         let mut mirror = Some(crate::trusted_file::PrivateMirror::new(path.clone()).unwrap());
         drain(rx, &mut output, &mut mirror, &dropped);
         drop(mirror);
-        assert_eq!(dropped.load(Relaxed), 10);
+        assert_eq!(dropped.load(Relaxed), 11);
         assert_eq!(serde_json::from_slice::<Event>(&output).unwrap(), event);
         assert_eq!(std::fs::read(&path).unwrap(), output);
         std::fs::remove_file(path).unwrap();
