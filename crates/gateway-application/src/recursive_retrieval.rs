@@ -308,7 +308,11 @@ pub fn retrieve_until_sufficient(
                 RecursiveStop::BudgetExhausted,
             ));
         }
-        if assessment.findings.iter().any(|finding| finding.blocks_coverage()) {
+        if assessment
+            .findings
+            .iter()
+            .any(|finding| finding.blocks_coverage())
+        {
             trace.stop = Some(RecursiveStop::EvidenceBlocked);
             rounds.push(trace);
             return Ok(finish(
@@ -657,48 +661,67 @@ mod tests {
                 let mut input = self.0.retrieve(plan, round, previous)?.input().clone();
                 let fragment = &mut input.results[0].fragment;
                 fragment.quality = match self.1 {
-                    SufficiencyFinding::Stale => QualityMetadata::new(TrustClass::RetrievedContent, SensitivityClass::Public, Confidence::Unknown, FreshnessStatus::Stale, Uncertainty::None),
-                    SufficiencyFinding::Untrusted => QualityMetadata::new(TrustClass::RetrievedContent, SensitivityClass::Public, Confidence::Unknown, FreshnessStatus::Fresh, Uncertainty::Unknown),
+                    SufficiencyFinding::Stale => QualityMetadata::new(
+                        TrustClass::RetrievedContent,
+                        SensitivityClass::Public,
+                        Confidence::Unknown,
+                        FreshnessStatus::Stale,
+                        Uncertainty::None,
+                    ),
+                    SufficiencyFinding::Untrusted => QualityMetadata::new(
+                        TrustClass::RetrievedContent,
+                        SensitivityClass::Public,
+                        Confidence::Unknown,
+                        FreshnessStatus::Fresh,
+                        Uncertainty::Unknown,
+                    ),
                     _ => fragment.quality.with_conflict(ConflictStatus::Unresolved),
                 };
                 RetrievalBatch::new(input, plan)
             }
         }
-        for expected in [SufficiencyFinding::Stale,SufficiencyFinding::Untrusted,SufficiencyFinding::Conflicting] { for rounds in [1, 3] {
-            let port = Blocked(Spy {
-                calls: Cell::new(0),
-                duplicate: false,
-            },expected);
-            let outcome = retrieve_until_sufficient(
-                &plan(rounds, 100),
-                usage(),
-                &port,
-                &Validator,
-                Some(&Refiner { repeated: false }),
-                3,
-            )
-            .unwrap();
-            assert_eq!(port.0.calls.get(), 1);
-            assert!(outcome.rounds[0].next_queries.is_none());
-            assert_eq!(outcome.assessment.state, expected);
-            assert_eq!(outcome.assessment.rejected.len(), 1);
-            assert_eq!(outcome.usage.tokens, 10);
-            if rounds == 1 {
-                assert_eq!(outcome.stop, RecursiveStop::BudgetExhausted);
-                assert!(
-                    outcome
-                        .assessment
-                        .findings
-                        .contains(&SufficiencyFinding::BudgetExhausted)
+        for expected in [
+            SufficiencyFinding::Stale,
+            SufficiencyFinding::Untrusted,
+            SufficiencyFinding::Conflicting,
+        ] {
+            for rounds in [1, 3] {
+                let port = Blocked(
+                    Spy {
+                        calls: Cell::new(0),
+                        duplicate: false,
+                    },
+                    expected,
                 );
-            } else {
-                assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
+                let outcome = retrieve_until_sufficient(
+                    &plan(rounds, 100),
+                    usage(),
+                    &port,
+                    &Validator,
+                    Some(&Refiner { repeated: false }),
+                    3,
+                )
+                .unwrap();
+                assert_eq!(port.0.calls.get(), 1);
+                assert!(outcome.rounds[0].next_queries.is_none());
+                assert_eq!(outcome.assessment.state, expected);
+                assert_eq!(outcome.assessment.rejected.len(), 1);
+                assert_eq!(outcome.usage.tokens, 10);
+                if rounds == 1 {
+                    assert_eq!(outcome.stop, RecursiveStop::BudgetExhausted);
+                    assert!(
+                        outcome
+                            .assessment
+                            .findings
+                            .contains(&SufficiencyFinding::BudgetExhausted)
+                    );
+                } else {
+                    assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
+                }
             }
         }
     }
-
-    }
-#[test]
+    #[test]
     fn contaminated_evidence_cannot_be_repaired_by_refining_the_query() {
         struct Contaminated;
         impl RetrievalEvidencePort for Contaminated {
@@ -708,10 +731,19 @@ mod tests {
                 Ok(review)
             }
         }
-        let spy = Spy { calls: Cell::new(0), duplicate: false };
+        let spy = Spy {
+            calls: Cell::new(0),
+            duplicate: false,
+        };
         let outcome = retrieve_until_sufficient(
-            &plan(3, 100), usage(), &spy, &Contaminated, Some(&Refiner { repeated: false }), 3,
-        ).unwrap();
+            &plan(3, 100),
+            usage(),
+            &spy,
+            &Contaminated,
+            Some(&Refiner { repeated: false }),
+            3,
+        )
+        .unwrap();
         assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
         assert_eq!(outcome.assessment.state, SufficiencyFinding::Contaminated);
         assert!(outcome.assessment.accepted.is_empty());
