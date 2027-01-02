@@ -2,7 +2,7 @@
 """Native Linux replay of the built MCP and forensic executables (#395)."""
 import hashlib
 import json
-import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -123,11 +123,12 @@ def check_spans(request, names, outcome):
         else:
             start = stack.pop()
             require(all(start[k] == row[k] for k in ("operation", "parent", "span")))
-            require(isinstance(row["elapsed_us"], int) and row["elapsed_us"] >= 0)
+            require(type(row["elapsed_us"]) is int and row["elapsed_us"] >= 0)
             expected = "returned" if row["operation"] == "output_check" else outcome
             require(row["outcome"] == expected)
     require(not stack and opened == names.split())
-    require((request["first_failure"] is None) == (outcome == "returned"))
+    first = next((e["sequence"] for e in events if e["outcome"] not in (None, "returned")), None)
+    require(request["first_failure"] == first)
 
 
 def replay(root):
@@ -163,20 +164,24 @@ def replay(root):
     by_request = {r["context"]["request"]: r for r in groups}
     require(len(by_request) == len(groups))
     checks = []
+    seen = set()
     for frame, baseline_reply, reply, delivery in zip(
             (f for f in frames if "id" in f), baseline, replies, deliveries, strict=True):
         correlation = reply["_meta"].pop("cg/correlation_id")
         baseline_reply["_meta"].pop("cg/correlation_id")
         require(baseline_reply == reply and delivery["correlation_id"] == correlation)
         require(delivery["delivery"] == "accepted")
+        require(re.fullmatch(r"cg-[0-9]+-[0-9]+-[1-9][0-9]*", correlation))
         request = int(correlation.rsplit("-", 1)[1])
+        require(request not in seen)
+        seen.add(request)
         rpc = frame["id"]
         expected = {4: ("unsupported", "CG_UNSUPPORTED_CAPABILITY", "application", "failed"),
                     6: ("ok", None, "none", "returned"),
                     7: ("denied", "CG_POLICY_DENIED", "policy", "denied"),
                     8: ("denied", "CG_SCOPE_DENIED", "policy", "denied")}
         names = "delivery handle" + (" dispatch" if rpc in (1, 2) else "")
-        category, outcome = "none", "returned"
+        category, outcome, code = "none", "returned", None
         if rpc in expected:
             status, code, category, outcome = expected[rpc]
             envelope = reply["structuredContent"]
@@ -189,7 +194,8 @@ def replay(root):
             require(request not in by_request)
         else:
             check_spans(by_request.pop(request), names, outcome)
-        checks.append(dict(classification=category, method_trace=rpc != 8, delivery="accepted"))
+        checks.append(dict(classification=category, method_trace=rpc != 8, delivery="accepted",
+                           expected_code=code, operations=names.split() if rpc != 8 else []))
     require(not by_request)
     return dict(cases=checks, observed_events=len(methods), access_denials=4,
                 effect_evidence="not_evaluated", blocked=BLOCKED)
