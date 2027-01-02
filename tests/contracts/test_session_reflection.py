@@ -3,7 +3,7 @@
 import base64
 import json
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from enum import Enum
 from hashlib import sha256
 
@@ -13,6 +13,11 @@ class Proof(Enum):
     ARTIFACT = "artifact"
     FAILURE = "negative-verdict"
     CORRECTION = "approval"
+
+
+class Disposition(Enum):
+    DEFER = "deferred"
+    REJECT = "rejected"
 
 
 @dataclass(frozen=True)
@@ -38,9 +43,15 @@ class Receipt:
 KEY = Terminal("owner-a", "scope-a", "session-a", "run-a", 7)
 
 
+def receipt_digest(receipt):
+    fields = (astuple(receipt.terminal), receipt.kind.value, receipt.reference,
+              receipt.validation, receipt.issuer, receipt.subject)
+    return sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
+
+
 def fixture(kind, ref, issuer, subject):
-    digest = sha256(f"{ref}/{subject}".encode()).hexdigest()
-    return Receipt(KEY, kind, ref, digest, "verified", issuer, subject)
+    receipt = Receipt(KEY, kind, ref, "", "verified", issuer, subject)
+    return replace(receipt, digest=receipt_digest(receipt))
 
 
 # The tuples stand in for independently resolved records in the future service.
@@ -69,6 +80,40 @@ def check_proposals(proposals, sources):
             raise ValueError("unexpected, repeated or mislabeled admission")
     if expected:
         raise ValueError("missing admission")
+
+
+@dataclass(frozen=True)
+class LateApproval:
+    receipt: Receipt
+    finding_digest: str
+
+
+def check_corrected_failure(proposals, approval, retained):
+    """Resolve the approved finding from a separate synthetic journal snapshot."""
+    receipt = approval.receipt
+    key = (receipt.terminal, receipt.subject)
+    finding = retained.get(key)
+    if (receipt.kind is not Proof.CORRECTION or receipt.validation != "verified"
+            or receipt.digest != receipt_digest(receipt)
+            or finding is None or finding.kind is not Proof.FAILURE
+            or finding.validation != "verified"
+            or (finding.terminal, finding.reference) != key
+            or finding.digest != receipt_digest(finding)
+            or finding.digest != approval.finding_digest):
+        raise ValueError("approved failure unavailable or changed")
+    check_proposals(proposals, [(finding, "FAILURE"), (receipt, None)])
+
+
+def check_without_receipt(state, disposition, proposals):
+    """Audit the decision and the absence of admissions before proof arrives."""
+    expected = {
+        "unknown": Disposition.DEFER,
+        "ack": Disposition.REJECT,
+        "timeout": Disposition.REJECT,
+    }[state]
+    if disposition is not expected:
+        raise ValueError("wrong disposition for operational state")
+    check_proposals(proposals, [])
 
 
 class EvidenceContract(unittest.TestCase):
@@ -100,16 +145,61 @@ class EvidenceContract(unittest.TestCase):
         failure, approval = SOURCES[2:]
         first = Proposal((KEY, "receipt-c"), failure[0], "FAILURE")
         correction = Proposal((KEY, "approval-d"), approval[0], None)
-        self.assertEqual(correction.source.subject, first.source.reference)
-        check_proposals([first, correction], [failure, approval])
+        binding = LateApproval(approval[0], failure[0].digest)
+        retained = {first.key: first.source}
+        check_corrected_failure([first, correction], binding, retained)
         with self.assertRaises(ValueError):
-            check_proposals([correction], [failure, approval])
+            check_corrected_failure([correction], binding, retained)
+
+    def test_matching_proposals_cannot_replace_retained_evidence(self):
+        finding, approval = (source for source, _ in SOURCES[2:])
+        binding = LateApproval(approval, finding.digest)
+        key = (KEY, finding.reference)
+        correction = Proposal((KEY, approval.reference), approval, None)
+        stale = replace(KEY, revision=KEY.revision - 1)
+        cases = {
+            "missing": {},
+            "other revision": {(stale, finding.reference): replace(finding, terminal=stale)},
+            "wrong terminal returned": {key: replace(finding, terminal=stale)},
+            "withdrawn": {key: replace(finding, validation="withdrawn")},
+            "other reference": {key: replace(finding, reference="receipt-x")},
+            "changed issuer with original digest": {key: replace(finding, issuer="other")},
+            "changed issuer with new digest": {
+                key: fixture(finding.kind, finding.reference, "other", finding.subject)
+            },
+            "changed content": {key: fixture(Proof.FAILURE, finding.reference,
+                                             finding.issuer, "attempt-x")},
+        }
+        for case, retained in cases.items():
+            # Even a proposal matching the substituted record cannot change the approval.
+            first = Proposal(key, retained.get(key, finding), "FAILURE")
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check_corrected_failure([first, correction], binding, retained)
 
     def test_operational_states_are_never_receipt_types(self):
         for state in ("ack", "failed", "timeout", "unknown", "cancelled",
                       "already-satisfied", "unapproved-correction", "log-error"):
             with self.subTest(state=state), self.assertRaises(ValueError):
                 Proof(state)
+
+    def test_unknown_defers_admission_until_reconciliation(self):
+        for state in ("ack", "timeout"):
+            with self.subTest(state=state):
+                check_without_receipt(state, Disposition.REJECT, [])
+                with self.assertRaises(ValueError):
+                    check_without_receipt(state, Disposition.DEFER, [])
+
+        check_without_receipt("unknown", Disposition.DEFER, [])
+        with self.assertRaises(ValueError):
+            check_without_receipt("unknown", Disposition.REJECT, [])
+
+        # The same terminal can reconcile to either verified outcome.
+        for receipt, label in (SOURCES[0], SOURCES[2]):
+            with self.subTest(outcome=label):
+                row = Proposal((KEY, receipt.reference), receipt, label)
+                with self.assertRaises(ValueError):
+                    check_without_receipt("unknown", Disposition.DEFER, [row])
+                check_proposals([row], [(receipt, label)])
 
 
 def check_usage(events, limit):

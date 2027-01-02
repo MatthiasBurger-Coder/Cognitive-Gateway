@@ -203,8 +203,9 @@ architecture clarified that each generation needs separate authority.
 
 Consensus favors existing CG plus a deferred proposal port. The lead concurs.
 No dissent on the bounded decision. Agent reviews supply no independent human
-sign-off. **Downstream readiness BLOCKED** pending maintainer review of ADR-030,
-key-user acceptance of proposal and no-change behavior, and owner confirmation
+sign-off. The maintainer accepted [ADR-030 for session reflection](adr/ADR-030-artifact-evolution.md#session-reflection-decision)
+on 2027-01-02. **Downstream readiness BLOCKED** pending key-user
+acceptance of proposal and no-change behavior and owner confirmation
 of #451 source eligibility, #452 scope and #453 draft identity. Start those
 reviews first. Gate #454–455 on that foundation, #457 on #456 and explicit
 TSW admission, #458 on comparable receipts and #459 on independent review.

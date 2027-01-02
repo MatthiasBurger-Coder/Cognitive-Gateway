@@ -5,6 +5,29 @@ use std::{env, path::Path, process::ExitCode};
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
+    #[cfg(target_os = "linux")]
+    if let Some(flag @ ("--observe-ci" | "--notify-ci")) = first.as_deref().and_then(|v| v.to_str())
+    {
+        let (Some(path), None) = (args.next(), args.next()) else {
+            eprintln!("usage: cg-verify-development {flag} ABSOLUTE_PRIVATE_WATCH");
+            return ExitCode::from(2);
+        };
+        let report = if flag == "--notify-ci" {
+            gateway_daemon::development::notify_ci(Path::new(&path))
+        } else {
+            gateway_daemon::development::observe_ci(Path::new(&path))
+        };
+        return match report {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{}", error.code());
+                ExitCode::from(2)
+            }
+        };
+    }
     if let Some(flag @ ("--explain" | "--export-decision")) =
         first.as_deref().and_then(|v| v.to_str())
     {

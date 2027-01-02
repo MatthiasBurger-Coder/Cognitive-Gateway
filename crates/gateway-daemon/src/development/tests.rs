@@ -39,7 +39,7 @@ pub(crate) fn assignment() -> Assignment {
     }
 }
 
-struct Api(Value);
+pub(super) struct Api(pub(super) Value);
 impl GitHubReader for Api {
     fn get(&self, url: &str) -> std::result::Result<Vec<u8>, Failure> {
         let path = url.strip_prefix("https://api.github.com/").unwrap();
@@ -47,10 +47,10 @@ impl GitHubReader for Api {
         Ok(serde_json::to_vec(self.0.get(key).unwrap()).unwrap())
     }
 }
-const RUN: &str = "actions/workflows/14/runs?event=pull_request&head_sha=2222222222222222222222222222222222222222&per_page=1";
+pub(super) const RUN: &str = "actions/workflows/14/runs?event=pull_request&head_sha=2222222222222222222222222222222222222222&per_page=1";
 const JOBS: &str = "actions/runs/15/attempts/2/jobs?per_page=100";
 
-fn api(t: &Assignment) -> Api {
+pub(super) fn api(t: &Assignment) -> Api {
     let jobs: Vec<_> = t
         .jobs
         .iter()

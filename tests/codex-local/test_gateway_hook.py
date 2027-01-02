@@ -497,7 +497,7 @@ class GatewayHookTests(unittest.TestCase):
             hook.handle(event)
             first = json.loads(output.call_args.args[0])
             self.assertEqual(first["systemMessage"],
-                             "CG | Task analysis unavailable. Verification history included.")
+                             "CG | Task analysis unavailable. Fact lookup unknown. Verification history included.")
             hook.handle(event)
             self.assertNotIn("systemMessage", json.loads(output.call_args.args[0]))
             worker.assert_called_once()
@@ -518,9 +518,25 @@ class GatewayHookTests(unittest.TestCase):
         ):
             hook.handle(dict(self.event, prompt="Private request"))
             result = json.loads(output.call_args.args[0])
-            self.assertEqual(result["systemMessage"], "CG | Task validated. "
+            self.assertEqual(result["systemMessage"], "CG | Task validated. Fact lookup unknown. "
                              "CG verification history unavailable. Ordinary work can continue.")
             self.assertIn("private", result["hookSpecificOutput"]["additionalContext"])
+
+    def test_worker_cannot_claim_a_completed_fact_lookup(self):
+        for status in ("no_match", "hit"):
+            envelope = dict(version="1.0", outcome=dict(status=status, reason="untrusted"))
+            section = hook.project_ir(envelope, None, "private", None, [], {}, {})
+            self.assertEqual(section, hook.delivery_outcome("rejected", "invalid_input"))
+            with (patch.dict(os.environ, CG_CODEX_SUMMARY="1"),
+                  patch.object(hook, "prompt_context", return_value=hook.PromptContext(None, section, True)),
+                  patch.object(hook, "observe_dashboard", return_value="abcdef012345") as observe,
+                  patch.object(hook, "suggest_verification", return_value=None),
+                  patch("builtins.print") as output):
+                hook.handle(dict(self.event, prompt="Private request"))
+                result = json.loads(output.call_args.args[0])
+                self.assertEqual(result["systemMessage"],
+                                 "CG | Task rejected. Turn abcdef012345. Fact lookup unknown.")
+                self.assertEqual(observe.call_args.args[1], ["submitted", "rejected"])
 
     def test_history_deadline_preserves_outline_and_standalone_timeouts(self):
         with (

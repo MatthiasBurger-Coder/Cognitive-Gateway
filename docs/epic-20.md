@@ -85,6 +85,79 @@ no status. Hiding the summary does not disable explicit event collection.
 Unset `CG_DASHBOARD_DIR` in clients and stop the process to roll back.
 Retire private files under the operator's retention policy.
 
+## Installed summary check · #629
+
+Start the trusted interactive Codex 0.180.0 terminal with
+`codex --no-daemon --no-alt-screen` and the existing all-ordinary enrollment.
+The hook supplies its visible status through `systemMessage`. Leave
+`CG_CODEX_SUMMARY` unset to show it or set it to `0` before launching
+to hide the participation summary. The noninteractive `codex exec`
+and `exec --json` probes did not display this message. Model context alone
+cannot establish visibility.
+
+The ordinary hook reports `Fact lookup unknown.` alongside task analysis.
+Its worker supplies no bound fact lookup receipt. A validated task, empty
+verification history or a worker outage cannot confirm an empty search.
+The monitor therefore keeps the hook's task stage. Only a separate pilot
+or receipt source can record a hit or confirmed no-match. The
+[managed Codex pilot](turn-consultation.md#codex-terminal-summary-629)
+shows `Lookup complete. No match.` for a validated empty response and
+stops on denial or required lookup failure.
+
+The [terminal probe](../tests/scripts/probe-codex-summary.py) runs on native
+merged-/usr Linux with Bubblewrap, GNU Screen and a reviewed native Codex
+binary at `CODEX_BIN`. It reuses the [isolated hook fixture](codex-gateway-hook.md#native-installed-client-denial-probe).
+Use a reviewed checkout. Only the two fixture hooks receive temporary
+trust. All requests stay on loopback. Screen captures and synthetic inputs
+live only in the temporary filesystem.
+
+```sh
+bwrap --unshare-net --die-with-parent --clearenv \
+  --setenv PATH /usr/bin:/bin --setenv HOME /fixture --tmpfs /fixture \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+  --symlink usr/lib64 /lib64 --ro-bind /etc/passwd /etc/passwd \
+  --ro-bind /etc/group /etc/group --proc /proc --dev /dev --tmpfs /tmp \
+  --ro-bind "$PWD" /repo --ro-bind "$CODEX_BIN" /codex --chdir /repo \
+  python3 -IB tests/scripts/probe-codex-summary.py /codex
+```
+
+At `4ddaaa6` the real terminal showed the following counts at completion.
+The loopback receiver checked the exact original input once per turn
+request and the absence of the summary from model input. The counts
+exclude the client's automatic title requests.
+
+| Case | Visible notices | Advisory worker launches | Turn requests |
+| --- | ---: | ---: | ---: |
+| Validated fixture task | 1 | 2 | 1 |
+| Clarification requested | 1 | 1 | 1 |
+| Service unavailable | 1 | 1 | 1 |
+| Display disabled | 0 | 1 | 1 |
+| Changed workspace binding | 0 | 0 | 1 |
+| No all-ordinary permission | 0 | 0 | 1 |
+| HTTP 503 then retry | 1 | 1 | 2 |
+| Local MCP inventory continuation | 1 | 1 | 2 |
+
+The [validated example](../tests/fixtures/ordinary-prompt-v1/validated.json)
+uses a synthetic advisory worker. It handles one `prompt.describe` and
+one `prompt.verify-delivery`, checking that the same example and input
+return. The clarification case returns `ambiguous_target`. Other worker
+launches fail intentionally. The probe checks the expected marker in
+model context and keeps the example target and clarification reason off
+the terminal.
+
+Each temporary workspace gets its own private live view. The probe reads
+the dashboard snapshot and matches each visible status and 12-character
+turn reference to the hook events. Hiding the notice preserved both
+context and monitor status. Neither unenrolled case produced events.
+Each visible notice included the unknown lookup status. No notice or
+lookup label appeared in the model input.
+
+These observations cover the interactive display and local monitor
+projection. They do not qualify domain validation, model inference,
+approved suggestions, confirmed no-match, mandatory policy handling,
+browser rendering or a production grant. The final screen does not
+measure transient redraws.
+
 ## Evidence handoff
 
 The operator supplies private regular JSON files (0600) in each directory

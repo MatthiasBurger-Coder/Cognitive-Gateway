@@ -150,6 +150,19 @@ impl Drop for CancelOnDrop {
         self.0.cancel();
     }
 }
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct InFlight {
+    id: Value,
+    correlation: String,
+    context: RequestContext,
+    cancel_on_exit: CancelOnDrop,
+    rx: mpsc::Receiver<(Server, Option<Value>)>,
+    started: Instant,
+    delivery: method_log::Span,
+    write_timeout: Duration,
+}
+
 impl Server {
     pub fn with_limits(mut self, limits: RuntimeLimits) -> Result<Self, TransportError> {
         limits.validate()?;
@@ -248,7 +261,6 @@ impl Server {
             if sequence > self.limits.requests as u64 {
                 return Err(TransportError::Limit);
             }
-            static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let request = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let correlation = format!(
                 "cg-{}-{}-{}",
@@ -293,8 +305,7 @@ impl Server {
                 correlation.clone(),
                 started + Duration::from_millis(self.limits.request_timeout_ms),
             );
-            let _cancel_on_exit = CancelOnDrop(context.clone());
-            let mut rejected_ids = BTreeSet::new();
+            let cancel_on_exit = CancelOnDrop(context.clone());
             let mut worker = std::mem::replace(self, Server::new(self.binding.clone()));
             // Preserve configuration for the observer; worker alone owns application state.
             self.limits = worker.limits.clone();
@@ -312,56 +323,80 @@ impl Server {
                     let _ = tx.send((worker, response));
                 })
                 .map_err(|_| TransportError::Io)?;
-            loop {
-                match rx.recv_timeout(
-                    Duration::from_millis(1)
-                        .min(context.deadline.saturating_duration_since(Instant::now())),
-                ) {
-                    Ok((worker, response)) => {
-                        let metrics = self.metrics.clone();
-                        *self = worker;
-                        self.metrics = metrics;
-                        self.seen.extend(rejected_ids);
-                        if let Err(error) = context.check() {
-                            let code = self.interruption(&context, error);
-                            self.emit(
-                                transport,
-                                diagnostic(id, code, &correlation),
-                                write_timeout,
-                                &correlation,
-                                (started, delivery),
-                            )?;
-                            self.phase = Phase::Closed;
-                        } else if let Some(response) = response {
-                            self.emit(
-                                transport,
-                                response,
-                                write_timeout,
-                                &correlation,
-                                (started, delivery),
-                            )?;
-                        }
-                        break;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        context.cancel();
+            sequence = self.observe_worker(
+                transport,
+                sequence,
+                InFlight {
+                    id,
+                    correlation,
+                    context,
+                    cancel_on_exit,
+                    rx,
+                    started,
+                    delivery,
+                    write_timeout,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn observe_worker(
+        &mut self,
+        transport: &mut impl Transport,
+        mut sequence: u64,
+        request: InFlight,
+    ) -> Result<u64, TransportError> {
+        let InFlight {
+            id,
+            correlation,
+            started,
+            write_timeout,
+            ..
+        } = request;
+        // On early errors disconnect the receiver and cancel the worker
+        // before dropping the delivery span, which can log an outcome.
+        let delivery = request.delivery;
+        let context = request.context;
+        let _cancel_on_exit = request.cancel_on_exit;
+        let mut rejected_ids = BTreeSet::new();
+        let rx = request.rx;
+        loop {
+            match rx.recv_timeout(
+                Duration::from_millis(1)
+                    .min(context.deadline.saturating_duration_since(Instant::now())),
+            ) {
+                Ok((worker, response)) => {
+                    let metrics = self.metrics.clone();
+                    *self = worker;
+                    self.metrics = metrics;
+                    self.seen.extend(rejected_ids);
+                    if let Err(error) = context.check() {
+                        let code = self.interruption(&context, error);
                         self.emit(
                             transport,
-                            diagnostic(id, "CG_INTERNAL_ERROR", &correlation),
+                            diagnostic(id, code, &correlation),
                             write_timeout,
                             &correlation,
                             (started, delivery),
                         )?;
                         self.phase = Phase::Closed;
-                        break;
+                    } else if let Some(response) = response {
+                        self.emit(
+                            transport,
+                            response,
+                            write_timeout,
+                            &correlation,
+                            (started, delivery),
+                        )?;
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    break;
                 }
-                if let Err(error) = context.check() {
-                    let code = self.interruption(&context, error);
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    context.cancel();
                     self.emit(
                         transport,
-                        diagnostic(id, code, &correlation),
+                        diagnostic(id, "CG_INTERNAL_ERROR", &correlation),
                         write_timeout,
                         &correlation,
                         (started, delivery),
@@ -369,92 +404,100 @@ impl Server {
                     self.phase = Phase::Closed;
                     break;
                 }
-                match transport.receive(
-                    Duration::from_millis(2)
-                        .min(context.deadline.saturating_duration_since(Instant::now())),
-                ) {
-                    Ok(Some(frame)) => {
-                        sequence += 1;
-                        if sequence > self.limits.requests as u64 {
-                            return Err(TransportError::Limit);
-                        }
-                        if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Err(error) = context.check() {
+                let code = self.interruption(&context, error);
+                self.emit(
+                    transport,
+                    diagnostic(id, code, &correlation),
+                    write_timeout,
+                    &correlation,
+                    (started, delivery),
+                )?;
+                self.phase = Phase::Closed;
+                break;
+            }
+            match transport.receive(
+                Duration::from_millis(2)
+                    .min(context.deadline.saturating_duration_since(Instant::now())),
+            ) {
+                Ok(Some(frame)) => {
+                    sequence += 1;
+                    if sequence > self.limits.requests as u64 {
+                        return Err(TransportError::Limit);
+                    }
+                    if frame.len().saturating_add(1) > self.limits.inbound_bytes() {
+                        context.cancel();
+                        return Err(TransportError::Limit);
+                    }
+                    let value = decode::decode(&frame)
+                        .ok()
+                        .filter(security::credential_free);
+                    if let Some(value) = value {
+                        if value["jsonrpc"] == "2.0"
+                            && value["method"] == "notifications/cancelled"
+                            && value.get("id").is_none()
+                            && params_object(
+                                &value,
+                                &["jsonrpc", "method", "params"],
+                                &["jsonrpc", "method", "params"],
+                            )
+                            && params_object(
+                                &value["params"],
+                                &["requestId", "reason"],
+                                &["requestId"],
+                            )
+                            && value["params"].get("reason").is_none_or(Value::is_string)
+                            && value["params"]["requestId"] == id
+                        {
                             context.cancel();
-                            return Err(TransportError::Limit);
+                            self.metrics.cancelled += 1;
+                            self.emit(
+                                transport,
+                                diagnostic(id, "CG_CANCELLED", &correlation),
+                                write_timeout,
+                                &correlation,
+                                (started, delivery),
+                            )?;
+                            self.phase = Phase::Closed;
+                            break;
                         }
-                        let value = decode::decode(&frame)
-                            .ok()
-                            .filter(security::credential_free);
-                        if let Some(value) = value {
-                            if value["jsonrpc"] == "2.0"
-                                && value["method"] == "notifications/cancelled"
-                                && value.get("id").is_none()
-                                && params_object(
-                                    &value,
-                                    &["jsonrpc", "method", "params"],
-                                    &["jsonrpc", "method", "params"],
-                                )
-                                && params_object(
-                                    &value["params"],
-                                    &["requestId", "reason"],
-                                    &["requestId"],
-                                )
-                                && value["params"].get("reason").is_none_or(Value::is_string)
-                                && value["params"]["requestId"] == id
-                            {
-                                context.cancel();
-                                self.metrics.cancelled += 1;
-                                self.emit(
-                                    transport,
-                                    diagnostic(id, "CG_CANCELLED", &correlation),
-                                    write_timeout,
-                                    &correlation,
-                                    (started, delivery),
-                                )?;
-                                self.phase = Phase::Closed;
-                                break;
-                            }
-                            if let Some(other_id) = value.get("id").filter(|id| request_id(id)) {
-                                rejected_ids.insert(other_id.to_string());
-                                self.metrics.rejected += 1;
-                                let busy =
-                                    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let busy_correlation = format!("{correlation}-busy-{busy}");
-                                let rejected = if method_observation_allowed(&value) {
-                                    self.method_log.request(busy)
-                                } else {
-                                    method_log::Trace::default().enter(Operation::Delivery)
-                                };
-                                self.emit(
-                                    transport,
-                                    diagnostic(
-                                        other_id.clone(),
-                                        "CG_OVERLOADED",
-                                        &busy_correlation,
-                                    ),
-                                    write_timeout,
-                                    &busy_correlation,
-                                    (Instant::now(), rejected),
-                                )?;
-                            }
+                        if let Some(other_id) = value.get("id").filter(|id| request_id(id)) {
+                            rejected_ids.insert(other_id.to_string());
+                            self.metrics.rejected += 1;
+                            let busy = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let busy_correlation = format!("{correlation}-busy-{busy}");
+                            let rejected = if method_observation_allowed(&value) {
+                                self.method_log.request(busy)
+                            } else {
+                                method_log::Trace::default().enter(Operation::Delivery)
+                            };
+                            self.emit(
+                                transport,
+                                diagnostic(other_id.clone(), "CG_OVERLOADED", &busy_correlation),
+                                write_timeout,
+                                &busy_correlation,
+                                (Instant::now(), rejected),
+                            )?;
                         }
                     }
-                    Ok(None) => {
-                        context.cancel();
-                        delivery.finish(Outcome::Transport);
-                        self.phase = Phase::Closed;
-                        break;
-                    }
-                    Err(TransportError::Timeout) => {}
-                    Err(error) => {
-                        context.cancel();
-                        delivery.finish(Outcome::Transport);
-                        return Err(error);
-                    }
+                }
+                Ok(None) => {
+                    context.cancel();
+                    delivery.finish(Outcome::Transport);
+                    self.phase = Phase::Closed;
+                    break;
+                }
+                Err(TransportError::Timeout) => {}
+                Err(error) => {
+                    context.cancel();
+                    delivery.finish(Outcome::Transport);
+                    return Err(error);
                 }
             }
         }
-        Ok(())
+        Ok(sequence)
     }
 }
 

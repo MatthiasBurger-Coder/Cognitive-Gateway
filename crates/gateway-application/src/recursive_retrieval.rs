@@ -38,6 +38,8 @@ pub enum RecursiveStop {
     NoRefinement,
     AdapterFailure,
     EvidenceUnavailable,
+    /// Retained evidence blocks coverage. Refinement cannot clear it.
+    EvidenceBlocked,
     RefinementFailure,
     TerminalBatch,
 }
@@ -304,6 +306,21 @@ pub fn retrieve_until_sufficient(
                 usage,
                 rounds,
                 RecursiveStop::BudgetExhausted,
+            ));
+        }
+        if assessment
+            .findings
+            .iter()
+            .any(|finding| finding.blocks_coverage())
+        {
+            trace.stop = Some(RecursiveStop::EvidenceBlocked);
+            rounds.push(trace);
+            return Ok(finish(
+                retained,
+                assessment,
+                usage,
+                rounds,
+                RecursiveStop::EvidenceBlocked,
             ));
         }
         if matches!(
@@ -631,6 +648,150 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn blocked_quality_stops_before_refinement_and_survives_budget_exhaustion() {
+        struct Blocked(Spy, SufficiencyFinding);
+        impl KnowledgeRetrievalPort for Blocked {
+            fn retrieve(
+                &self,
+                plan: &RetrievalPlan,
+                round: RetrievalRound,
+                previous: &BudgetUsage,
+            ) -> Result<RetrievalBatch, RetrievalError> {
+                let mut input = self.0.retrieve(plan, round, previous)?.input().clone();
+                let fragment = &mut input.results[0].fragment;
+                fragment.quality = match self.1 {
+                    SufficiencyFinding::Stale => QualityMetadata::new(
+                        TrustClass::RetrievedContent,
+                        SensitivityClass::Public,
+                        Confidence::Unknown,
+                        FreshnessStatus::Stale,
+                        Uncertainty::None,
+                    ),
+                    SufficiencyFinding::Untrusted => QualityMetadata::new(
+                        TrustClass::RetrievedContent,
+                        SensitivityClass::Public,
+                        Confidence::Unknown,
+                        FreshnessStatus::Fresh,
+                        Uncertainty::Unknown,
+                    ),
+                    _ => fragment.quality.with_conflict(ConflictStatus::Unresolved),
+                };
+                RetrievalBatch::new(input, plan)
+            }
+        }
+        for expected in [
+            SufficiencyFinding::Stale,
+            SufficiencyFinding::Untrusted,
+            SufficiencyFinding::Conflicting,
+        ] {
+            for rounds in [1, 3] {
+                let port = Blocked(
+                    Spy {
+                        calls: Cell::new(0),
+                        duplicate: false,
+                    },
+                    expected,
+                );
+                let outcome = retrieve_until_sufficient(
+                    &plan(rounds, 100),
+                    usage(),
+                    &port,
+                    &Validator,
+                    Some(&Refiner { repeated: false }),
+                    3,
+                )
+                .unwrap();
+                assert_eq!(port.0.calls.get(), 1);
+                assert!(outcome.rounds[0].next_queries.is_none());
+                if expected == SufficiencyFinding::Stale {
+                    // The fresh-only batch contract rejects stale data before assessment.
+                    assert_eq!(outcome.stop, RecursiveStop::AdapterFailure);
+                    assert_eq!(outcome.rounds[0].error, Some(RetrievalError::InvalidResult));
+                    assert!(outcome.assessment.accepted.is_empty());
+                    continue;
+                }
+                assert!(outcome.assessment.findings.contains(&expected));
+                let primary = match (rounds, expected) {
+                    (1, SufficiencyFinding::Untrusted) => SufficiencyFinding::BudgetExhausted,
+                    _ => expected,
+                };
+                assert_eq!(outcome.assessment.state, primary);
+                assert_eq!(outcome.assessment.rejected.len(), 1);
+                assert_eq!(outcome.usage.tokens, 10);
+                if rounds == 1 {
+                    assert_eq!(outcome.stop, RecursiveStop::BudgetExhausted);
+                    assert!(
+                        outcome
+                            .assessment
+                            .findings
+                            .contains(&SufficiencyFinding::BudgetExhausted)
+                    );
+                } else {
+                    assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
+                }
+            }
+        }
+    }
+    #[test]
+    fn contaminated_evidence_cannot_be_repaired_by_refining_the_query() {
+        struct Contaminated;
+        impl RetrievalEvidencePort for Contaminated {
+            fn validate(&self, result: &RetrievalResult) -> Result<EvidenceReview, RetrievalError> {
+                let mut review = Validator.validate(result)?;
+                review.contaminated = true;
+                Ok(review)
+            }
+        }
+        let spy = Spy {
+            calls: Cell::new(0),
+            duplicate: false,
+        };
+        let outcome = retrieve_until_sufficient(
+            &plan(3, 100),
+            usage(),
+            &spy,
+            &Contaminated,
+            Some(&Refiner { repeated: false }),
+            3,
+        )
+        .unwrap();
+        assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
+        assert_eq!(outcome.assessment.state, SufficiencyFinding::Contaminated);
+        assert!(outcome.assessment.accepted.is_empty());
+        assert_eq!(spy.calls.get(), 1);
+    }
+
+    #[test]
+    fn fixed_control_and_incremental_arm_share_the_first_round() {
+        let plan = plan(3, 100);
+        let spy = Spy {
+            calls: Cell::new(0),
+            duplicate: false,
+        };
+        let fixed = retrieve_until_sufficient(&plan, usage(), &spy, &Validator, None, 1).unwrap();
+        assert_eq!(fixed.stop, RecursiveStop::NoRefinement);
+        let expanded = retrieve_until_sufficient(
+            &plan,
+            usage(),
+            &spy,
+            &Validator,
+            Some(&Refiner { repeated: false }),
+            1,
+        )
+        .unwrap();
+        assert_eq!(fixed.assessment, expanded.rounds[0].assessment);
+        assert_eq!(fixed.usage, expanded.rounds[0].usage);
+        assert_eq!(expanded.stop, RecursiveStop::Sufficient);
+        assert_eq!(expanded.usage.tokens - fixed.usage.tokens, 10);
+        let mut exhausted = expanded.usage;
+        exhausted.rounds = 3;
+        let stopped =
+            retrieve_until_sufficient(&plan, exhausted, &spy, &Validator, None, 1).unwrap();
+        assert_eq!(stopped.stop, RecursiveStop::BudgetExhausted);
+        assert_eq!(spy.calls.get(), 3);
+    }
+
     #[test]
     fn two_rounds_satisfy_without_resetting_usage_or_scope() {
         let spy = Spy {
