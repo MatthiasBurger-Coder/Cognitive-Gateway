@@ -6,6 +6,7 @@ pub mod runtime;
 mod telemetry;
 pub mod transport;
 pub use runtime::RuntimeLimits;
+pub use telemetry::DiagnosticFormat;
 
 use gateway_application::codex::{CodexApplicationPort, CodexFacade};
 use gateway_application::{
@@ -582,6 +583,11 @@ impl Server {
         let mut error = rpc_error(id, -32001, "Resource unavailable");
         error["error"]["data"] = contracts::failure("CG_SCOPE_DENIED")["diagnostics"][0].clone();
         error
+    }
+
+    /// Select only the stderr diagnostic projection after configuring method traces.
+    pub fn set_diagnostic_format(&mut self, format: DiagnosticFormat) {
+        self.method_log.format = format;
     }
 
     pub fn serve(

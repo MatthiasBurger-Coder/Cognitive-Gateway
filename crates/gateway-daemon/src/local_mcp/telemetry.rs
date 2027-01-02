@@ -5,6 +5,14 @@ use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum DiagnosticFormat {
+    #[default]
+    Legacy,
+    JsonV1,
+    ConsoleV1,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Severity {
@@ -159,8 +167,27 @@ impl Diagnostic {
         }
     }
 
-    pub(super) fn stderr(&self) -> serde_json::Result<Vec<u8>> {
-        serde_json::to_vec(&self.legacy)
+    pub(super) fn stderr(&self, format: DiagnosticFormat) -> serde_json::Result<Vec<u8>> {
+        match format {
+            DiagnosticFormat::Legacy => serde_json::to_vec(&self.legacy),
+            DiagnosticFormat::JsonV1 => serde_json::to_vec(self),
+            DiagnosticFormat::ConsoleV1 => {
+                let fields = serde_json::to_value(self)?;
+                let fields = fields.as_object().ok_or_else(|| {
+                    <serde_json::Error as serde::ser::Error>::custom("invalid diagnostic shape")
+                })?;
+                let mut line = Vec::new();
+                for (key, value) in fields {
+                    if !line.is_empty() {
+                        line.push(b' ');
+                    }
+                    line.extend_from_slice(key.as_bytes());
+                    line.push(b'=');
+                    serde_json::to_writer(&mut line, value)?;
+                }
+                Ok(line)
+            }
+        }
     }
 }
 
@@ -228,7 +255,7 @@ mod tests {
             &response,
         )
         .unwrap();
-        let stderr: Value = serde_json::from_slice(&diagnostic.stderr().unwrap()).unwrap();
+        let stderr: Value = serde_json::from_slice(&diagnostic.stderr(DiagnosticFormat::Legacy).unwrap()).unwrap();
         assert_eq!(
             stderr,
             json!({"event":"local_call_finished","correlation_id":"cg-1-2-3-busy-4",
@@ -240,7 +267,7 @@ mod tests {
         );
         let closed = Diagnostic::closed(TransportError::Timeout);
         assert_eq!(
-            serde_json::from_slice::<Value>(&closed.stderr().unwrap()).unwrap(),
+            serde_json::from_slice::<Value>(&closed.stderr(DiagnosticFormat::Legacy).unwrap()).unwrap(),
             json!({"event":"local_transport_closed","code":"CG_TRANSPORT_TIMEOUT","failure_class":"transport"})
         );
         for raw in [

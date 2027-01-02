@@ -1,6 +1,6 @@
 //! One bounded diagnostic adapter. Only host-derived typed method events reach the mirror.
 use super::runtime::{FailureClass, failure_class};
-use super::telemetry::Diagnostic;
+use super::telemetry::{Diagnostic, DiagnosticFormat};
 use super::transport::TransportError;
 use gateway_application::observation::{
     Event, ObservabilityPort, ObservationContext, Operation, Outcome,
@@ -24,12 +24,13 @@ const DRAIN: Duration = Duration::from_millis(50);
 enum Record {
     Method(Event),
     TransportClosed,
-    Diagnostic(Diagnostic),
+    Diagnostic(Diagnostic, DiagnosticFormat),
     Drain(mpsc::Sender<()>),
 }
 
 #[derive(Clone, Default)]
 pub(super) struct MethodLog {
+    pub(super) format: DiagnosticFormat,
     tx: Option<mpsc::SyncSender<Record>>,
     dropped: Arc<AtomicU64>,
     context: Option<ObservationContext>,
@@ -81,16 +82,18 @@ impl MethodLog {
     }
     pub(super) fn diagnostic(&self, record: Option<Diagnostic>) {
         if let Some(record) = record {
-            self.enqueue(Record::Diagnostic(record));
+            self.enqueue(Record::Diagnostic(record, self.format));
         } else {
             self.dropped.fetch_add(1, Relaxed);
         }
     }
     pub(super) fn transport_failure(&self, error: TransportError) {
-        self.enqueue(Record::Diagnostic(Diagnostic::closed(error)))
+        self.enqueue(Record::Diagnostic(Diagnostic::closed(error), self.format))
     }
     pub(super) fn transport_closed(&self) {
-        self.enqueue(Record::TransportClosed);
+        if self.format == DiagnosticFormat::Legacy {
+            self.enqueue(Record::TransportClosed);
+        }
     }
     pub(super) fn flush(&self) {
         let (tx, rx) = mpsc::channel();
@@ -142,7 +145,7 @@ fn drain(
                 continue;
             }
             Record::TransportClosed => (Ok(b"Local MCP transport terminated.".to_vec()), false),
-            Record::Diagnostic(value) => (value.stderr(), false),
+            Record::Diagnostic(value, format) => (value.stderr(format), false),
             Record::Method(event) => (serde_json::to_vec(&event), true),
         };
         let Ok(mut line) = line else {

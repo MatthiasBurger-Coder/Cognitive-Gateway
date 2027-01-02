@@ -130,7 +130,7 @@ a fixed panic diagnostic hook so panic messages cannot echo sensitive host data.
 
 The local queue uses a private [version 1 diagnostic](../crates/gateway-daemon/src/local_mcp/telemetry.rs).
 Its fields include `schema_version`, `severity` and an optional
-`diagnostic_code`. The stderr projection retains only the original fields
+`diagnostic_code`. The default stderr projection retains only the original fields
 listed above. No new sink is enabled. Unknown codes become null. Diagnostics
 without an adapter-shaped correlation ID are dropped and counted. Policy
 and consent denials, invalid requests, timeouts and rate limits are warnings.
@@ -138,6 +138,15 @@ Other application and transport failures are errors. Successful completion
 is informational. Transport failure takes precedence over the attempted
 reply for delivery reporting. An error response never establishes a panic.
 These levels have no bearing on permissions, retry or outcome evidence.
+
+For an isolated development launch add `--diagnostic-format json-v1` for
+one JSON object per diagnostic or `--diagnostic-format console-v1` for
+the same scalar fields in space-separated `key=JSON` form. Both formats use
+the same bounded queue, final credential check and 50 ms flush deadline.
+Only legacy mode also prints a fixed transport termination line. The flag
+never enables method tracing or private mirroring. When separately enabled,
+method events retain their existing JSON format. Remove the flag to restore
+legacy stderr. Clients reading stdout need no changes.
 
 | Failure class | Examples |
 | --- | --- |
