@@ -175,6 +175,8 @@ try {
     await waitFor("document.getElementById('report').dataset.state==='limits'");
     assert.equal(requests.at(-1),null);
     assert.equal(await evaluate("document.getElementById('settings').rows.length"),9);
+    assert.equal(await evaluate("document.querySelectorAll('#limits thead th[scope=col]').length"),2);
+    assert.equal(await evaluate("document.querySelectorAll('#settings th[scope=row]').length"),9);
     assert(await evaluate("document.getElementById('limits').innerText.includes('8.192 Byte')"));
     await submit(bad);
     await waitFor(status+".includes(" + JSON.stringify(bad==="denyLimits"?"verweigert":"Kein gültiger") + ")");
