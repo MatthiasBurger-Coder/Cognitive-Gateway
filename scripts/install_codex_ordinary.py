@@ -1,6 +1,7 @@
 """Install an advisory-only overlay for a qualified project-local Qwen service."""
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -189,6 +190,19 @@ def _install(hook, args, options, directory, base, checks, conversation_focus, t
         write_private(enabled, json.dumps(marker).encode())
 
 
+def check_ready():
+    connection = http.client.HTTPConnection("127.0.0.1", 18093, timeout=3)
+    try:
+        connection.request("GET", "/ready")
+        response = connection.getresponse()
+        if response.status != 200 or json.loads(response.read(1024)) != {"status": "ready"}:
+            raise ValueError("model_unavailable")
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ValueError("model_unavailable") from None
+    finally:
+        connection.close()
+
+
 def renew(hook, args, options, now):
     """Called under the project lock. Never create or modify enrollment."""
     base = Path(options["--admission"])
@@ -219,6 +233,7 @@ def renew(hook, args, options, now):
     if (marker["admission_sha256"] != digest(source)
             or previous != profile(mapping, source, model, capture["captured_at"])):
         raise ValueError("confirmation_required")
+    check_ready()
     mapping["natural_language"] = profile(mapping, source, model, now)
     overlay = json.dumps(document).encode()
     check_protocol(hook, directory / "cg-prompt", args, options, overlay)
@@ -237,6 +252,94 @@ def renew(hook, args, options, now):
     return "renewed"
 
 
+RETRY = (60, 300, 900)
+ACTIONS = {
+    "model_unavailable": "Check the loopback service on port 18093.",
+    "publication_failed": "Check private storage and the cg-prompt protocol.",
+    "source_unavailable": "Restore both admitted source files and their permissions.",
+    "confirmation_required": "Review admission, source changes and the qualified registry before reinstalling.",
+}
+
+
+def evaluate(hook, args, options, now, report):
+    """Run under locked(). Return the next absolute wake-up time."""
+    directory = Path(options["--admission"]).parent / "ordinary"
+    anchor = directory / "enabled.json"
+    if not anchor.is_file():
+        return now + 3600
+    state = directory / "maintenance.json"
+    if state.is_symlink() or anchor.is_symlink():
+        raise ValueError("invalid_storage")
+    identity = digest(anchor.read_bytes())
+    incident = json.loads(state.read_bytes()) if state.exists() else {}
+    if incident.get("identity") != identity:
+        incident = {}
+    if incident and now < incident["next"]:
+        return incident["next"]
+    if incident and incident["attempts"] < len(RETRY):
+        # Consume the slot before execution to avoid replay following a crash.
+        incident["attempts"] += 1
+        incident["next"] = deadline(incident, now)
+        write_private(state, json.dumps(incident).encode())
+    try:
+        status = renew(hook, args, options, now)
+    except OSError:
+        reason = "publication_failed"
+    except hook["OPTIONAL_ERRORS"] as error:
+        reason = str(error)
+        if reason.startswith("cg-prompt protocol check failed"):
+            reason = "publication_failed"
+        if reason not in ACTIONS:
+            reason = "confirmation_required"
+    else:
+        if status in ("current", "renewed"):
+            state.unlink(missing_ok=True)
+        return now + 3600
+    warn = reason != incident.get("reason")
+    if warn:
+        transient = reason in ("publication_failed", "model_unavailable")
+        incident = dict(identity=identity, reason=reason, first=now,
+                        attempts=0 if transient else len(RETRY))
+    incident["next"] = deadline(incident, now)
+    write_private(state, json.dumps(incident).encode())
+    if warn:
+        try:
+            available = hook["installed_ordinary"](options, "") == directory
+        except hook["OPTIONAL_ERRORS"]:
+            available = False
+        delivery = "valid capture retained" if available else "canonical delivery withheld"
+        project = json.dumps(options["--project"][:80])
+        report(f"CG project {project} ordinary {reason}, {delivery}. {ACTIONS[reason]}")
+    return incident["next"]
+
+
+def deadline(incident, now):
+    for i, offset in enumerate(RETRY):
+        if i >= incident["attempts"] and incident["first"] + offset > now:
+            incident["attempts"] = i
+            return incident["first"] + offset
+    incident["attempts"] = len(RETRY)
+    return now + 3600
+
+
+def maintain():
+    hook = runpy.run_path(str(ROOT / "scripts/codex_gateway_hook.py"))
+    checks = runpy.run_path(str(Path(__file__).with_name("profile_renewal.py")))
+    while True:
+        now = int(time.time())
+        try:
+            _, args, options = hook["launcher"]()
+            directory = Path(options["--admission"]).parent / "ordinary"
+            with checks["locked"](directory):
+                wake = evaluate(hook, args, options, now, lambda msg: print(msg, flush=True))
+        except BlockingIOError:
+            wake = now + 60
+        except hook["OPTIONAL_ERRORS"]:
+            print("CG ordinary maintenance unavailable. Check launcher and private storage.", flush=True)
+            wake = now + 3600
+        time.sleep(max(1, wake - time.time()))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all-ordinary", action="store_true",
@@ -245,7 +348,14 @@ if __name__ == "__main__":
                         help="Enable all ordinary prompts and one-turn private artifact focus")
     parser.add_argument("--track-sources", action="store_true",
                         help="Require the admitted rules and process files to stay current")
+    parser.add_argument("--maintain", action="store_true",
+                        help="Check previously tracked enrollment at startup and hourly")
     args = parser.parse_args()
+    if vars(args).pop("maintain"):
+        if any(vars(args).values()):
+            parser.error("--maintain cannot install profiles")
+        maintain()
+        raise SystemExit
     if not (args.all_ordinary or args.conversation_focus):
         parser.error("choose --all-ordinary or --conversation-focus to enable local inference")
     install(**vars(args))

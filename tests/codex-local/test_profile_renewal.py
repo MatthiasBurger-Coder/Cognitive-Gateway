@@ -65,6 +65,7 @@ class Renewal(unittest.TestCase):
                                        return_value=(private / "cg", ["--admission", str(self.base)],
                                                      self.options)))
         self.enterContext(patch.object(installer, "check_protocol"))
+        self.ready = self.enterContext(patch.object(installer, "check_ready"))
         (self.root / "schemas").mkdir()
         (self.root / "schemas/artifact-inspection-output.schema.json").write_text("{}")
         write(self.base, dict(mappings=[self.mapping]))
@@ -315,6 +316,42 @@ class Renewal(unittest.TestCase):
             self.tick(expiry)
         self.assertEqual(self.tick(expiry), "disabled")
         self.assertFalse(anchor.exists())
+
+    def scheduled(self, now):
+        _, args, options = hook.launcher()
+        with patch("time.time", return_value=now), renewal.locked(self.directory):
+            return installer.evaluate(vars(hook), args, options, now, self.messages.append)
+
+    def test_retry_slots_survive_restart_and_stop_after_fifteen_minutes(self):
+        self.messages = []
+        first = self.enroll()
+        self.ready.side_effect = ValueError("model_unavailable")
+        for elapsed, next_check, count in [(0, 60, 1), (60, 300, 2), (180, 300, 2),
+                                           (300, 900, 3), (900, 4500, 4), (960, 4500, 4)]:
+            self.assertEqual(self.scheduled(first + elapsed), first + next_check)
+            self.assertEqual(self.ready.call_count, count)
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("canonical delivery withheld", self.messages[0])
+        self.assertIn("project", self.messages[0])
+        self.ready.side_effect = None
+        self.scheduled(first + 4500)
+        self.assertFalse((self.directory / "maintenance.json").exists())
+        self.ready.side_effect = ValueError("model_unavailable")
+        self.scheduled(first + 4500 + 30 * 86400)
+        self.assertEqual(len(self.messages), 2)
+
+    def test_retry_cannot_approve_changed_content(self):
+        self.messages = []
+        first = self.enroll()
+        self.ready.side_effect = ValueError("model_unavailable")
+        self.scheduled(first)
+        self.ready.side_effect = None
+        (self.root / "QUALITY.md").write_text("private change")
+        self.assertEqual(self.scheduled(first + 60), first + 3660)
+        self.assertEqual(len(self.messages), 2)
+        self.assertIn("confirmation_required", self.messages[-1])
+        self.assertNotIn("private change", str(self.messages))
+        installer.check_protocol.assert_not_called()
 
     def test_window_and_project_lock(self):
         self.assertEqual([renewal.renewal_due(1000000 + n, 1000000)
