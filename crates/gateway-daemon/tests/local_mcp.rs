@@ -146,8 +146,10 @@ fn private_method_trace_requires_matching_assignment_and_admission() {
     let valid = save("valid", task.clone());
     task["scope"] = json!("foreign");
     let foreign = save("foreign", task);
-    let frame =
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"private-canary"}}"#;
+    let frame = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"private-canary","arguments":{"scope":{
+            "workspace_id":BINDING[7],"project_id":BINDING[9],"binding_id":BINDING[11]}}
+    }}).to_string();
     let cwd = root.to_str().unwrap();
     for (name, assignment, bound) in [
         ("bound", Some(&valid), true),
@@ -172,7 +174,7 @@ fn private_method_trace_requires_matching_assignment_and_admission() {
         if let Some(path) = assignment {
             args.extend(["--method-assignment", path.to_str().unwrap()]);
         }
-        let output = interactive_with_args(&args, frame);
+        let output = interactive_with_args(&args, &frame);
         assert!(output.status.success(), "{name}: {:?}", output.status);
         let response: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(response["error"].is_object());
