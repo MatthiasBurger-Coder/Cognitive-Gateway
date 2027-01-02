@@ -172,6 +172,14 @@ impl Server {
         self
     }
 
+    /// Sample optional stderr method traces only. Each selected request
+    /// retains its entire span tree. Mandatory diagnostics are independent.
+    pub fn with_sampled_method_logging(mut self, every: std::num::NonZeroU16) -> Self {
+        self.method_log = method_log::MethodLog::enabled(None, None, 1);
+        self.method_log.sample_every = Some(every);
+        self
+    }
+
     /// Optional host evidence only. A missing or mismatched assignment never
     /// blocks the main operation and produces an explicitly unbound trace.
     pub fn with_development_logging(
