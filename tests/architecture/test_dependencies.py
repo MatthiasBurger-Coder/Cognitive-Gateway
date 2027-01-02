@@ -121,13 +121,24 @@ class DependencyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.check(invalid)
 
+    def test_telemetry_dependencies_stay_outside_inner_crates(self):
+        # The daemon implements the application port. No backend is needed by its callers.
+        daemon = next(p for p in self.metadata["packages"] if p["name"] == "gateway-daemon")
+        daemon["dependencies"].append({"name": "gateway-application", "path": "/repo/crates/gateway-application"})
+        guard.check(self.metadata)
+        self.assert_forbidden_in_inner_crates(["log", "tracing", "tracing-subscriber", "opentelemetry"])
+
     def test_codex_provider_and_mcp_dependencies_stay_outside_inner_crates(self):
-        # EPIC-04.01: aliases and conditional/test/build edges must not hide SDKs.
+        self.assert_forbidden_in_inner_crates([
+            "codex", "codex-sdk", "async-openai", "openai", "rmcp", "mcp",
+            "anthropic", "anthropic-sdk", "ollama-rs", "llama-cpp-2"])
+
+    def assert_forbidden_in_inner_crates(self, dependencies):
+        # Aliases and conditional/test/build edges must not hide a forbidden package.
         for package in self.metadata["packages"]:
             if package["name"] == "gateway-daemon":
                 continue
-            for provider in ["codex", "codex-sdk", "async-openai", "openai", "rmcp", "mcp",
-                             "anthropic", "anthropic-sdk", "ollama-rs", "llama-cpp-2"]:
+            for provider in dependencies:
                 for kind in [None, "dev", "build"]:
                     for target in [None, "cfg(windows)"]:
                         with self.subTest(crate=package["name"], provider=provider,

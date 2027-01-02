@@ -3,8 +3,10 @@ mod contracts;
 pub(crate) mod decode;
 mod method_log;
 pub mod runtime;
+mod telemetry;
 pub mod transport;
 pub use runtime::RuntimeLimits;
+pub use telemetry::DiagnosticFormat;
 
 use gateway_application::codex::{CodexApplicationPort, CodexFacade};
 use gateway_application::{
@@ -12,6 +14,7 @@ use gateway_application::{
     observation::{Client, ObservationContext, Operation, Outcome},
     sessions::development::Assignment,
 };
+use method_log::{FinishResponse, ObserveResponse};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -169,6 +172,14 @@ impl Server {
         self
     }
 
+    /// Sample optional stderr method traces only. Each selected request
+    /// retains its entire span tree. Mandatory diagnostics are independent.
+    pub fn with_sampled_method_logging(mut self, every: std::num::NonZeroU16) -> Self {
+        self.method_log = method_log::MethodLog::enabled(None, None, 1);
+        self.method_log.sample_every = Some(every);
+        self
+    }
+
     /// Optional host evidence only. A missing or mismatched assignment never
     /// blocks the main operation and produces an explicitly unbound trace.
     pub fn with_development_logging(
@@ -236,7 +247,7 @@ impl Server {
 
     fn logged_handle(&mut self, frame: &[u8], trace: &method_log::Trace) -> Option<Value> {
         let span = trace.enter(Operation::Handle);
-        let response = self.dispatch(frame, &span.trace);
+        let response = self.dispatch(frame, span.trace());
         span.response(response.as_ref());
         response
     }
@@ -406,10 +417,13 @@ impl Server {
     }
 
     fn call(&self, id: Value, params: &Value, trace: &method_log::Trace) -> Value {
-        trace.observe(Operation::Tool, || self.execute_tool(id, params))
+        let tool = trace.enter(Operation::Tool);
+        let response = self.execute_tool(id, params, tool.trace());
+        tool.response(Some(&response));
+        response
     }
 
-    fn execute_tool(&self, id: Value, params: &Value) -> Value {
+    fn execute_tool(&self, id: Value, params: &Value, trace: &method_log::Trace) -> Value {
         if !params_object(
             params,
             &["name", "arguments", "_meta"],
@@ -463,7 +477,8 @@ impl Server {
         {
             contracts::failure("CG_SCOPE_DENIED")
         } else {
-            match &self.context {
+            let facade = trace.enter(Operation::Facade);
+            let envelope = match &self.context {
                 Some(context) => self.application.execute_with_context(
                     tool["operation"].as_str().unwrap(),
                     request,
@@ -472,11 +487,24 @@ impl Server {
                 None => self
                     .application
                     .execute(tool["operation"].as_str().unwrap(), request),
+            };
+            if facade.enabled() {
+                let class = runtime::envelope_class(&envelope);
+                let outcome = if class == runtime::FailureClass::None && envelope["status"] != "ok"
+                {
+                    Outcome::Unknown
+                } else {
+                    method_log::classify(&envelope, class)
+                };
+                facade.finish(outcome);
             }
+            envelope
         };
+        let check = trace.enter(Operation::OutputCheck);
         let envelope = if runtime::bounded_json(&envelope, self.limits.outbound_bytes() / 2)
             .is_err()
         {
+            check.finish(Outcome::Validation);
             failure("CG_LIMIT_EXCEEDED")
         } else if security::credential_free(&envelope)
             && (envelope["result"]["canonical_result"]["kind"] != "document"
@@ -486,8 +514,10 @@ impl Server {
                     })))
             && security::inline_allowed(&envelope["result"])
         {
+            check.finish(Outcome::Returned);
             envelope
         } else {
+            check.finish(Outcome::Denied);
             failure("CG_SENSITIVITY_DENIED")
         };
         result(
@@ -582,6 +612,11 @@ impl Server {
         error
     }
 
+    /// Select only the stderr diagnostic projection after configuring method traces.
+    pub fn set_diagnostic_format(&mut self, format: DiagnosticFormat) {
+        self.method_log.format = format;
+    }
+
     pub fn serve(
         &mut self,
         transport: &mut impl Transport,
@@ -592,9 +627,7 @@ impl Server {
         let outcome = self.bounded_serve(transport, read_timeout, write_timeout);
         self.phase = Phase::Closed;
         if let Err(error) = &outcome {
-            self.method_log.diagnostic(json!({
-                "event":"local_transport_closed","code":error.code(),"failure_class":"transport"
-            }));
+            self.method_log.transport_failure(*error);
             self.method_log.transport_closed();
         }
         self.method_log.flush();

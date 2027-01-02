@@ -19,8 +19,7 @@ def invoke(*args, data=b""):
     return subprocess.run(args, input=data, capture_output=True, timeout=10, env={})
 
 
-def qualify(binaries, root, launcher):
-    client = "codex" if launcher == "codex-mcp-client" else launcher
+def enroll(binaries, root, launcher):
     assignment = dict(
         owner=dict(principal="operator", workspace="w", project="p", binding="b",
                    client_owner="owner"),
@@ -43,9 +42,15 @@ def qualify(binaries, root, launcher):
             "--binding", "b", "--admission", admission, "--cwd", root,
             "--repository", root, "--session", "owner", "--method-log", trace,
             "--method-assignment", save(root / "assignment", assignment)]
+    return args, mapping["scope"], assignment, admission, trace
+
+
+def qualify(binaries, root, launcher):
+    client = "codex" if launcher == "codex-mcp-client" else launcher
+    args, scope, assignment, admission, trace = enroll(binaries, root, launcher)
     # Invalid request before initialization still crosses the worker boundary.
     frame = dict(jsonrpc="2.0", id="canary-id", method="tools/call",
-                 params=dict(name="canary-tool", arguments=dict(input="canary-input")))
+                 params=dict(name="canary-tool", arguments=dict(scope=scope, input="canary-input")))
     with subprocess.Popen(args, env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         proc.stdin.write(json.dumps(frame).encode()+b"\n")

@@ -88,10 +88,30 @@ class ReleaseGate(unittest.TestCase):
         for row in gate.MATRIX:
             if row[1] == 0:
                 name = f"HARD-{row[0]-306:02}"
+                if row[5] == "local_mcp":
+                    name += "-disclosure"
                 self.policy["owners"][name] = "reviewer"
                 self.policy["waivers"][name] = self.record
-                self.results.pop(row[6])
+                previous = self.results.pop(row[6])
                 self.assertIn(name, self.evaluate())
+                self.results[row[6]] = previous
+
+    def test_disclosure_requires_both_hard_01_controls(self):
+        test = "hostile_diagnostics_isolate_concurrent_projects_across_all_outputs"
+        corpus = "hardening_corpus_covers_variations_malformed_payloads_and_aggregate_limits"
+        self.assertIn(corpus, self.results)
+        self.assertIn(test, self.results)
+        self.assertEqual(gate.command("local_mcp", [test]), [
+            "cargo", "test", "--locked", "-p", "gateway-daemon", "--test", "local_mcp", "--", test])
+        with patch.object(gate.subprocess, "run") as run:
+            for status, code in (("ignored", 0), ("ok", 1), ("ok", 0)):
+                run.return_value.returncode = code
+                run.return_value.stdout = f"test diagnostic_disclosure::{test} ... {status}"
+                self.results[test] = gate.regressions()[test]
+                expected = [] if status == "ok" and code == 0 else ["HARD-01-disclosure"]
+                self.assertEqual(self.evaluate(), expected)
+        self.results.pop(corpus)
+        self.assertEqual(self.evaluate(), ["HARD-01"])
 
     def test_approval_is_verified(self):
         with patch.object(gate.subprocess, "run") as api:

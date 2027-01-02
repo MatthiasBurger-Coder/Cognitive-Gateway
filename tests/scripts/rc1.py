@@ -19,6 +19,9 @@ REPO = "https://github.com/" + PROJECT
 MATRIX = [
     (307, 0, "Secrets", APP+"codex/security.rs:7", "a218c18", "application",
      "hardening_corpus_covers_variations_malformed_payloads_and_aggregate_limits", "Novel credential encodings"),
+    (307, 0, "Diagnostic disclosure", "crates/gateway-daemon/tests/support/diagnostic_disclosure.rs:1",
+     "HEAD", "local_mcp", "hostile_diagnostics_isolate_concurrent_projects_across_all_outputs",
+     "Synthetic canaries cannot classify arbitrary opaque values"),
     (308, 0, "Permissions", DAEMON+"bin/cg-mcp.rs:32", "528203c", "daemon",
      "private_input_rejects_foreign_owner_and_unsafe_modes", "Unsupported ACL platforms"),
     (309, 0, "Consent", APP+"sessions/authority.rs:27", "677fe0e", "session_contracts",
@@ -87,7 +90,7 @@ def command(suite, names):
     # Run the full v1 corpus alongside the required HARD-08 evidence test.
     if suite == "connector_manifest":
         return ["cargo", "test", "--locked", "-p", "gateway-application", "--test", suite]
-    package = "daemon" if suite in ("daemon", "local_inference") else "application"
+    package = "daemon" if suite in ("daemon", "local_inference", "local_mcp") else "application"
     target = ["--lib"] if suite == package else ["--test", suite]
     return ["cargo", "test", "--locked", "-p", "gateway-"+package, *target, "--", *names]
 
@@ -159,6 +162,8 @@ def decide(results, quality, policy, today):
     rows, blockers = [], []
     for issue, priority, boundary, location, fix, suite, test, risk in MATRIX:
         key = f"HARD-{issue-306:02}" if issue <= 322 else ("HARD-18" if issue == 381 else "HARD-17-"+test.removeprefix("test_"))
+        if issue == 307 and suite == "local_mcp":
+            key += "-disclosure"
         evidence = results.get(test) is True
         if suite == "quality":
             evidence = quality

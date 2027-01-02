@@ -103,7 +103,11 @@ pub fn failure_class(response: &Value) -> FailureClass {
     if response.get("error").is_some() {
         return FailureClass::Validation;
     }
-    match response["result"]["structuredContent"]["diagnostics"][0]["code"].as_str() {
+    envelope_class(&response["result"]["structuredContent"])
+}
+
+pub(super) fn envelope_class(envelope: &Value) -> FailureClass {
+    match envelope["diagnostics"][0]["code"].as_str() {
         Some(
             "CG_POLICY_DENIED"
             | "CG_CONSENT_REQUIRED"
@@ -129,11 +133,14 @@ pub(super) fn diagnostic(id: Value, code: &'static str, correlation: &str) -> Va
     error["error"]["data"] = json!({"code":code,"class":"runtime","correlation_id":correlation,"retry":false,"outcome":"unknown_if_dispatched","task_observation":"detached"});
     error
 }
-fn method_observation_allowed(v: &Value) -> bool {
+fn method_observation_allowed(v: &Value, scope: &Value) -> bool {
     match v["method"].as_str() {
-        Some("tools/call") => v["params"]["name"]
-            .as_str()
-            .is_some_and(|name| name != crate::natural_language::TOOL && !name.ends_with("_v2")),
+        Some("tools/call") => {
+            v["params"]["arguments"]["scope"] == *scope
+                && v["params"]["name"].as_str().is_some_and(|name| {
+                    name != crate::natural_language::TOOL && !name.ends_with("_v2")
+                })
+        }
         Some("resources/read") => v["params"]["uri"]
             .as_str()
             .is_some_and(|uri| uri.starts_with("cg://contracts/") || uri == "cg://runtime/health"),
@@ -150,8 +157,6 @@ impl Drop for CancelOnDrop {
         self.0.cancel();
     }
 }
-static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 struct InFlight {
     id: Value,
     correlation: String,
@@ -164,6 +169,36 @@ struct InFlight {
 }
 
 impl Server {
+    // Both projections use one host-issued counter. Wire IDs are only
+    // response and cancellation selectors, never observation identities.
+    fn begin_delivery(
+        &self,
+        safe: Option<&Value>,
+        busy_parent: Option<&str>,
+    ) -> (String, method_log::Span) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let request = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let correlation = match busy_parent {
+            Some(parent) => format!("{parent}-busy-{request}"),
+            None => format!(
+                "cg-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+                request
+            ),
+        };
+        let delivery = if safe.is_some_and(|v| method_observation_allowed(v, &self.binding.scope)) {
+            self.method_log.request(request)
+        } else {
+            method_log::Trace::default().enter(Operation::Delivery)
+        };
+        (correlation, delivery)
+    }
+
     pub fn with_limits(mut self, limits: RuntimeLimits) -> Result<Self, TransportError> {
         limits.validate()?;
         self.limits = limits;
@@ -195,22 +230,23 @@ impl Server {
             }
             response["error"]["data"]["correlation_id"] = json!(correlation);
         }
-        let (bytes, class) = match bounded_json(&response, self.limits.outbound_bytes() - 1) {
-            Ok(bytes) => (bytes, failure_class(&response)),
-            Err(_) => {
-                self.metrics.rejected += 1;
-                let mut fallback =
-                    diagnostic(response["id"].clone(), "CG_LIMIT_EXCEEDED", correlation);
-                let bytes = match bounded_json(&fallback, self.limits.outbound_bytes() - 1) {
-                    Ok(bytes) => bytes,
-                    Err(_) => {
-                        fallback["id"] = Value::Null;
-                        bounded_json(&fallback, self.limits.outbound_bytes() - 1)?
-                    }
-                };
-                (bytes, FailureClass::Runtime)
-            }
-        };
+        let (bytes, class, replacement) =
+            match bounded_json(&response, self.limits.outbound_bytes() - 1) {
+                Ok(bytes) => (bytes, failure_class(&response), None),
+                Err(_) => {
+                    self.metrics.rejected += 1;
+                    let mut fallback =
+                        diagnostic(response["id"].clone(), "CG_LIMIT_EXCEEDED", correlation);
+                    let bytes = match bounded_json(&fallback, self.limits.outbound_bytes() - 1) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            fallback["id"] = Value::Null;
+                            bounded_json(&fallback, self.limits.outbound_bytes() - 1)?
+                        }
+                    };
+                    (bytes, FailureClass::Runtime, Some(fallback))
+                }
+            };
         let delivery = transport.send(bytes, timeout);
         let class = if delivery.is_err() {
             FailureClass::Transport
@@ -221,11 +257,13 @@ impl Server {
         self.metrics.failed += u64::from(class != FailureClass::None);
         let outcome = method_log::classify(&response, class);
         delivery_span.finish(outcome);
-        self.method_log.diagnostic(
-            json!({"event":"local_call_finished","correlation_id":correlation,
-            "delivery":if delivery.is_ok() { "accepted" } else { "unknown" },
-            "failure_class":class,"elapsed_ms":started.elapsed().as_millis()}),
-        );
+        self.method_log.diagnostic(telemetry::Diagnostic::finished(
+            correlation,
+            class,
+            delivery.err(),
+            started.elapsed(),
+            replacement.as_ref().unwrap_or(&response),
+        ));
         delivery
     }
     fn interruption(
@@ -261,26 +299,12 @@ impl Server {
             if sequence > self.limits.requests as u64 {
                 return Err(TransportError::Limit);
             }
-            let request = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let correlation = format!(
-                "cg-{}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos(),
-                request
-            );
             let started = Instant::now();
             let decoded = decode::decode(&frame).ok();
             let safe = decoded.as_ref().filter(|v| security::credential_free(v));
             // No method spans for credential-bearing, free text, session and
             // malformed requests. Preserve the existing delivery diagnostic.
-            let delivery = if safe.is_some_and(method_observation_allowed) {
-                self.method_log.request(request)
-            } else {
-                method_log::Trace::default().enter(Operation::Delivery)
-            };
+            let (correlation, delivery) = self.begin_delivery(safe, None);
             let application_call = safe.is_some_and(|v| {
                 v["method"] == "tools/call"
                     || (v["method"] == "resources/read"
@@ -289,7 +313,7 @@ impl Server {
                         }))
             });
             if !application_call {
-                if let Some(response) = self.logged_handle(&frame, &delivery.trace) {
+                if let Some(response) = self.logged_handle(&frame, delivery.trace()) {
                     self.emit(
                         transport,
                         response,
@@ -313,11 +337,11 @@ impl Server {
             worker.context = Some(context.clone());
             let (tx, rx) = mpsc::sync_channel(1);
             self.method_log = worker.method_log.clone();
-            let trace = delivery.trace.clone();
+            let trace = delivery.trace().clone();
             std::thread::Builder::new()
                 .spawn(move || {
                     let span = trace.enter(Operation::Worker);
-                    let response = worker.logged_handle(&frame, &span.trace);
+                    let response = worker.logged_handle(&frame, span.trace());
                     span.response(response.as_ref());
                     worker.context = None;
                     let _ = tx.send((worker, response));
@@ -466,13 +490,8 @@ impl Server {
                         if let Some(other_id) = value.get("id").filter(|id| request_id(id)) {
                             rejected_ids.insert(other_id.to_string());
                             self.metrics.rejected += 1;
-                            let busy = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let busy_correlation = format!("{correlation}-busy-{busy}");
-                            let rejected = if method_observation_allowed(&value) {
-                                self.method_log.request(busy)
-                            } else {
-                                method_log::Trace::default().enter(Operation::Delivery)
-                            };
+                            let (busy_correlation, rejected) =
+                                self.begin_delivery(Some(&value), Some(&correlation));
                             self.emit(
                                 transport,
                                 diagnostic(other_id.clone(), "CG_OVERLOADED", &busy_correlation),
@@ -635,7 +654,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 8);
+        assert_eq!(events.len(), 12);
         let request = correlation
             .rsplit('-')
             .next()
@@ -652,11 +671,17 @@ mod tests {
             .enumerate()
         {
             assert_eq!(events[index]["operation"], operation);
-            assert_eq!(events[7 - index]["span"], events[index]["span"]);
-            assert!(!events[7 - index]["outcome"].is_null());
+            assert_eq!(events[11 - index]["span"], events[index]["span"]);
+            assert!(!events[11 - index]["outcome"].is_null());
             if index > 0 {
                 assert_eq!(events[index]["parent"], events[index - 1]["span"]);
             }
+        }
+        for (start, name, outcome) in [(4, "facade", "failed"), (6, "output_check", "returned")] {
+            assert_eq!(events[start]["operation"], name);
+            assert_eq!(events[start]["parent"], events[3]["span"]);
+            assert_eq!(events[start + 1]["span"], events[start]["span"]);
+            assert_eq!(events[start + 1]["outcome"], outcome);
         }
         assert!(!log.contains("cg_registry_inspect_v1"));
     }
@@ -741,6 +766,7 @@ mod tests {
         }
     }
     include!("runtime_qualification_tests.rs");
+    include!("correlation_tests.rs");
 
     #[test]
     fn overload_and_unknown_cancellation_do_not_restart_work() {
