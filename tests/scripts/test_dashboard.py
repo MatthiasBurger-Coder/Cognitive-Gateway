@@ -251,11 +251,18 @@ def browser():
         base=Path(tmp)
         other=base/"other"
         other.mkdir(mode=0o700)
-        first,_=sample(base,ROOT)
-        second,_=sample(other,other)
+        first,primary=sample(base,ROOT)
+        second,secondary=sample(other,other)
+        # Identical private filenames, independent references and result counts.
+        primary["memory"][0].update(kind="test_execution",reason="verification",freshness="partial")
+        primary["memory"][1]["freshness"]="stale"
+        secondary["memory"]=secondary["memory"][:1]
+        write(base/"snapshot.json", primary)
+        write(other/"snapshot.json", secondary)
         with running([base,other]) as server:
             params=dict(port=server.server_port,token=server.token,scope=first["scope"],
-                        other=second["scope"],home=tmp,source=first["references"][1])
+                        other=second["scope"],home=tmp,source=first["references"][1],
+                        revision=first["revision"],otherSource=second["references"][1])
             subprocess.run(["node",str(Path(__file__).with_name("dashboard_browser.mjs"))],
                            input=json.dumps(params),text=True,check=True,timeout=60)
 
