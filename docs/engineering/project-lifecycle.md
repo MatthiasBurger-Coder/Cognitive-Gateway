@@ -3,9 +3,9 @@
 The repository maintainers own this Git profile for ordinary contributor work
 ([#501](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/501)).
 It adapts the project-policy and work-record templates at
-[ai-capabilities](https://github.com/MatthiasBurger-Coder/ai-capabilities/tree/791182dfd3370782dfdc951f400b82728109266d/workflows/ai-assisted-software-lifecycle/templates).
+[ai-capabilities](https://github.com/MatthiasBurger-Coder/ai-capabilities/tree/c46cf6db26d802087a38c2897616ab489961369f/workflows/ai-assisted-software-lifecycle/templates).
 The [lock](../../.agents/capabilities/lock.json) must match
-`791182dfd3370782dfdc951f400b82728109266d` and the selected document hashes.
+`c46cf6db26d802087a38c2897616ab489961369f` and the selected document hashes.
 Branch movement and wiki advice cannot update this decision. Use
 [offline resolution, upgrade diff and rollback](../shared-capabilities.md).
 On mismatch record expected and observed identity, hold dependent decisions

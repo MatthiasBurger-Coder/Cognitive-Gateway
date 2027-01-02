@@ -68,6 +68,13 @@ This section does not apply to explicit inspection-only requests above.
 
 ## Pinned shared workflow references
 
+For an authorized incident-to-PR assignment, select
+`python3 -B .agents/capabilities/resolver.py ac.rca-to-pull-request --read-only`
+after local routing. Use the local [Three Amigos resolution](.agents/skills/rca-three-amigos-resolution/SKILL.md)
+with all local gates.
+Keep diagnosis-only requests on the existing read-only path. The shared
+route ends at PR handoff and grants no publication or merge authority.
+
 Only ordinary development work uses these references. Explicit Gateway requests remain exclusively under the hook above. Preserve the local claim ledger, three independent perspectives and the typed catalog as the only built-in definition source.
 
 After local routing, use `python3 -B .agents/capabilities/resolver.py <skill-name>`

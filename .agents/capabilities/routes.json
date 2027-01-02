@@ -6,6 +6,30 @@
     "rca-three-amigos-resolution": "review"
   },
   "routes": {
+    "ac.rca-to-pull-request": {
+      "files": [
+        "workflows/rca-to-pull-request/WORKFLOW.md",
+        "workflows/requirements-to-evidence/WORKFLOW.md",
+        "workflows/rca-to-pull-request/handoff.md",
+        "workflows/ai-assisted-software-lifecycle/references/review-profiles.md",
+        "workflows/ai-assisted-software-lifecycle/templates/work-record-template.md",
+        "workflows/requirements-to-evidence/templates/test-matrix-template.md",
+        "workflows/git-delivery/WORKFLOW.md"
+      ],
+      "requires": [
+        "transitions",
+        "budget",
+        "diagnosis",
+        "review",
+        "requirements",
+        "architecture",
+        "trace",
+        "verification",
+        "start",
+        "commit",
+        "finish"
+      ]
+    },
     "intake": {
       "files": [
         "workflows/ai-assisted-software-lifecycle/references/intake.md"
