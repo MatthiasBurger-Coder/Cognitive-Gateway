@@ -417,6 +417,22 @@ fn reproducible_reference_only_dataset_preserves_provenance_and_negatives() {
 }
 
 #[test]
+fn correction_alone_cannot_qualify_for_training() {
+    let (memory, evidence, rows) = fixture();
+    let mut signal = rows[0].signal.clone();
+    assert_eq!(signal.measurements[&SignalKind::HumanCorrection], 1);
+    assert_eq!(
+        admit_signal(&memory, &evidence, &scope(), &signal, at(20)),
+        Ok(())
+    );
+    signal.measurements = BTreeMap::from([(SignalKind::HumanCorrection, 1)]);
+    assert_eq!(
+        admit_signal(&memory, &evidence, &scope(), &signal, at(20)),
+        Err(LearningError::InvalidSignal)
+    );
+}
+
+#[test]
 fn unverified_measurements_pending_sources_and_cross_project_inputs_fail_closed() {
     let (mut memory, evidence, rows) = fixture();
     let mut signal = rows[0].signal.clone();
