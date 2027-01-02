@@ -1,8 +1,24 @@
 # ADR-030 — Keep artifact proposals outside execution authority
 
-Proposed for [#450](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/450).
-The [reconciliation and trial](../epic-14-reconciliation.md) bind this decision
-to a source revision. Maintainer acceptance and downstream readiness remain open.
+**Accepted on 2027-01-02 by the maintainer for session reflection (R1).**
+The [reconciliation and trial](../epic-14-reconciliation.md) document the
+original proposal in [#450](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/450).
+
+## Session reflection decision
+
+For [#451](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/451),
+the maintainer approved the design reviewed at `01bacbf`. On eligible session
+completion, the coordinator may use deterministic local rules to derive a
+scoped learning proposal from verified outcomes, with zero model calls.
+Stage the proposal for independent review or record a reason for no change.
+For example, a verified failure can support a proposal linked to its evidence.
+A delivery acknowledgement alone cannot establish that the operation succeeded.
+
+This keeps evidence collection repeatable and prevents the proposing session
+from authorizing its own change. Keep the session response and v1 catalog,
+process and runtime contracts unchanged. Each proposal still requires
+independent approval before activation. The [remaining decisions](../epic-14-session-reflection.md#decisions-requiring-named-owners)
+govern integration. This decision enables no production feature by itself.
 
 ## Decision
 
