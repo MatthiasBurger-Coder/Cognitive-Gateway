@@ -1,11 +1,14 @@
-"""Use synthetic admissions and no external processes, model or credentials."""
+"""Synthetic admissions and isolated Python workers. No model or credentials."""
 import copy
 import hashlib
 import importlib.util
 import json
+import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +49,51 @@ def fixture(root):
         resources.append(dict(scope=scope, reference=ref, document=doc, provenance=[origin]))
     return dict(repository=str(root), principal="operator", scope=scope, session_id="session",
                 canonical_scope=root.name, revision="v1", resources=resources)
+
+
+def maintenance_worker(pipe, root, options, now, mode):
+    """Run one scheduler wake in a fresh interpreter, with real locks and files."""
+    class Sleeping(Exception):
+        pass
+
+    def sleep(seconds):
+        raise Sleeping(seconds)
+
+    def ready():
+        if mode == "offline":
+            raise ValueError("model_unavailable")
+
+    def probe(*_):
+        if mode == "protocol":
+            raise ValueError("cg-prompt protocol check failed (fixture)")
+
+    def checkpoint(stage, path):
+        if mode == "pause" and path.name != "maintenance.json":
+            pipe.send((stage, path.name))
+            if not pipe.poll(20) or pipe.recv() != "continue":
+                raise TimeoutError("publication barrier")
+
+    replace = os.replace
+
+    def publish(source, destination):
+        checkpoint("before", destination)
+        replace(source, destination)
+        checkpoint("after", destination)
+
+    hook.ROOT = installer.ROOT = root
+    hook.launcher = lambda: (root / "cg", ["--admission", options["--admission"]], options)
+    installer.runpy = SimpleNamespace(run_path=lambda path: (
+        vars(hook) if Path(path).name == "codex_gateway_hook.py" else vars(renewal)))
+    hook.time = installer.time = SimpleNamespace(time=lambda: now, sleep=sleep)
+    messages = []
+    with pipe, patch.object(installer, "check_ready", side_effect=ready) as health, \
+            patch.object(installer, "check_protocol", side_effect=probe) as protocol, \
+            patch.object(installer, "print", lambda text, **_: messages.append(text), create=True), \
+            patch("os.replace", side_effect=publish):
+        try:
+            installer.maintain()
+        except Sleeping as sleeping:
+            pipe.send((sleeping.args[0], health.call_count, protocol.call_count, messages))
 
 
 class Renewal(unittest.TestCase):
@@ -257,6 +305,182 @@ class Renewal(unittest.TestCase):
             self.install()
         installer.check_protocol.reset_mock()
         return 1000000 + 30 * 86400
+
+    def worker(self, now, mode, *, root=None, options=None):
+        context = multiprocessing.get_context("spawn")
+        parent, child = context.Pipe()
+        process = context.Process(target=maintenance_worker,
+                                  args=(child, root or self.root, options or self.options, now, mode))
+        process.start()
+        child.close()
+
+        def cleanup():
+            parent.close()
+            if process.is_alive():
+                process.kill()
+            process.join(5)
+            process.close()
+
+        self.addCleanup(cleanup)
+        return process, parent
+
+    def receive(self, pipe):
+        self.assertTrue(pipe.poll(10), "maintenance worker did not reach checkpoint")
+        return pipe.recv()
+
+    def wake(self, now, mode="normal"):
+        process, pipe = self.worker(now, mode)
+        result = self.receive(pipe)
+        process.join(5)
+        self.assertEqual(process.exitcode, 0)
+        return result
+
+    def selected(self, now):
+        snapshot = {}
+        with patch("time.time", return_value=now):
+            if hook.installed_ordinary(self.options, "", snapshot=snapshot) is None:
+                return None
+        marker, overlay = snapshot["marker"], snapshot["overlay"]
+        self.assertEqual(marker["overlay_sha256"], installer.digest(overlay))
+        return marker
+
+    def test_competing_scheduler_crash_and_restart_publish_once(self):
+        now = self.enroll() - 432000
+        old = self.selected(now)
+        active = "active-" + old["enrollment"] + ".json"
+        worker, pipe = self.worker(now, "pause")
+        stage, overlay = self.receive(pipe)
+        self.assertEqual(stage, "before")
+        self.assertTrue(overlay.startswith("overlay-"))
+        self.assertEqual(self.wake(now), (60, 0, 0, []))
+        for expected in [("after", overlay), ("before", Path(active).with_suffix(".previous").name),
+                         ("after", Path(active).with_suffix(".previous").name), ("before", active)]:
+            pipe.send("continue")
+            self.assertEqual(self.receive(pipe), expected)
+            self.assertEqual(self.selected(now), old)
+        worker.kill()
+        worker.join(5)
+        self.assertLess(worker.exitcode, 0)
+        self.assertEqual(self.selected(now), old)
+        restarted, pipe = self.worker(now + 60, "pause")
+        for _ in range(6):
+            stage, name = self.receive(pipe)
+            if (stage, name) == ("after", active):
+                break
+            self.assertEqual(self.selected(now + 60), old)
+            pipe.send("continue")
+        self.assertEqual((stage, name), ("after", active))
+        current = self.selected(now + 60)
+        self.assertNotEqual(current["overlay_sha256"], old["overlay_sha256"])
+        self.assertEqual(current["enrollment"], old["enrollment"])
+        self.assertEqual(current["source_evidence"], old["source_evidence"])
+        # A crash after the switch must not cause a second publication either.
+        restarted.kill()
+        restarted.join(5)
+        self.assertLess(restarted.exitcode, 0)
+        self.assertEqual(self.wake(now + 120), (3600, 0, 0, []))
+        self.assertEqual(self.selected(now + 120), current)
+
+    def test_disabled_during_publication_stays_disabled_across_restart(self):
+        now = self.enroll() - 431999
+        old = self.selected(now)
+        worker, pipe = self.worker(now, "pause")
+        self.assertEqual(self.receive(pipe)[0], "before")
+        (self.directory / "enabled.json").unlink()
+        for _ in range(4):
+            pipe.send("continue")
+            result = self.receive(pipe)
+        worker.join(5)
+        self.assertEqual(worker.exitcode, 0)
+        self.assertEqual(result[:3], (3600, 1, 1))
+        self.assertIsNone(self.selected(now))
+        self.assertEqual(self.wake(now + 60), (3600, 0, 0, []))
+        self.assertFalse((self.directory / "enabled.json").exists())
+        active = self.directory / ("active-" + old["enrollment"] + ".json")
+        self.assertEqual(json.loads(active.read_bytes()), old)
+
+    def test_expired_after_downtime_requires_successful_retry_before_delivery(self):
+        first = self.enroll() + 86400
+        state = self.directory / "maintenance.json"
+        self.assertIsNone(self.selected(first))
+        for elapsed, wait, attempts, probes in [(0, 60, 0, 0), (60, 240, 1, 1),
+                                                 (180, 120, 1, 0)]:
+            result = self.wake(first + elapsed, "offline" if elapsed == 0 else "protocol")
+            self.assertEqual(result[:3], (wait, int(elapsed != 180), probes))
+            self.assertEqual(len(result[3]), int(elapsed != 180))
+            saved = json.loads(state.read_bytes())
+            self.assertEqual((saved["first"], saved["attempts"]), (first, attempts))
+            self.assertIsNone(self.selected(first + elapsed))
+        self.assertEqual(self.wake(first + 300), (3600, 1, 1, []))
+        self.assertFalse(state.exists())
+        self.assertIsNotNone(self.selected(first + 300))
+        self.assertEqual(self.wake(first + 900), (3600, 0, 0, []))
+        self.assertEqual(len(self.wake(first + 300 + 30 * 86400, "offline")[3]), 1)
+
+    def test_persistent_failure_keeps_absolute_deadlines_between_processes(self):
+        first = self.enroll()
+        for elapsed, wait, calls in [(0, 60, 1), (60, 240, 1), (180, 120, 0),
+                                     (300, 600, 1), (900, 3600, 1), (960, 3540, 0)]:
+            result = self.wake(first + elapsed, "offline")
+            self.assertEqual(result[:3], (wait, calls, 0))
+            self.assertEqual(len(result[3]), int(elapsed == 0))
+
+    def test_scheduler_detects_uncommitted_evidence_outside_the_window(self):
+        now = self.enroll() - 432001
+        current = self.selected(now)
+        self.assertEqual(self.wake(now), (3600, 0, 0, []))
+        (self.root / "QUALITY.md").write_text("PRIVATE_CANARY")
+        wait, health, probes, messages = self.wake(now)
+        self.assertEqual((wait, health, probes), (3600, 0, 0))
+        self.assertEqual(len(messages), 1)
+        self.assertIn("confirmation_required", messages[0])
+        self.assertNotIn("PRIVATE_CANARY", messages[0])
+        self.assertEqual(hook.ordinary_marker(self.directory), current)
+
+    def test_outside_window_git_and_timestamp_changes_leave_both_projects_untouched(self):
+        private = self.root.parent / "second"
+        private.mkdir(mode=0o700)
+        other = private / "control"
+        base = private / "admission.json"
+        write(base, dict(mappings=[fixture(other)]))
+        directory = private / "ordinary"
+        directory.mkdir(mode=0o700)
+        (directory / "state").mkdir(mode=0o700)
+        write(directory / "state/registry.json", self.registry_data)
+        for name in ("token", "cg-prompt"):
+            write(directory / name, {})
+        (other / "schemas").mkdir()
+        (other / "schemas/artifact-inspection-output.schema.json").write_text("{}")
+        options = dict(self.options, **{"--admission": str(base), "--project": "control"})
+        with patch.object(installer, "ROOT", other), patch("time.time", return_value=1000000), \
+                patch.object(hook, "launcher", return_value=(other / "cg", [], options)):
+            installer._install(vars(hook), [], options, directory, base, vars(renewal), False, True)
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                            *args], cwd=self.root, env={"PATH": os.defpath, "HOME": str(private),
+                            "GIT_CONFIG_NOSYSTEM": "1"}, check=True, timeout=10)
+
+        def files():
+            return {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                    for folder in (self.directory, directory)
+                    for path in folder.rglob("*") if path.is_file()}
+
+        git("init", "-q")
+        now = self.enroll() - 432001
+        before = files()
+        (self.root / "unrelated").write_text("untracked")
+        (self.root / "QUALITY.md").touch()
+        git("commit", "-q", "--allow-empty", "-m", "fixture")
+        workers = [self.worker(now, "normal"), self.worker(now, "normal"),
+                   self.worker(now, "normal", root=other, options=options)]
+        for index, (process, pipe) in enumerate(workers):
+            wait, health, probes, messages = self.receive(pipe)
+            self.assertEqual((health, probes, messages), (0, 0, []))
+            self.assertIn(wait, (60, 3600) if index < 2 else (3600,))
+            process.join(5)
+            self.assertEqual(process.exitcode, 0)
+        self.assertEqual(files(), before)
 
     def test_renewal_preserves_enrollment_and_skips_unrelated_changes(self):
         expiry = self.enroll()
