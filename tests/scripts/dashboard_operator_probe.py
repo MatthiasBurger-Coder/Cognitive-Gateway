@@ -59,6 +59,14 @@ def check_refresh(directory, verifier, scope, selected, allowed, expected):
             assert withheld["unavailable"] == ["decisions"] and "decisions" not in withheld
             assert selected["decision"] not in json.dumps(withheld)
             assert get(path + "/" + selected["decision"], 403) == {"error": "denied"}
+            if os.environ.get("CG_DASHBOARD_BROWSER") == "1":
+                access["references"] = sorted(allowed)
+                write("access.json", access)
+                write("expected.json", expected)
+                params = dict(port=server.server_port, token=server.token, home=str(directory))
+                subprocess.run(["node", str(Path(__file__).with_name("dashboard_browser.mjs")), "--decision"],
+                               env={"PATH": os.environ["PATH"], "HOME": str(directory)},
+                               input=json.dumps(params), text=True, timeout=40, check=True)
         finally:
             server.shutdown()
             worker.join()
@@ -76,7 +84,8 @@ def main():
         record = dashboard.read_private(Path(cfg["decision_record"]))
         grants = dashboard.read_private(Path(cfg["decision_grants"]))
         selected = {k: record[k] for k in ("receipt", "decision", "task")}
-        selected["turn"] = dashboard.digest(record["receipt"])
+        scope = dashboard.digest(cfg["workspace"])
+        selected["turn"] = dashboard.digest(scope, cfg["assignment"]["owner"]["client_owner"], record["receipt"])
         allowed = set(grants["references"]) | {selected["turn"], selected["decision"]}
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -84,7 +93,6 @@ def main():
                 with (directory / name).open("xb") as out:
                     os.fchmod(out.fileno(), 0o600)
                     out.write(profile.read_bytes())
-            scope = dashboard.digest(cfg["workspace"])
             actual = dashboard.decision(directory, verifier, selected, allowed, scope)
             assert actual["lookup"] == expected["lookup"] == "hit"
             assert len(actual["contributions"]) == expected["presented"] == 2
