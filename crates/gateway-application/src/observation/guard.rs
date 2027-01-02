@@ -210,11 +210,12 @@ mod tests {
         let call = || trace.observe_result(Operation::Worker, pending::<Result<(), ()>>());
         drop(call());
         assert!(port.0.lock().unwrap().is_empty());
-        let mut started = Box::pin(call());
-        assert!(started.as_mut().poll(&mut cx).is_pending());
-        drop(started);
+        {
+            let mut started = std::pin::pin!(call());
+            assert!(started.as_mut().poll(&mut cx).is_pending());
+        }
         for result in [Err("SECRET"), Ok(12)] {
-            let mut work = Box::pin(trace.observe_result(Operation::Tool, ready(result)));
+            let mut work = std::pin::pin!(trace.observe_result(Operation::Tool, ready(result)));
             assert_eq!(work.as_mut().poll(&mut cx), Poll::Ready(result));
         }
         trace.enter(Operation::Dispatch).finish(Outcome::Cancelled);
