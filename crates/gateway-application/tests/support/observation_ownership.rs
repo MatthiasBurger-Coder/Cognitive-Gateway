@@ -2,7 +2,9 @@
 use super::*;
 use gateway_application::{
     connector_results::{ConnectorResult, ResultDiagnostic, ResultError},
-    observation::{Event, ObservabilityPort, ObservationContext, Operation, OperationTrace, Outcome},
+    observation::{
+        Event, ObservabilityPort, ObservationContext, Operation, OperationTrace, Outcome,
+    },
 };
 use std::{sync::mpsc, time::Instant};
 
@@ -25,7 +27,10 @@ fn trace() -> (OperationTrace<Recorder>, mpsc::Receiver<Event>) {
         request: 2,
         attempt: 1,
     };
-    (OperationTrace::admitted(context, Recorder(sender), Instant::now), events)
+    (
+        OperationTrace::admitted(context, Recorder(sender), Instant::now),
+        events,
+    )
 }
 
 #[test]
@@ -33,7 +38,10 @@ fn runtime_failure_cannot_create_or_replace_a_required_audit() {
     let (trace, events) = trace();
     let records = Arc::new(Mutex::new(Vec::new()));
     let source = EnvelopeSource {
-        current: Arc::new(Mutex::new(snapshot("example.read", CapabilityClass::Inspect))),
+        current: Arc::new(Mutex::new(snapshot(
+            "example.read",
+            CapabilityClass::Inspect,
+        ))),
         records: records.clone(),
         drift: false,
         fail_audit: true,
@@ -41,7 +49,10 @@ fn runtime_failure_cannot_create_or_replace_a_required_audit() {
     let owner = Cg09ConnectorAdmission::new(source);
     trace.enter(Operation::Tool).finish(Outcome::Failed);
     drop(trace.enter(Operation::Dispatch));
-    let outcomes: Vec<_> = events.try_iter().filter_map(|event| event.outcome).collect();
+    let outcomes: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| event.outcome)
+        .collect();
     assert_eq!(outcomes, [Outcome::Failed, Outcome::Unknown]);
     assert!(records.lock().unwrap().is_empty());
 
@@ -54,7 +65,10 @@ fn runtime_failure_cannot_create_or_replace_a_required_audit() {
     let attempted = records.lock().unwrap();
     assert_eq!(attempted.len(), 1);
     assert_eq!(attempted[0].outcome, ConnectorPolicyOutcome::Allowed);
-    assert_eq!(events.try_iter().last().unwrap().outcome, Some(Outcome::Returned));
+    assert_eq!(
+        events.try_iter().last().unwrap().outcome,
+        Some(Outcome::Returned)
+    );
 }
 
 #[test]
@@ -66,7 +80,10 @@ fn delivery_and_allowed_audit_cannot_promote_ack_to_observed_state() {
         "private-revision-canary",
         90,
         BTreeMap::new(),
-        vec![(fixture::subject("record.value"), fixture::string("private-body-canary"))],
+        vec![(
+            fixture::subject("record.value"),
+            fixture::string("private-body-canary"),
+        )],
     );
     let mut effect = read.request.clone();
     effect.class = ConnectorOperationClass::Mutate;
@@ -110,7 +127,10 @@ fn delivery_and_allowed_audit_cannot_promote_ack_to_observed_state() {
     reused.correlation = read.request.correlation.clone();
     for wrong in [foreign, reused] {
         observed.metadata.verifies = Some(wrong);
-        assert_eq!(ConnectorResult::validate(&independent, &observed), Err(ResultError::Basis));
+        assert_eq!(
+            ConnectorResult::validate(&independent, &observed),
+            Err(ResultError::Basis)
+        );
     }
     observed.metadata.verifies = Some(effect);
     let result = ConnectorResult::new(&independent, observed).unwrap();
@@ -121,9 +141,17 @@ fn delivery_and_allowed_audit_cannot_promote_ack_to_observed_state() {
     assert_eq!(references[0].scope(), &read.request.target.scope);
     let audits = records.lock().unwrap();
     assert_eq!(audits.len(), 2);
-    assert!(audits.iter().all(|audit| audit.outcome == ConnectorPolicyOutcome::Allowed));
+    assert!(
+        audits
+            .iter()
+            .all(|audit| audit.outcome == ConnectorPolicyOutcome::Allowed)
+    );
     let captured: Vec<_> = events.try_iter().collect();
     assert_eq!(captured.len(), 2);
     assert_eq!(captured[1].outcome, Some(Outcome::Returned));
-    assert!(!serde_json::to_string(&captured).unwrap().contains("private-"));
+    assert!(
+        !serde_json::to_string(&captured)
+            .unwrap()
+            .contains("private-")
+    );
 }
