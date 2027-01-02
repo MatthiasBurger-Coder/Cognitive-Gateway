@@ -23,9 +23,13 @@
   <h1>Konnektorstatus</h1>
   <p>Der lokale MCP-Host meldet seinen Zustand. Die Erreichbarkeit des Anbieters wird dabei nicht geprüft.</p>
   <form id="target" autocomplete="off" aria-label="Ziel auswählen">
+    <label>Ansicht<select id="view">
+      <option value="health">Zustand</option>
+      <option value="limits">Grenzwerte</option>
+    </select></label>
     <label>Bereich<input id="scope" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
     <label>Konnektor<input id="connector" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
-    <button id="read" disabled>Status abrufen</button>
+    <button id="read" disabled>Abrufen</button>
     <button type="button" id="clear">Leeren</button>
     <small id="hint">Nur Kennungen eingeben. Die bestehende Sitzung muss für dieses Ziel freigegeben sein.</small>
   </form>
@@ -33,7 +37,7 @@
   <output id="status" aria-atomic="true">Noch keine Beobachtung abgerufen.</output>
   <section id="report" hidden aria-labelledby="heading">
     <nav aria-label="Freigegebene Ansicht">
-      <a href="#heading">Zustand</a>
+      <a href="#heading">Ergebnis</a>
       <a href="#observation">Beobachtung</a>
     </nav>
     <article>
@@ -44,6 +48,10 @@
         <div><dt>Konnektor</dt><dd id="name"></dd></div>
         <div><dt>Revision</dt><dd id="revision"></dd></div>
       </dl>
+      <table id="limits" hidden>
+        <caption>Wirksame Grenzwerte</caption>
+        <tbody id="settings"></tbody>
+      </table>
       <table id="observation" tabindex="-1">
         <caption>Beobachtung</caption>
         <tbody>

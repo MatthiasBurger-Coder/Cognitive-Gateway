@@ -41,10 +41,12 @@ async function intercept({requestId,request}) {
     return respond(200,type,readFileSync(new URL("../../scripts/operator/"+file,import.meta.url)));
   }
   if (pathname==="/favicon.ico") return respond(404,"text/plain","");
-  assert.equal(pathname,"/operator/v1/scopes/team-a/connectors/fixture-1/health");
+  const view=["limits","oversized","extra","denyLimits"].includes(reply)?"limits":"health";
+  assert.equal(pathname,"/operator/v1/scopes/team-a/connectors/fixture-1/"+view);
   const headers=new Headers(request.headers);
   assert.equal(headers.get("X-CG-Operator"),"1");
   requests.push(headers.get("X-CG-Expected-Revision"));
+  if (reply==="denyLimits") return respond(403,"application/json","{}");
   if (reply==="offline") return send("Fetch.failRequest",{requestId,errorReason:"InternetDisconnected"});
   if (reply==="stall") { paused=requestId; return; }
   if (typeof reply==="number") return respond(reply,"application/json",JSON.stringify({code:"PRIVATE_CANARY"}));
@@ -53,6 +55,15 @@ async function intercept({requestId,request}) {
   const state=["stale","aging","invalid"].includes(reply)?"healthy":reply;
   const body={source:"mcp_host",revision:"18446744073709551615",observed_at:observed,
     expires_at:observed+15,state,partial:state==="unknown"};
+  if (view==="limits") {
+    delete body.state;
+    delete body.partial;
+    body.limits={inbound_frame_bytes:8192,outbound_frame_bytes:4096,message_bytes:8192,
+      inventory_bytes:65536,items:1024,pages:8,events_per_request:64,
+      call_timeout_ns:1000000000,shutdown_ns:5000000000};
+    if (reply==="oversized") body.limits.inbound_frame_bytes=8193;
+    if (reply==="extra") body.limits.secret="PRIVATE_CANARY";
+  }
   if (reply==="invalid") body.payload="<img src=x>PRIVATE_CANARY";
   return respond(200,"application/json",JSON.stringify(body));
 }
@@ -147,6 +158,21 @@ try {
   await submit("stall");
   await waitFor(status+".includes('Kein gültiger')");
   await cleared();
+  const chooseLimits = () => evaluate(`document.getElementById("view").value="limits";
+    document.getElementById("view").dispatchEvent(new Event("input",{bubbles:true}))`);
+  for (const bad of ["denyLimits","oversized","extra"]) {
+    await chooseLimits();
+    await submit("limits");
+    await waitFor("document.getElementById('report').dataset.state==='limits'");
+    assert.equal(requests.at(-1),null);
+    assert.equal(await evaluate("document.getElementById('settings').rows.length"),9);
+    assert(await evaluate("document.getElementById('limits').innerText.includes('8.192 Byte')"));
+    await submit(bad);
+    await waitFor(status+".includes(" + JSON.stringify(bad==="denyLimits"?"verweigert":"Kein gültiger") + ")");
+    assert.equal(requests.at(-1),"18446744073709551615");
+    assert.equal(await evaluate("document.getElementById('settings').rows.length"),0);
+    await cleared();
+  }
   assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
   console.log(JSON.stringify({fixture:"operator/v1",requests:requests.length,keyboard:true,expiry:true,denial:true}));
 } finally {

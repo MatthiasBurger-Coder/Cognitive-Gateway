@@ -1,7 +1,7 @@
 # Operator shell · connector health
 
-The [static shell](../scripts/operator/index.html) consumes the single
-[operator v1 read](operator-api.md) for #374 and #375. Keep the administrative
+The [static shell](../scripts/operator/index.html) consumes the health and
+limits [operator v1 reads](operator-api.md) for #374–377. Keep the administrative
 origin disabled until the listener, identity, policy and audit owners have
 qualified the deployment described in [ADR-032](adr/ADR-032-operator-interface.md).
 The shell cannot issue a session or exchange a developer monitor grant.
@@ -39,6 +39,16 @@ healthy observation. A missing session or failed read gives no component
 status. Only host state is available. Provider reachability, dependencies,
 other services, authorized lists, command previews and writes require
 separate owner contracts.
+
+## Effective limits
+
+Select **Grenzwerte** for the current host limits. This requests a separate
+authorization decision. A health read grants no access to configuration.
+The host caps each frame by both its direction and the message limit.
+Values are effective byte counts, item counts or nanoseconds. Switching
+views clears the previous observation. A missing, extra or out-of-range
+field invalidates the response. Registry, policy explanations, model
+profiles and lifecycle operations remain outside this view.
 
 ## Browser fixture
 

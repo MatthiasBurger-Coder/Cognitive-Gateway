@@ -37,7 +37,9 @@ function reset(clearTarget) {
     element(id).textContent = "";
   }
   if (clearTarget) target.reset();
-  read.textContent = "Status abrufen";
+  element("limits").hidden = true;
+  element("settings").replaceChildren();
+  read.textContent = "Abrufen";
   element("clear").textContent = "Leeren";
   updateButton();
 }
@@ -53,14 +55,50 @@ function segment(id) {
   return /^[a-zA-Z0-9._-]{1,128}$/.test(id) && id !== "." && id !== "..";
 }
 
-function valid(sample) {
-  return sample?.source === "mcp_host" && Object.keys(sample).length === 6
+const fields = [
+  ["inbound_frame_bytes", "Eingehender Frame", 16777216, "Byte"],
+  ["outbound_frame_bytes", "Ausgehender Frame", 16777216, "Byte"],
+  ["message_bytes", "Nachricht", 16777216, "Byte"],
+  ["inventory_bytes", "Inventar", 67108864, "Byte"],
+  ["items", "Einträge", 65536, ""],
+  ["pages", "Seiten", 1024, ""],
+  ["events_per_request", "Ereignisse pro Anfrage", 4096, ""],
+  ["call_timeout_ns", "Zeitlimit für Aufrufe", 3600000000000, "ns"],
+  ["shutdown_ns", "Zeitlimit zum Beenden", 5000000000, "ns"]
+];
+
+function validLimits(values) {
+  return values && Object.keys(values).length === fields.length
+    && fields.every(([key,,max]) => Number.isSafeInteger(values[key])
+      && values[key] > 0 && values[key] <= max)
+    && values.inbound_frame_bytes <= values.message_bytes
+    && values.outbound_frame_bytes <= values.message_bytes;
+}
+
+function renderLimits(values) {
+  const rows = element("settings");
+  for (const [key,label,,unit] of fields) {
+    const row = rows.insertRow();
+    const heading = document.createElement("th");
+    heading.scope = "row";
+    heading.textContent = label;
+    row.append(heading);
+    row.insertCell().textContent = (values[key].toLocaleString("de-DE")+" "+unit).trim();
+  }
+  element("limits").hidden = false;
+}
+
+function valid(sample, view) {
+  return sample?.source === "mcp_host"
     && typeof sample.revision === "string" && /^(0|[1-9]\d{0,19})$/.test(sample.revision)
     && BigInt(sample.revision) <= 18446744073709551615n
     && Number.isSafeInteger(sample.observed_at) && sample.observed_at >= 0
     && sample.expires_at === sample.observed_at + 15
     && sample.observed_at * 1000 <= Date.now()
-    && states.has(sample.state) && sample.partial === (sample.state === "unknown");
+    && (view === "limits"
+      ? Object.keys(sample).length === 5 && validLimits(sample.limits)
+      : Object.keys(sample).length === 6 && states.has(sample.state)
+        && sample.partial === (sample.state === "unknown"));
 }
 
 function show(sample, scope, connector) {
@@ -71,8 +109,11 @@ function show(sample, scope, connector) {
     return;
   }
   revision = sample.revision;
-  const [title, reason] = states.get(sample.state);
-  report.dataset.state = sample.state;
+  const [title, reason] = sample.limits
+    ? ["Konfiguration des Konnektors", "Für Frames gilt jeweils der kleinere Wert aus Richtungs- und Nachrichtenlimit. Die Werte stammen aus der aktiven Hostkonfiguration."]
+    : states.get(sample.state);
+  if (sample.limits) renderLimits(sample.limits);
+  report.dataset.state = sample.state ?? "limits";
   element("heading").textContent = title;
   element("reason").textContent = reason;
   element("area").textContent = scope;
@@ -92,7 +133,7 @@ function show(sample, scope, connector) {
 target.addEventListener("input", event => {
   if (event.target === element("scope") && (!report.hidden || active)) element("connector").value = "";
   reset(false);
-  announce("Ziel geändert. Bitte Status abrufen.");
+  announce("Ziel geändert. Bitte erneut abrufen.");
 });
 element("clear").onclick = () => {
   reset(true);
@@ -114,6 +155,7 @@ target.onsubmit = async event => {
   event.preventDefault();
   if (active || performance.now() < nextRead) return;
   const scope = element("scope").value, connector = element("connector").value;
+  const view = element("view").value === "limits" ? "limits" : "health";
   const headers = {"X-CG-Operator":"1"};
   if (revision !== undefined && scope === element("area").textContent
       && connector === element("name").textContent) headers["X-CG-Expected-Revision"] = revision;
@@ -130,7 +172,7 @@ target.onsubmit = async event => {
   element("clear").textContent = "Abbrechen";
   announce("Status wird abgerufen …");
   try {
-    const response = await fetch("/operator/v1/scopes/"+scope+"/connectors/"+connector+"/health", {
+    const response = await fetch("/operator/v1/scopes/"+scope+"/connectors/"+connector+"/"+view, {
       headers, signal:controller.signal, mode:"same-origin", credentials:"same-origin",
       cache:"no-store", redirect:"error", referrerPolicy:"no-referrer"
     });
@@ -144,7 +186,7 @@ target.onsubmit = async event => {
         || response.headers.get("Cache-Control") !== "no-store") throw new Error("Unexpected response headers");
     const sample = await response.json();
     if (active !== controller) return;
-    if (!valid(sample) || controller.signal.aborted
+    if (!valid(sample, view) || controller.signal.aborted
         || (headers["X-CG-Expected-Revision"] ?? sample.revision) !== sample.revision) throw new Error("Invalid health observation");
     show(sample, scope, connector);
   } catch {
