@@ -82,6 +82,25 @@ def exchange(child, replies, samples):
             samples.append(elapsed)
 
 
+def check_methods(mode, methods, mirror):
+    # The fixture has initialize, a notification, two excluded calls and COUNT pings.
+    # Each fresh process starts with host sequence 1.
+    expected = Counter()
+    for request in [1, *range(5, COUNT + 5)]:
+        if mode == "sampled" and request % 4:
+            continue
+        operations = ("delivery", "handle", "dispatch") if request == 1 else ("delivery", "handle")
+        for span, operation in enumerate(operations, 1):
+            for outcome in (None, "returned"):
+                expected[request, span, operation, outcome] += 1
+    actual = Counter((row["context"]["request"], row["span"], row["operation"], row["outcome"])
+                     for row in methods)
+    if actual != expected:
+        raise ValueError(f"{mode}: unexpected, duplicate or missing method events")
+    if mode == "mirror" and [json.loads(line) for line in mirror.splitlines()] != methods:
+        raise ValueError("private mirror differs from stderr method stream")
+
+
 def probe(binary, root, mode):
     path = root / mode
     if mode == "existing":
@@ -139,20 +158,23 @@ def probe(binary, root, mode):
     if mode == "mirror_full" and (not path.is_file() or mirror):
         raise ValueError("mirror fault not exercised")
     events = Counter()
+    methods = []
     for line in logs.splitlines():
         try:
             row = json.loads(line)
-            if "span" in row:
-                if mode == "sampled" and row.get("context", {}).get("request", -1) % 4:
-                    raise ValueError("unsampled request emitted a method event")
-                events["start" if row["outcome"] is None else "terminal"] += 1
-            elif row["event"] in {"method_enter", "method_return", "method_error",
-                                  "method_unwind", "local_call_finished"}:
-                events[row["event"]] += 1
-            else:
-                events["other"] += 1
-        except (ValueError, KeyError):
+        except (json.JSONDecodeError, UnicodeDecodeError):
             events["diagnostic"] += 1
+            continue
+        if "span" in row:
+            methods.append(row)
+            events["start" if row["outcome"] is None else "terminal"] += 1
+        elif row.get("event") in {"method_enter", "method_return", "method_error",
+                                  "method_unwind", "local_call_finished"}:
+            events[row["event"]] += 1
+        else:
+            events["other"] += 1
+    if mode in ("stderr", "mirror", "sampled"):
+        check_methods(mode, methods, mirror)
     result = dict(exit=child.returncode, timeout=timed_out, replies=len(replies),
                   child_cpu_ms=round(cpu * 1000, 2), peak_before_close_kib=peak_kib,
                   mirror_bytes=len(mirror), events=dict(events))
