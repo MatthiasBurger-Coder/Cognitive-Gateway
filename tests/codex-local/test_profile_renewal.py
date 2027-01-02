@@ -6,7 +6,11 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import runpy
+import select
+import shutil
 import subprocess
+import time
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -51,7 +55,7 @@ def fixture(root):
                 canonical_scope=root.name, revision="v1", resources=resources)
 
 
-def maintenance_worker(pipe, root, options, now, mode):
+def maintenance_worker(pipe, root, options, now, mode, barrier):
     """Run one scheduler wake in a fresh interpreter, with real locks and files."""
     class Sleeping(Exception):
         pass
@@ -91,6 +95,8 @@ def maintenance_worker(pipe, root, options, now, mode):
             patch.object(installer, "print", lambda text, **_: messages.append(text), create=True), \
             patch("os.replace", side_effect=publish):
         try:
+            if barrier is not None:
+                barrier.wait()
             installer.maintain()
         except Sleeping as sleeping:
             pipe.send((sleeping.args[0], health.call_count, protocol.call_count, messages))
@@ -306,11 +312,11 @@ class Renewal(unittest.TestCase):
         installer.check_protocol.reset_mock()
         return 1000000 + 30 * 86400
 
-    def worker(self, now, mode, *, root=None, options=None):
+    def worker(self, now, mode, *, root=None, options=None, barrier=None):
         context = multiprocessing.get_context("spawn")
         parent, child = context.Pipe()
         process = context.Process(target=maintenance_worker,
-                                  args=(child, root or self.root, options or self.options, now, mode))
+                                  args=(child, root or self.root, options or self.options, now, mode, barrier))
         process.start()
         child.close()
 
@@ -467,21 +473,116 @@ class Renewal(unittest.TestCase):
                     for folder in (self.directory, directory)
                     for path in folder.rglob("*") if path.is_file()}
 
+        def unchanged():
+            barrier = multiprocessing.get_context("spawn").Barrier(3, timeout=10)
+            workers = [self.worker(now, "normal", barrier=barrier) for _ in range(2)]
+            workers.append(self.worker(now, "normal", root=other, options=options, barrier=barrier))
+            waits = []
+            for process, pipe in workers:
+                wait, health, probes, messages = self.receive(pipe)
+                self.assertEqual((health, probes, messages), (0, 0, []))
+                waits.append(wait)
+                process.join(5)
+                self.assertEqual(process.exitcode, 0)
+            self.assertEqual(waits[2], 3600)
+            self.assertIn(3600, waits[:2])
+            self.assertTrue(set(waits) <= {60, 3600})
+            self.assertEqual(files(), before)
+
         git("init", "-q")
+        unrelated = self.root / "unrelated.rs"
+        unrelated.write_text("fn example() {}")
+        git("add", "unrelated.rs")
+        git("commit", "-qm", "baseline")
         now = self.enroll() - 432001
         before = files()
-        (self.root / "unrelated").write_text("untracked")
-        (self.root / "QUALITY.md").touch()
+        unrelated.write_text("fn changed() {}")
+        unchanged()
+        unrelated.write_text("fn example() {}")
         git("commit", "-q", "--allow-empty", "-m", "fixture")
-        workers = [self.worker(now, "normal"), self.worker(now, "normal"),
-                   self.worker(now, "normal", root=other, options=options)]
-        for index, (process, pipe) in enumerate(workers):
-            wait, health, probes, messages = self.receive(pipe)
-            self.assertEqual((health, probes, messages), (0, 0, []))
-            self.assertIn(wait, (60, 3600) if index < 2 else (3600,))
-            process.join(5)
-            self.assertEqual(process.exitcode, 0)
-        self.assertEqual(files(), before)
+        unchanged()
+        path = self.root / "QUALITY.md"
+        stamp = path.stat()
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns - 2_000_000_000))
+        self.assertNotEqual(path.stat().st_mtime_ns, stamp.st_mtime_ns)
+        unchanged()
+        marker = self.selected(now)
+        self.assertEqual(self.wake(now + 1), (3600, 1, 1, []))
+        renewed = self.selected(now + 1)
+        self.assertNotEqual(renewed["overlay_sha256"], marker["overlay_sha256"])
+        self.assertEqual(renewed["source_evidence"], marker["source_evidence"])
+        self.assertEqual(renewed["enrollment"], marker["enrollment"])
+        control = {k: v for k, v in before.items() if directory in k.parents}
+        self.assertEqual({k: v for k, v in files().items() if directory in k.parents}, control)
+
+    def launch_maintenance(self, *, changed):
+        # Exercise the shipped entry point on a disposable project. The isolated
+        # network makes the ready probe fail even if a real service is running.
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name in ("install_codex_ordinary.py", "codex_gateway_hook.py", "profile_renewal.py"):
+            shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+        self.options.update({"--cwd": str(self.root), "--repository": str(self.root)})
+        options = self.options
+        args = ["-i", str(self.root / "cg-mcp")]
+        for pair in options.items():
+            args.extend(pair)
+        config = self.root / ".codex/config.toml"
+        config.parent.mkdir()
+        config.write_text('[mcp_servers.cognitive_gateway]\ncommand="/usr/bin/env"\nargs=' + json.dumps(args))
+        env = {"PATH": os.defpath, "HOME": str(self.root.parent), "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", *args],
+                cwd=self.root, env=env, timeout=10)
+
+        git("init", "-q")
+        git("add", "QUALITY.md", renewal.SOURCES["process"])
+        git("commit", "-qm", "enrolled")
+        head = git("rev-parse", "HEAD")
+        now = int(time.time())
+        with patch("time.time", return_value=now if changed else now - 25 * 86400):
+            self.install()
+        current = self.selected(now)
+        self.assertIsNotNone(current)
+        actual = runpy.run_path(str(scripts / "codex_gateway_hook.py"))
+        self.assertEqual(actual["launcher"]()[2], options)
+        self.assertEqual(actual["installed_ordinary"](options, ""), self.directory)
+        incident = self.directory / "maintenance.json"
+        self.assertFalse(incident.exists())
+        if changed:
+            (self.root / "QUALITY.md").write_text("PRIVATE_CANARY")
+        base = str(self.root.parent)
+        command = ["bwrap", "--unshare-net", "--die-with-parent", "--ro-bind", "/usr", "/usr",
+                   "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+                   "--dev", "/dev", "--proc", "/proc", "--bind", base, base, "--chdir", str(self.root),
+                   "/usr/bin/python3", "-IB", str(scripts / "install_codex_ordinary.py"), "--maintain"]
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 10)[0], "no maintenance warning")
+                warning = child.stdout.readline().decode()
+            finally:
+                child.terminate()
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=3)
+        reason = "confirmation_required" if changed else "model_unavailable"
+        self.assertIn(f'CG project "project" ordinary {reason},', warning)
+        self.assertNotIn("PRIVATE_CANARY", warning)
+        self.assertEqual(json.loads(incident.read_text())["reason"], reason)
+        self.assertEqual(hook.ordinary_marker(self.directory), current)
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+
+    @unittest.skipUnless(os.environ.get("CG_TEST_MAINTENANCE_CLI") == "1", "requires isolated Bubblewrap")
+    def test_maintain_cli_revalidates_uncommitted_source(self):
+        self.launch_maintenance(changed=True)
+
+    @unittest.skipUnless(os.environ.get("CG_TEST_MAINTENANCE_CLI") == "1", "requires isolated Bubblewrap")
+    def test_maintain_cli_attempts_due_renewal_without_commit(self):
+        self.launch_maintenance(changed=False)
 
     def test_renewal_preserves_enrollment_and_skips_unrelated_changes(self):
         expiry = self.enroll()
