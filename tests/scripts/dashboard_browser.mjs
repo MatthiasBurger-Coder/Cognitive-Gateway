@@ -82,6 +82,22 @@ async function checkDashboard() {
   }
   await waitFor("document.querySelector('#nav-memory')!==null");
   assert(await evaluate("document.body.innerText.includes('Kein Treffer bestätigt')"));
+  const last=await evaluate("document.getElementById('time').textContent");
+  assert(last.startsWith("Letzter Abruf"));
+  await send("Network.enable");
+  const network=offline=>send("Network.emulateNetworkConditions",{
+    offline,latency:0,downloadThroughput:-1,uploadThroughput:-1
+  });
+  await network(true);
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('status').textContent.includes('Verbindung unterbrochen')");
+  assert.equal(await evaluate("document.getElementById('time').textContent"),last);
+  assert.equal(await evaluate("document.getElementById('content').textContent"),"");
+  assert.equal(await evaluate("document.getElementById('turn').options.length"),0);
+  await network(false);
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('status').textContent==='Wieder verbunden'");
+  assert(await evaluate("document.body.innerText.includes('Kein Treffer bestätigt')"));
   if (process.env.CG_TEST_SCREENSHOT) {
     await send("Emulation.setDeviceMetricsOverride",{width:1360,height:840,deviceScaleFactor:1,mobile:false});
     const {data}=await send("Page.captureScreenshot",{format:"png"});

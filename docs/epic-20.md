@@ -73,7 +73,10 @@ are kept in a private journal. Collection is best effort. A busy writer
 or unavailable private directory can leave a gap. No prompt is saved.
 Updates are polled every five seconds. An observation older than 30
 seconds is marked stale. On disconnect the browser removes the current
-data and retries. A denied grant requires a new sign-in.
+data and retries. The last successful refresh time remains visible until
+the grant expires or the project changes. A timeout and a lost connection
+have separate messages. Recovery appears on the first successful refresh.
+A denied grant requires a new sign-in.
 
 If no event arrives, compare the checkout root and the registered
 launcher, confirm the all-ordinary marker and the process environment,

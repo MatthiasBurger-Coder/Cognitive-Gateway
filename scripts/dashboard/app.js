@@ -41,6 +41,7 @@ function ref(id) {
   return detail;
 }
 let bearer = "", data = null, view = "live", page = 0, filters = {}, epoch = 0, timer, expiry;
+let disconnected = false;
 const content = $("content");
 function cards(items) {
   const row = node("div");
@@ -199,15 +200,16 @@ function timeline(events) {
     date(r.at),label(r.stage),label(r.source),ref(r.turn),ref(r.session)]),"Letzte Ereignisse",true);
   content.append(node("small","Bis zu 512 Ereignisse · Abruf alle 5 s · nach 30 s veraltet"));
 }
-function reset() {
+function reset(keepExpiry=false) {
   data=null;
   filters={};
   page=0;
-  clearTimeout(expiry);
+  if (!keepExpiry) clearTimeout(expiry);
   for (const id of ["turn","nav","heading","stamp","filters","content","pages","time"]) $(id).replaceChildren();
 }
 function logout(message="") {
   ++epoch;
+  disconnected=false;
   clearTimeout(timer);
   reset();
   bearer="";
@@ -249,7 +251,11 @@ async function read(path) {
 async function refresh(change=false) {
   clearTimeout(timer);
   const run=++epoch;
-  if (change) reset();
+  if (change) {
+    reset();
+    disconnected=false;
+    $("status").textContent="";
+  }
   try {
     const scopes=await read("/v1/scopes");
     if (run!==epoch) return;
@@ -260,7 +266,8 @@ async function refresh(change=false) {
     if (next.scope!==$("scope").value || next.expires*1000<=Date.now()) throw new Error("denied");
     $("login").hidden=true;
     $("workspace").hidden=$("logout").hidden=false;
-    $("status").textContent="";
+    $("status").textContent=disconnected ? "Wieder verbunden" : "";
+    disconnected=false;
     $("time").textContent="Letzter Abruf "+date(next.refreshed);
     const version=d=>JSON.stringify({...d,refreshed:0});
     if (!data || version(next)!==version(data) || (next.live||[]).some(e=>
@@ -274,8 +281,12 @@ async function refresh(change=false) {
   } catch(e) {
     if (run!==epoch) return;
     if (e.message==="denied") return logout("Zugriff verweigert oder Freigabe abgelaufen.");
-    reset();
-    $("status").textContent="Verbindung unterbrochen. Neuer Versuch in 5 Sekunden.";
+    const last=$("time").textContent;
+    reset(true);
+    disconnected=true;
+    $("time").textContent=last;
+    const problem=e.name==="TimeoutError" ? "Zeitüberschreitung" : "Verbindung unterbrochen";
+    $("status").textContent=problem+". Neuer Versuch in 5 Sekunden.";
   }
   if (run===epoch) timer=setTimeout(()=>refresh(),5000);
 }
