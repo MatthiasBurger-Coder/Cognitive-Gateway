@@ -256,6 +256,14 @@ def browser():
         # Identical private filenames, independent references and result counts.
         primary["memory"][0].update(kind="test_execution",reason="verification",freshness="partial")
         primary["memory"][1]["freshness"]="stale"
+        # One revision shared across turns and two revisions within one turn.
+        alternate = events.digest(first["scope"], "prior-revision")
+        sibling = events.digest(first["scope"], "sibling-turn")
+        first["references"].extend([alternate, sibling])
+        write(base/"access.json", first)
+        primary["memory"][1]["revision"] = alternate
+        primary["memory"][2].update(turn=sibling, revision=alternate)
+        primary["memory"][3]["turn"] = sibling
         secondary["memory"]=secondary["memory"][:1]
         write(base/"snapshot.json", primary)
         write(other/"snapshot.json", secondary)
