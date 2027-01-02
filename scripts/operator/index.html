@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Konnektorstatus · Cognitive Gateway</title>
+  <link rel="stylesheet" href="/operator/style.css">
+  <script defer src="/operator/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32">
+      <path d="M16 2 29 9v14l-13 7L3 23V9zM3 9l13 7 13-7M16 16v14" fill="none" stroke="currentColor" stroke-width="2"/>
+    </svg>
+    Cognitive Gateway
+  </div>
+  <span>Betrieb · Nur Lesen</span>
+</header>
+<main>
+  <p class="eyebrow">ÜBERSICHT</p>
+  <h1>Konnektorstatus</h1>
+  <p>Der lokale MCP-Host meldet seinen Zustand. Die Erreichbarkeit des Anbieters wird dabei nicht geprüft.</p>
+  <form id="target" autocomplete="off" aria-label="Ziel auswählen">
+    <label>Bereich<input id="scope" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
+    <label>Konnektor<input id="connector" required maxlength="128" spellcheck="false" aria-describedby="hint"></label>
+    <button id="read" disabled>Status abrufen</button>
+    <button type="button" id="clear">Leeren</button>
+    <small id="hint">Nur Kennungen eingeben. Die bestehende Sitzung muss für dieses Ziel freigegeben sein.</small>
+  </form>
+  <noscript>Für die Statusabfrage ist JavaScript erforderlich.</noscript>
+  <div id="status" role="status" aria-atomic="true">Noch keine Beobachtung abgerufen.</div>
+  <section id="report" hidden aria-labelledby="heading">
+    <nav aria-label="Freigegebene Ansicht">
+      <a href="#heading">Zustand</a>
+      <a href="#observation">Beobachtung</a>
+    </nav>
+    <article>
+      <h2 tabindex="-1" id="heading"></h2>
+      <p id="reason"></p>
+      <dl>
+        <div><dt>Bereich</dt><dd id="area"></dd></div>
+        <div><dt>Konnektor</dt><dd id="name"></dd></div>
+        <div><dt>Revision</dt><dd id="revision"></dd></div>
+      </dl>
+      <table id="observation" tabindex="-1">
+        <caption>Beobachtung</caption>
+        <tbody>
+          <tr><th scope="row">Quelle</th><td>Lokaler MCP-Host</td></tr>
+          <tr><th scope="row">Erfasst</th><td id="observed"></td></tr>
+          <tr><th scope="row">Gültig bis</th><td id="expires"></td></tr>
+        </tbody>
+      </table>
+    </article>
+  </section>
+</main>
+</body>
+</html>
