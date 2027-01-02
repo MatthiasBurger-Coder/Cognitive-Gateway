@@ -6,6 +6,19 @@ at `afe7f828d8cf2ff5f17541be96709c2f7fe8b248`. The table records source
 capabilities. A missing installed path blocks that scenario. No background
 watch, new model, data store or permission follows from this inventory.
 
+Every event, model recommendation, strategy change and agent composition
+must preserve current permissions, scope and aggregate budgets. None can
+skip CG-04 ProcessReadiness or CG-09, grant authority or reset a reservation.
+CG-08 owns resolution. EPIC-06 (#262) composes invocation eligibility with
+the existing CG-26 router (#217).
+
+| Integration status | Required evidence and owner |
+|---|---|
+| BLOCKED · unsolicited intake | #659 must show an authenticated source receipt and replay checkpoint bound to the current project. |
+| BLOCKED · durable notification | #660–#661 must reconcile one persisted disposition and claim with an independent channel receipt across restart. |
+| BLOCKED · effect and recovery | #661 with #223 and #271 must demonstrate current consent, denial without effect and reconciliation after lost acknowledgement. |
+| BLOCKED · comparative qualification | #666 must link independent results to the current session, approved thresholds and the frozen comparison below. |
+
 ## What can handle a failing build?
 
 An operator wants one notification when a watched project's required build
