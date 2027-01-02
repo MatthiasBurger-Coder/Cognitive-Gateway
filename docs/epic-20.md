@@ -73,7 +73,10 @@ are kept in a private journal. Collection is best effort. A busy writer
 or unavailable private directory can leave a gap. No prompt is saved.
 Updates are polled every five seconds. An observation older than 30
 seconds is marked stale. On disconnect the browser removes the current
-data and retries. A denied grant requires a new sign-in.
+data and retries. The last successful refresh time remains visible until
+the grant expires or the project changes. A timeout and a lost connection
+have separate messages. Recovery appears on the first successful refresh.
+A denied grant requires a new sign-in.
 
 If no event arrives, compare the checkout root and the registered
 launcher, confirm the all-ordinary marker and the process environment,
@@ -184,6 +187,13 @@ All times are UTC Unix seconds. The helper `digest` below refers to
   source, revision and at. Memory adds kind, freshness and reason.
   Lessons add origin (turn A), outcome, review, constraint, capture,
   reviewed and recalled. The turn is B. Use null for absent dates.
+  Supply optional opaque `validation_ref` and `review_ref` from the outcome
+  verifier and independent reviewer. Grant both for display. Withdrawing
+  either hides the row. The owner can supply current `eligibility` as
+  `eligible`, `ineligible` or `unknown`. Omission means unknown. A positive
+  status requires distinct references, a complete or recovered capture,
+  a known constraint and dated approval. The dashboard cannot authenticate
+  reviewers or grant access. Owners must validate these facts at publication.
   Add a `requires` list of dependent opaque grants on any row that
   must disappear with another source. Remove revoked rows and their
   dependent suggestions on refresh.
@@ -234,7 +244,11 @@ pilot records and independent review for the real run.
 
 For development, set the [activation test variables](client-activation.md)
 and build the binaries in [turn consultation](turn-consultation.md).
-The browser check uses Node 22+ and installed Google Chrome. The final
+The browser check uses Node 22+ and installed Google Chrome. Set
+`CG_DASHBOARD_BROWSER=1` for the final command to compare the rendered
+decision with the real CLI and check withdrawal on refresh. Its synthetic
+turn uses the fixture owner and receipt as session and turn inputs.
+This does not establish a real client decision. The final
 command requires Docker and the debug `cg-verify-development` binary in
 `CG_EDIT_BIN`. Run only in the disposable test environment.
 

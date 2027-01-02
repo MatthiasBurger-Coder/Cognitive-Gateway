@@ -683,6 +683,74 @@ fn admission_scope_binding_mapping_and_revision_are_checked_before_effects() {
     let ctx = CallContext::new(text("different"), Instant::now() + Duration::from_secs(1));
     assert!(host.invoke_with_context(&request(), None, &ctx).is_err());
 }
+type CallWorker = std::thread::JoinHandle<Result<ConnectorObservation, ConnectorFailure>>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum DispatchState {
+    Sent,
+    FinishedBeforeSend,
+    Watchdog,
+}
+
+fn wait_for_dispatch(events: &Events, worker: &CallWorker) -> DispatchState {
+    let correlation = request().correlation;
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        // Check completion first, then read the event history one last time.
+        let finished = worker.is_finished();
+        let expired = Instant::now() >= until;
+        if events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == EventKind::Sent && e.correlation == correlation)
+        {
+            return DispatchState::Sent;
+        }
+        if finished {
+            return DispatchState::FinishedBeforeSend;
+        }
+        if expired {
+            return DispatchState::Watchdog;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn collect_failure(worker: CallWorker, state: &DispatchState) -> ConnectorFailure {
+    let until = Instant::now() + Duration::from_secs(2);
+    while !worker.is_finished() {
+        assert!(Instant::now() < until, "worker stalled after {state:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    match worker.join().expect("MCP worker panicked") {
+        Ok(_) => panic!("unexpected success after {state:?}"),
+        Err(failure) => failure,
+    }
+}
+
+#[test]
+fn early_worker_exit_preserves_the_pre_send_failure() {
+    let events = Arc::new(Events::default());
+    let host = build(
+        "slow",
+        Limits::default(),
+        Arc::new(Authority::default()),
+        events.clone(),
+    );
+    ready(&host);
+    let worker = std::thread::spawn(move || {
+        let context = CallContext::new(request().correlation, Instant::now());
+        host.invoke_with_context(&request(), None, &context)
+    });
+    let state = wait_for_dispatch(&events, &worker);
+    let failure = collect_failure(worker, &state);
+    assert_eq!(state, DispatchState::FinishedBeforeSend);
+    assert_eq!(failure.code, ConnectorFailureCode::Timeout);
+    assert_eq!(failure.effect, ConnectorEffect::NotDispatched);
+}
+
 #[test]
 fn cancellation_timeout_backpressure_disable_and_effect_uncertainty() {
     for cancel in [false, true] {
@@ -697,38 +765,48 @@ fn cancellation_timeout_backpressure_disable_and_effect_uncertainty() {
             events.clone(),
         ));
         ready(&host);
-        let context = CallContext::new(
-            request().correlation,
-            Instant::now() + Duration::from_millis(if cancel { 1000 } else { 50 }),
-        );
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let runner = host.clone();
-        let control = context.clone();
         let thread = std::thread::spawn(move || {
             let mut r = request();
             r.class = ConnectorOperationClass::Mutate;
             r.capability = CapabilityId::new("records.z-mutate").unwrap();
+            let control = CallContext::new(
+                r.correlation.clone(),
+                Instant::now() + Duration::from_millis(if cancel { 1000 } else { 50 }),
+            );
+            if tx.send(control.clone()).is_err() {
+                control.cancel();
+            }
             runner.invoke_with_context(&r, None, &control)
         });
-        let until = Instant::now() + Duration::from_secs(2);
-        while !events
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e.kind == EventKind::Sent && e.correlation == request().correlation)
-        {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(host.session_state().is_err());
-        assert_eq!(
-            host.invoke(&request()).unwrap_err().code,
-            ConnectorFailureCode::Backpressure
-        );
-        if cancel {
+        let Ok(context) = rx.recv_timeout(Duration::from_secs(2)) else {
+            drop(rx);
+            let failure = collect_failure(thread, &DispatchState::Watchdog);
+            panic!("worker startup failed: {:?}", failure.code);
+        };
+        let state = wait_for_dispatch(&events, &thread);
+        let probes = (state == DispatchState::Sent).then(|| {
+            (
+                host.session_state().is_err(),
+                host.invoke(&request()).err().map(|f| f.code),
+            )
+        });
+        if cancel || state == DispatchState::Watchdog {
             context.cancel();
         }
-        let failure = thread.join().unwrap().unwrap_err();
+        let failure = collect_failure(thread, &state);
+        assert_eq!(
+            state,
+            DispatchState::Sent,
+            "cancel={cancel}, result={:?}, effect={:?}",
+            failure.code,
+            failure.effect
+        );
+        assert_eq!(
+            probes,
+            Some((true, Some(ConnectorFailureCode::Backpressure)))
+        );
         assert_eq!(
             failure.code,
             if cancel {
@@ -757,26 +835,17 @@ fn cancellation_timeout_backpressure_disable_and_effect_uncertainty() {
     ready(&host);
     let runner = host.clone();
     let thread = std::thread::spawn(move || runner.invoke(&request()));
-    let until = Instant::now() + Duration::from_secs(2);
-    while !events
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|e| e.kind == EventKind::Sent && e.correlation == request().correlation)
-    {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let state = wait_for_dispatch(&events, &thread);
+    let disabled = host.lifecycle(&target(), ConnectorLifecycleCommand::Disable);
+    let failure = collect_failure(thread, &state);
     assert_eq!(
-        host.lifecycle(&target(), ConnectorLifecycleCommand::Disable)
-            .unwrap(),
-        ConnectorLifecycleState::Disabled
+        state,
+        DispatchState::Sent,
+        "disable result={:?}",
+        failure.code
     );
-    assert_eq!(
-        thread.join().unwrap().unwrap_err().code,
-        ConnectorFailureCode::Cancelled
-    );
+    assert_eq!(disabled.unwrap(), ConnectorLifecycleState::Disabled);
+    assert_eq!(failure.code, ConnectorFailureCode::Cancelled);
 }
 #[test]
 fn deadlines_limits_and_stdio_configuration_are_bounded() {

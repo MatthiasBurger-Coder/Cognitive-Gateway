@@ -10,6 +10,7 @@ const labels = {
   git_cochange:"Git-Hinweis", test_execution:"Testausführung", project:"Projekt", lesson:"Lektion",
   unknown:"Unbekannt", current:"Aktuell", stale:"Veraltet", partial:"Unvollständig", approved:"Freigegeben",
   pending:"Prüfung offen", retrieved:"Abgerufen", applied:"Übernommen", complete:"Erfasst",
+  eligible:"Zulässig", ineligible:"Nicht zulässig",
   recovered:"Wiederhergestellt", interrupted:"Unterbrochen", revision:"Revision", task:"Aufgabe",
   history:"Verlauf", verification:"Prüfung", task_match:"Aufgabenbezug", revision_match:"Revisionsbezug",
   receipt:"Beleg", diagnostic:"Diagnose", pilot:"Pilot", hook:"Codex-Hook",
@@ -40,6 +41,7 @@ function ref(id) {
   return detail;
 }
 let bearer = "", data = null, view = "live", page = 0, filters = {}, epoch = 0, timer, expiry;
+let disconnected = false;
 const content = $("content");
 function cards(items) {
   const row = node("div");
@@ -108,22 +110,40 @@ function rate(r) {
   return [r.denominator ? num(100*r.rate)+" %" : "Unbekannt",
           r.numerator+" / "+r.denominator, num(r.unknown)];
 }
+function reportAge(report) {
+  const seconds=Math.max(0,data.refreshed-report.at);
+  if (seconds<60) return seconds+" s";
+  if (seconds<3600) return Math.floor(seconds/60)+" min";
+  return num(Math.floor(seconds/3600))+" h";
+}
 function analytics(report) {
   cards([["Aufgaben",report.population],["Fehlend",report.missing],["Ausgeschlossen",report.excluded],
          ["Vollständige Paare",report.pairs.length],["Ohne Vergleich",report.unmatched]]);
-  content.append(node("p",report.start+" · "+report.days+" Tage · Bericht vom "+date(report.at)));
+  const last=new Date(report.start+"T00:00:00Z");
+  last.setUTCDate(last.getUTCDate()+report.days-1);
+  const age=node("span",reportAge(report));
+  age.id="report-age";
+  const summary=node("p","Kohorte "+report.start+" bis "+last.toISOString().slice(0,10)+
+                     " (UTC) · Bericht vom "+date(report.at)+" · Alter beim Abruf ");
+  summary.append(age);
+  content.append(summary);
+  if (!report.groups.length) content.append(node("p",report.population
+    ? "Keine auswertbaren Aufgaben in der Kohorte." : "Die Kohorte ist leer."));
   for (const g of report.groups) {
     const r=g.reviews;
+    const group=g.client+" · Klasse "+short(g.task_class);
     table(["Messwert","Anteil","Anzahl / bekannt","Unbekannt"],[
       ["Erste Prüfung bestanden",...rate(g.first_pass)],["Belegte Änderung",...rate(g.reuse)],
       ["Rückfall in 7 Tagen",...rate(g.recurrence)],["Unabhängig geprüft",...rate(r.coverage)],
       ["Schädlich",...rate(r.harmful)],["Irreführend",...rate(r.misleading)],["Unnötig",...rate(r.unnecessary)]
-    ],g.client+" · Klasse "+short(g.task_class)+" · "+g.tasks+" Aufgaben");
+    ],group+" · "+g.tasks+" Aufgaben");
+    content.append(node("small","Eine Empfehlung kann in mehreren Kategorien zählen. "+
+                        "Empfehlungen mit mehreren negativen Merkmalen: "+num(r.overlap)));
     table(["Messwert","Wert","Bekannt","Unbekannt / ungelöst"],[
       ["Weitere Versuche Ø",num(g.rework.mean),g.rework.known,g.rework.unknown],
       ["Reparatur in Minuten · Median",num(g.repair_minutes.median),g.repair_minutes.verified,g.repair_minutes.unresolved],
       ["Tokens ein / aus",num(g.tokens.input)+" / "+num(g.tokens.output),g.tokens.known,g.tokens.unknown]
-    ],"Aufwand");
+    ],"Aufwand · "+group);
   }
   table(["Client","Δ Sekunden","Δ Tokens"],report.pairs.map(p=>[p.client,num(p.seconds),num(p.tokens)]),
         "Mit CG minus Kontrolllauf",true);
@@ -156,9 +176,11 @@ function render() {
     ]),"Freigegebene Fakten",true);
   } else if (view==="lessons") {
     const shown=filter(rows.filter(selected),[["review","Prüfstatus"]]);
-    table(["Lektion","Aufgabe A","Ergebnis","Erfasst","Zustand","Prüfung","Geprüft","Gültigkeit","Aufgabe B","Abgerufen","Quelle","Revision"],
-      shown.map(r=>[ref(r.id),ref(r.origin),ref(r.outcome),date(r.at),label(r.capture),label(r.review),date(r.reviewed),
-        label(r.constraint),ref(r.turn),date(r.recalled),ref(r.source),ref(r.revision)]),"Von der Erfassung zum Abruf",true);
+    table(["Lektion","Aufgabe A","Ergebnis","Ergebnisbeleg","Erfasst","Zustand","Prüfung","Prüfbeleg","Geprüft",
+      "Gültigkeit","Aktuelle Zulässigkeit","Aufgabe B","Abgerufen","Quelle","Revision"],
+      shown.map(r=>[ref(r.id),ref(r.origin),ref(r.outcome),ref(r.validation_ref),date(r.at),label(r.capture),
+        label(r.review),ref(r.review_ref),date(r.reviewed),label(r.constraint),label(r.eligibility),
+        ref(r.turn),date(r.recalled),ref(r.source),ref(r.revision)]),"Von der Erfassung zum Abruf",true);
     content.append(node("small","Ein Abruf allein belegt keine Anwendung."));
   } else if (view==="decisions") {
     if (!selected(rows)) { content.append(node("p","Keine Entscheidung für diese Aufgabe freigegeben.")); return; }
@@ -178,15 +200,16 @@ function timeline(events) {
     date(r.at),label(r.stage),label(r.source),ref(r.turn),ref(r.session)]),"Letzte Ereignisse",true);
   content.append(node("small","Bis zu 512 Ereignisse · Abruf alle 5 s · nach 30 s veraltet"));
 }
-function reset() {
+function reset(keepExpiry=false) {
   data=null;
   filters={};
   page=0;
-  clearTimeout(expiry);
+  if (!keepExpiry) clearTimeout(expiry);
   for (const id of ["turn","nav","heading","stamp","filters","content","pages","time"]) $(id).replaceChildren();
 }
 function logout(message="") {
   ++epoch;
+  disconnected=false;
   clearTimeout(timer);
   reset();
   bearer="";
@@ -228,7 +251,11 @@ async function read(path) {
 async function refresh(change=false) {
   clearTimeout(timer);
   const run=++epoch;
-  if (change) reset();
+  if (change) {
+    reset();
+    disconnected=false;
+    $("status").textContent="";
+  }
   try {
     const scopes=await read("/v1/scopes");
     if (run!==epoch) return;
@@ -239,19 +266,27 @@ async function refresh(change=false) {
     if (next.scope!==$("scope").value || next.expires*1000<=Date.now()) throw new Error("denied");
     $("login").hidden=true;
     $("workspace").hidden=$("logout").hidden=false;
-    $("status").textContent="";
+    $("status").textContent=disconnected ? "Wieder verbunden" : "";
+    disconnected=false;
     $("time").textContent="Letzter Abruf "+date(next.refreshed);
     const version=d=>JSON.stringify({...d,refreshed:0});
     if (!data || version(next)!==version(data) || (next.live||[]).some(e=>
          next.refreshed-e.at>30 && data.refreshed-e.at<=30)) show(next);
-    else data=next;
+    else {
+      data=next;
+      if ($("report-age")) $("report-age").textContent=reportAge(next.impact);
+    }
     clearTimeout(expiry);
     expiry=setTimeout(()=>logout("Freigabe abgelaufen."),Math.min(2147483647,next.expires*1000-Date.now()));
   } catch(e) {
     if (run!==epoch) return;
     if (e.message==="denied") return logout("Zugriff verweigert oder Freigabe abgelaufen.");
-    reset();
-    $("status").textContent="Verbindung unterbrochen. Neuer Versuch in 5 Sekunden.";
+    const last=$("time").textContent;
+    reset(true);
+    disconnected=true;
+    $("time").textContent=last;
+    const problem=e.name==="TimeoutError" ? "Zeitüberschreitung" : "Verbindung unterbrochen";
+    $("status").textContent=problem+". Neuer Versuch in 5 Sekunden.";
   }
   if (run===epoch) timer=setTimeout(()=>refresh(),5000);
 }

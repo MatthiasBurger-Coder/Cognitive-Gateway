@@ -42,14 +42,61 @@ async function waitFor(expression) {
   }
   throw new Error("Dashboard state timed out: "+expression.split(".")[0]);
 }
-try {
+async function checkDecision() {
+  const expected=JSON.parse(readFileSync(home+"/expected.json","utf8"));
+  await waitFor("document.getElementById('nav-decisions')!==null");
+  await evaluate("document.getElementById('turn').value="+JSON.stringify(expected.turn)+
+    ";document.getElementById('turn').onchange();document.getElementById('nav-decisions').click()");
+  assert.equal(await evaluate("document.getElementById('turn').value"),expected.turn);
+  const rows="document.querySelectorAll('#content table')[1].tBodies[0].rows";
+  assert.equal(await evaluate(rows+".length"),2);
+  for (const [index,item] of expected.contributions.entries()) {
+    const text=await evaluate(rows+"["+index+"].textContent");
+    for (const field of ["recommendation","source","revision","presentation","change"]) {
+      if (item[field]) assert(text.includes(item[field]));
+    }
+    assert(text.includes(item.influence==="applied" ? "Übernommen" : "Unbekannt"));
+  }
+  const grant=home+"/access.json";
+  const access=JSON.parse(readFileSync(grant,"utf8"));
+  access.references=access.references.filter(id=>id!==expected.decision);
+  writeFileSync(grant,JSON.stringify(access));
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('content').innerText.includes('Quelle nicht verfügbar')");
+  for (const id of [expected.decision,...expected.contributions.map(c=>c.recommendation)]) {
+    assert(!await evaluate("document.body.innerHTML.includes("+JSON.stringify(id)+")"));
+    assert(!JSON.stringify(await send("Page.getNavigationHistory")).includes(id));
+  }
+}
+async function checkDashboard() {
   const {targetId}=await send("Target.createTarget",{url:"about:blank"});
   ({sessionId}=await send("Target.attachToTarget",{targetId,flatten:true}));
   await send("Emulation.setDeviceMetricsOverride",{width:360,height:720,deviceScaleFactor:1,mobile:false});
   await send("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
   await waitFor("document.readyState==='complete' && document.getElementById('key')");
   await evaluate("document.getElementById('key').value="+JSON.stringify(token)+";document.querySelector('form').requestSubmit()");
+  if (process.argv.includes("--decision")) return checkDecision();
+  if (process.argv.includes("--impact")) {
+    const {checkImpact}=await import("./dashboard_impact.mjs");
+    return checkImpact({home,evaluate,waitFor,send});
+  }
   await waitFor("document.querySelector('#nav-memory')!==null");
+  assert(await evaluate("document.body.innerText.includes('Kein Treffer bestätigt')"));
+  const last=await evaluate("document.getElementById('time').textContent");
+  assert(last.startsWith("Letzter Abruf"));
+  await send("Network.enable");
+  const network=offline=>send("Network.emulateNetworkConditions",{
+    offline,latency:0,downloadThroughput:-1,uploadThroughput:-1
+  });
+  await network(true);
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('status').textContent.includes('Verbindung unterbrochen')");
+  assert.equal(await evaluate("document.getElementById('time').textContent"),last);
+  assert.equal(await evaluate("document.getElementById('content').textContent"),"");
+  assert.equal(await evaluate("document.getElementById('turn').options.length"),0);
+  await network(false);
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('status').textContent==='Wieder verbunden'");
   assert(await evaluate("document.body.innerText.includes('Kein Treffer bestätigt')"));
   if (process.env.CG_TEST_SCREENSHOT) {
     await send("Emulation.setDeviceMetricsOverride",{width:1360,height:840,deviceScaleFactor:1,mobile:false});
@@ -85,6 +132,13 @@ try {
   for (const page of ["lessons","decisions","impact"]) {
     await evaluate("document.getElementById('nav-"+page+"').click()");
     assert(await evaluate("document.getElementById('content').textContent.length>0"));
+    if (page==="lessons") {
+      assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
+      const lesson=await evaluate("document.getElementById('content').innerText");
+      for (const word of ["Ergebnisbeleg","Prüfbeleg","Zulässig","Wiederhergestellt","keine Anwendung"]) {
+        assert(lesson.includes(word));
+      }
+    }
   }
   assert(await evaluate("document.body.innerText.includes('-10') && document.body.innerText.includes('13')"));
   await evaluate("document.getElementById('nav-memory').click()");
@@ -121,6 +175,9 @@ try {
   assert(!await contains(otherSource));
   assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
   console.log("Chrome: keyboard, 360 px, pagination, five views, switch and revocation passed");
+}
+try {
+  await checkDashboard();
 } finally {
   chrome.kill();
   if (chrome.exitCode===null) await Promise.race([new Promise(done=>chrome.once("exit",done)),delay(1500)]);
