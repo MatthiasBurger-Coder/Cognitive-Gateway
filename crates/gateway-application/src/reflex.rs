@@ -238,6 +238,64 @@ pub fn evidence_gate(
     Ok(())
 }
 
+fn bound_step<'a>(
+    input: &CompileStepInput<'a>,
+    current: &ReflexSituation,
+    procedure: &LearnedProcedure,
+    declared: &gateway_domain::learning::ProcedureStep,
+) -> Result<&'a PlanStep, ReflexFailure> {
+    let snapshot = input.resolved.snapshot.input();
+    let mapping = &input.projection.mapping;
+    if snapshot.scope != *procedure.fingerprint().scope()
+        || snapshot.situation.records() != Some(current.observations.records())
+        || mapping.process.id().as_str() != declared.process().id().as_str()
+        || mapping.process.version().to_string() != declared.process().version().to_string()
+        || mapping.process.digest().as_str() != declared.process().digest().as_str()
+        || input
+            .catalog
+            .workflow(&mapping.workflow)
+            .map(|w| w.policy_id())
+            != Some(declared.policy())
+        || procedure
+            .fingerprint()
+            .signals()
+            .iter()
+            .any(|signal| match signal {
+                FingerprintSignal::OperatingMode(mode) => {
+                    *mode != input.policy_context.operating_mode
+                }
+                FingerprintSignal::Fact(id) => !current
+                    .observations
+                    .records()
+                    .facts()
+                    .iter()
+                    .any(|f| f.id() == id),
+                FingerprintSignal::Capability(id) => !input.authority.capabilities.contains_key(id),
+            })
+    {
+        return Err(ReflexFailure::BindingMismatch);
+    }
+    let step = snapshot
+        .plan
+        .steps()
+        .iter()
+        .find(|s| s.id() == &mapping.step)
+        .ok_or(ReflexFailure::BindingMismatch)?;
+    let requirements: Vec<_> = snapshot
+        .plan
+        .capability_requirements()
+        .iter()
+        .filter(|r| step.capability_requirements().contains(r.id()))
+        .collect();
+    if requirements.len() != 1 || requirements[0].capability() != declared.capability() {
+        return Err(ReflexFailure::BindingMismatch);
+    }
+    if input.resolved.snapshot.process().is_none() {
+        return Err(ReflexFailure::ProcessOrPolicyDenied);
+    }
+    Ok(step)
+}
+
 pub struct ReflexEngine<A, S> {
     promotion: PromotionApplication<A, S>,
 }
@@ -253,20 +311,50 @@ impl<A: PromotionAuthority, S: PromotionStore> ReflexEngine<A, S> {
         budget: ReflexBudget,
         inputs: &mut impl ReflexInputs,
     ) -> Result<ProcedureVersion, ReflexFailure> {
+        self.preview_for_step(cohort, budget, inputs, None)
+    }
+
+    pub(crate) fn preview_for_step(
+        &self,
+        cohort: &ReferenceId,
+        budget: ReflexBudget,
+        inputs: &mut impl ReflexInputs,
+        step: Option<&crate::context_application::CompiledStep>,
+    ) -> Result<ProcedureVersion, ReflexFailure> {
         let started = inputs.now();
+        check_budget(budget, started, started, started, 0, 0)?;
         let situation = inputs.situation()?;
+        if !situation.blockers.is_empty() {
+            return Err(ReflexFailure::Blocked);
+        }
+        if let Some(step) = step {
+            let scope = &step.basis().scope;
+            if situation.fingerprint.scope() != scope || situation.observations.scope() != scope {
+                return Err(ReflexFailure::BindingMismatch);
+            }
+        }
         let (_, registry) = self
             .promotion
             .inspect()
             .map_err(|_| ReflexFailure::RegistryUnavailable)?;
         let procedure = match_active(&registry, &situation.fingerprint)?;
+        if let Some(step) = step {
+            let input = inputs.prepare(0)?;
+            let [declared] = procedure.steps() else {
+                return Err(ReflexFailure::BindingMismatch);
+            };
+            bound_step(&input, &situation, procedure, declared)?;
+            let current = ContextApplication
+                .compile_step(input)
+                .map_err(|_| ReflexFailure::ProcessOrPolicyDenied)?;
+            if current != *step {
+                return Err(ReflexFailure::BindingMismatch);
+            }
+        }
         let now = inputs.now();
         check_budget(budget, started, started, now, 0, 0)?;
         if procedure.steps().len() > budget.max_iterations.min(budget.max_resource_units) as usize {
             return Err(ReflexFailure::BudgetExhausted);
-        }
-        if !situation.blockers.is_empty() {
-            return Err(ReflexFailure::Blocked);
         }
         evidence_gate(
             procedure,
@@ -372,59 +460,7 @@ impl<A: PromotionAuthority, S: PromotionStore> ReflexEngine<A, S> {
                         "observations": procedure.required_observations(), "evidence": procedure.required_evidence()}));
                     let input = inputs.prepare(index)?;
                     let snapshot = input.resolved.snapshot.input();
-                    let mapping = &input.projection.mapping;
-                    if snapshot.scope != *procedure.fingerprint().scope()
-                        || snapshot.situation.records() != Some(current.observations.records())
-                        || mapping.process.id().as_str() != declared.process().id().as_str()
-                        || mapping.process.version().to_string()
-                            != declared.process().version().to_string()
-                        || mapping.process.digest().as_str() != declared.process().digest().as_str()
-                        || input
-                            .catalog
-                            .workflow(&mapping.workflow)
-                            .map(|w| w.policy_id())
-                            != Some(declared.policy())
-                        || procedure
-                            .fingerprint()
-                            .signals()
-                            .iter()
-                            .any(|signal| match signal {
-                                FingerprintSignal::OperatingMode(mode) => {
-                                    *mode != input.policy_context.operating_mode
-                                }
-                                FingerprintSignal::Fact(id) => !current
-                                    .observations
-                                    .records()
-                                    .facts()
-                                    .iter()
-                                    .any(|f| f.id() == id),
-                                FingerprintSignal::Capability(id) => {
-                                    !input.authority.capabilities.contains_key(id)
-                                }
-                            })
-                    {
-                        return Err(ReflexFailure::BindingMismatch);
-                    }
-                    let step = snapshot
-                        .plan
-                        .steps()
-                        .iter()
-                        .find(|s| s.id() == &mapping.step)
-                        .ok_or(ReflexFailure::BindingMismatch)?;
-                    let requirements: Vec<_> = snapshot
-                        .plan
-                        .capability_requirements()
-                        .iter()
-                        .filter(|r| step.capability_requirements().contains(r.id()))
-                        .collect();
-                    if requirements.len() != 1
-                        || requirements[0].capability() != declared.capability()
-                    {
-                        return Err(ReflexFailure::BindingMismatch);
-                    }
-                    if input.resolved.snapshot.process().is_none() {
-                        return Err(ReflexFailure::ProcessOrPolicyDenied);
-                    }
+                    let step = bound_step(&input, &current, &procedure, declared)?;
                     let state = normalized(&current.observations)?;
                     if state.entries().iter().any(|entry| {
                         !snapshot
