@@ -129,6 +129,11 @@ fn paired_history_only_ranks_current_eligible_strategies() {
 }
 
 #[test]
+fn pinned_ranking_replay_restores_static_choice_and_rejects_unverified_or_revoked_pairs() {
+    ranked_case(RankedCase::Replay);
+}
+
+#[test]
 fn ranked_attempt_rejects_foreign_scope_before_read_or_dispatch() {
     ranked_case(RankedCase::Foreign);
 }
@@ -140,6 +145,7 @@ fn ranked_attempt_charges_one_dispatch_in_compiled_scope() {
 
 enum RankedCase {
     Preview,
+    Replay,
     Foreign,
     Matching,
 }
@@ -177,9 +183,16 @@ fn ranked_case(case: RankedCase) {
             })
         }
     }
+    #[derive(Clone, Copy)]
+    enum FeedbackFault {
+        None,
+        MissingEvidence,
+        MissingRow,
+    }
     struct Traces(
         experience_adapter::InMemoryVerifiedExecutionSource,
         Cell<usize>,
+        Cell<FeedbackFault>,
     );
     impl ExperienceIngestionPort for Traces {
         fn list_verified(
@@ -188,7 +201,13 @@ fn ranked_case(case: RankedCase) {
             limits: PatternLimits,
         ) -> Result<Vec<VerifiedExecution>, PatternError> {
             self.1.set(self.1.get() + 1);
-            self.0.list_verified(scope, limits)
+            let mut rows = self.0.list_verified(scope, limits)?;
+            match self.2.get() {
+                FeedbackFault::None => {}
+                FeedbackFault::MissingEvidence => rows[0].evidence.clear(),
+                FeedbackFault::MissingRow => rows.truncate(1),
+            }
+            Ok(rows)
         }
     }
     impl StrategyTraceSource for Traces {
@@ -208,11 +227,23 @@ fn ranked_case(case: RankedCase) {
             };
             Ok((promotion::id("case"), strategy))
         }
+
+        fn measurements(
+            &self,
+            row: &NormalizedExperience,
+            _: &StrategyPolicy,
+        ) -> Result<ReplayMeasurements, PatternError> {
+            Ok(if row.trace.as_str() == "trace-second" {
+                ReplayMeasurements { cost: Some(0), latency_ms: Some(8), recurrence: Some(false) }
+            } else {
+                ReplayMeasurements::default()
+            })
+        }
     }
-    let (template, memory, source) =
+    let (template, mut memory, source) =
         verified_history(&[("first", "FAILURE"), ("second", "SUCCESS")]);
     let adapter = Adapter(Cell::new(0));
-    let traces = Traces(source, Cell::new(0));
+    let traces = Traces(source, Cell::new(0), Cell::new(FeedbackFault::None));
     let history = StrategyHistory {
         memory: &memory,
         source: &traces,
@@ -241,7 +272,7 @@ fn ranked_case(case: RankedCase) {
         REASONING_STRATEGY_VERSION,
     )
     .unwrap();
-    let mut session = StrategySession::new(contract);
+    let mut session = StrategySession::new(contract.clone());
     let evidence = SufficiencyAssessment {
         state: SufficiencyFinding::Sufficient,
         findings: [SufficiencyFinding::Sufficient].into(),
@@ -272,6 +303,75 @@ fn ranked_case(case: RankedCase) {
             .map(|s| (s, requirements.clone()))
             .collect(),
     };
+    if matches!(case, RankedCase::Replay) {
+        use gateway_application::evaluation::{ExportError, export_snapshot};
+        use StrategyReplayError::*;
+        let scope = template.fingerprint().scope();
+        let snapshot = export_snapshot(&memory, scope, history.at, "fixture-revision").unwrap();
+        let first = promotion::id("first");
+        let second = promotion::id("second");
+        let key = promotion::id("case");
+        let mut pin = StrategyReplayPin {
+            snapshot_digest: snapshot.digest.clone(),
+            runtime: history.runtime.clone(),
+            situation: history.situation.clone(),
+            minimum_pairs: history.minimum_pairs,
+            contract,
+            baseline: session.plan_adaptive(&adapter, &evidence, &policy).unwrap(),
+            pairs: BTreeMap::from([(key.clone(), [first.clone(), second.clone()])]),
+        };
+        let replay = |h: &StrategyHistory<'_, _, _>, p: &StrategyReplayPin| {
+            session.replay_ranking(&adapter, &evidence, &policy, h, &snapshot, p)
+        };
+        let report = replay(&history, &pin).unwrap();
+        assert_eq!(report, replay(&history, &pin).unwrap());
+        assert_eq!(report.snapshot_digest, snapshot.digest);
+        assert_eq!(report.source_revision, "fixture-revision");
+        assert_eq!(report.baseline_version, "static/v1");
+        assert_eq!(report.candidate_version, "paired-success/v1");
+        assert_eq!(report.baseline.selection.selected, ReasoningStrategy::MultiPass);
+        assert_eq!(report.candidate.selection.selected, ReasoningStrategy::Direct);
+        assert_eq!(report.restored, pin.baseline);
+        assert_eq!(report.baseline, report.restored);
+        assert_eq!(
+            session.plan_ranked(&adapter, &evidence, &policy, &history).unwrap(),
+            (report.candidate, report.comparison)
+        );
+        assert_eq!(report.observations[&first], (OutcomeClass::Failure, ReplayMeasurements::default()));
+        assert_eq!(report.observations[&second], (OutcomeClass::Success,
+            ReplayMeasurements { cost: Some(0), latency_ms: Some(8), recurrence: Some(false) }));
+        traces.2.set(FeedbackFault::MissingEvidence);
+        assert_eq!(replay(&history, &pin), Err(Feedback(PatternError::InvalidExecution)));
+        traces.2.set(FeedbackFault::MissingRow);
+        assert_eq!(replay(&history, &pin), Err(Incomplete));
+        traces.2.set(FeedbackFault::None);
+        pin.pairs.get_mut(&key).unwrap().swap(0, 1);
+        assert_eq!(replay(&history, &pin), Err(Feedback(PatternError::InvalidExecution)));
+        pin.pairs.get_mut(&key).unwrap().swap(0, 1);
+        let unpaired = StrategyHistory { minimum_pairs: 2, ..history };
+        assert_eq!(replay(&unpaired, &pin), Err(InvalidPin));
+        pin.baseline.policy_revision = promotion::id("stale");
+        assert_eq!(replay(&history, &pin), Err(InvalidPin));
+        pin.baseline.policy_revision = policy.revision.clone();
+        memory.curate(scope, &first, 2, MemoryChange {
+            action: MemoryAction::Forget,
+            reason: promotion::id("withdraw"),
+            at: UnixTimestamp::new(21),
+            replacement: None,
+            successor: None,
+        }).unwrap();
+        let after = StrategyHistory {
+            memory: &memory, source: &traces, situation: template.fingerprint(),
+            runtime: &promotion::id("fixture-runtime-v1"), at: UnixTimestamp::new(21),
+            minimum_pairs: 1,
+        };
+        let reads = traces.1.get();
+        assert_eq!(replay(&after, &pin), Err(Snapshot(ExportError::Revoked)));
+        assert_eq!(traces.1.get(), reads);
+        assert_eq!(session.usage(), &StrategyUsage::default());
+        assert_eq!(adapter.0.get(), 0);
+        return;
+    }
     if !matches!(case, RankedCase::Preview) {
         let (_, inputs, _) = setup(true);
         let budget = ContextBudget::new(
