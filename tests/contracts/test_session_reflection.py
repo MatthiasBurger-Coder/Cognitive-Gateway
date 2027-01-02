@@ -76,6 +76,26 @@ def check_proposals(proposals, sources):
         raise ValueError("missing admission")
 
 
+@dataclass(frozen=True)
+class LateApproval:
+    receipt: Receipt
+    finding_digest: str
+
+
+def check_corrected_failure(proposals, approval, retained):
+    """Resolve the approved finding from a separate synthetic journal snapshot."""
+    receipt = approval.receipt
+    key = (receipt.terminal, receipt.subject)
+    finding = retained.get(key)
+    if (receipt.kind is not Proof.CORRECTION or receipt.validation != "verified"
+            or finding is None or finding.kind is not Proof.FAILURE
+            or finding.validation != "verified"
+            or (finding.terminal, finding.reference) != key
+            or finding.digest != approval.finding_digest):
+        raise ValueError("approved failure unavailable or changed")
+    check_proposals(proposals, [(finding, "FAILURE"), (receipt, None)])
+
+
 def check_without_receipt(state, disposition, proposals):
     """Audit the decision and the absence of admissions before proof arrives."""
     expected = {
@@ -117,10 +137,32 @@ class EvidenceContract(unittest.TestCase):
         failure, approval = SOURCES[2:]
         first = Proposal((KEY, "receipt-c"), failure[0], "FAILURE")
         correction = Proposal((KEY, "approval-d"), approval[0], None)
-        self.assertEqual(correction.source.subject, first.source.reference)
-        check_proposals([first, correction], [failure, approval])
+        binding = LateApproval(approval[0], failure[0].digest)
+        retained = {first.key: first.source}
+        check_corrected_failure([first, correction], binding, retained)
         with self.assertRaises(ValueError):
-            check_proposals([correction], [failure, approval])
+            check_corrected_failure([correction], binding, retained)
+
+    def test_matching_proposals_cannot_replace_retained_evidence(self):
+        finding, approval = (source for source, _ in SOURCES[2:])
+        binding = LateApproval(approval, finding.digest)
+        key = (KEY, finding.reference)
+        correction = Proposal((KEY, approval.reference), approval, None)
+        stale = replace(KEY, revision=KEY.revision - 1)
+        cases = {
+            "missing": {},
+            "other revision": {(stale, finding.reference): replace(finding, terminal=stale)},
+            "wrong terminal returned": {key: replace(finding, terminal=stale)},
+            "withdrawn": {key: replace(finding, validation="withdrawn")},
+            "other reference": {key: replace(finding, reference="receipt-x")},
+            "changed content": {key: fixture(Proof.FAILURE, finding.reference,
+                                             finding.issuer, "attempt-x")},
+        }
+        for case, retained in cases.items():
+            # Even a proposal matching the substituted record cannot change the approval.
+            first = Proposal(key, retained.get(key, finding), "FAILURE")
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check_corrected_failure([first, correction], binding, retained)
 
     def test_operational_states_are_never_receipt_types(self):
         for state in ("ack", "failed", "timeout", "unknown", "cancelled",
