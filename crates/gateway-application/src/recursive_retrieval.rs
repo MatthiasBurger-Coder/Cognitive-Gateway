@@ -38,7 +38,7 @@ pub enum RecursiveStop {
     NoRefinement,
     AdapterFailure,
     EvidenceUnavailable,
-    /// Retained evidence conflicts or is contaminated. Refinement cannot clear it.
+    /// Retained evidence blocks coverage. Refinement cannot clear it.
     EvidenceBlocked,
     RefinementFailure,
     TerminalBatch,
@@ -308,12 +308,7 @@ pub fn retrieve_until_sufficient(
                 RecursiveStop::BudgetExhausted,
             ));
         }
-        if assessment.findings.iter().any(|finding| {
-            matches!(
-                finding,
-                SufficiencyFinding::Conflicting | SufficiencyFinding::Contaminated
-            )
-        }) {
+        if assessment.findings.iter().any(|finding| finding.blocks_coverage()) {
             trace.stop = Some(RecursiveStop::EvidenceBlocked);
             rounds.push(trace);
             return Ok(finish(
@@ -663,7 +658,6 @@ mod tests {
                 let fragment = &mut input.results[0].fragment;
                 fragment.quality = fragment
                     .quality
-                    .clone()
                     .with_conflict(ConflictStatus::Unresolved);
                 RetrievalBatch::new(input, plan)
             }
@@ -699,6 +693,26 @@ mod tests {
                 assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
             }
         }
+    }
+
+    #[test]
+    fn contaminated_evidence_cannot_be_repaired_by_refining_the_query() {
+        struct Contaminated;
+        impl RetrievalEvidencePort for Contaminated {
+            fn validate(&self, result: &RetrievalResult) -> Result<EvidenceReview, RetrievalError> {
+                let mut review = Validator.validate(result)?;
+                review.contaminated = true;
+                Ok(review)
+            }
+        }
+        let spy = Spy { calls: Cell::new(0), duplicate: false };
+        let outcome = retrieve_until_sufficient(
+            &plan(3, 100), usage(), &spy, &Contaminated, Some(&Refiner { repeated: false }), 3,
+        ).unwrap();
+        assert_eq!(outcome.stop, RecursiveStop::EvidenceBlocked);
+        assert_eq!(outcome.assessment.state, SufficiencyFinding::Contaminated);
+        assert!(outcome.assessment.accepted.is_empty());
+        assert_eq!(spy.calls.get(), 1);
     }
 
     #[test]

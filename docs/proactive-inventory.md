@@ -113,11 +113,12 @@ The inspection cannot establish freshness beyond the supplied snapshot.
 ## Refinement record
 
 For #664 the [incremental retrieval loop](../crates/gateway-application/src/recursive_retrieval.rs)
-stops before another query when evidence conflicts or is contaminated.
+stops before another query when retained evidence conflicts, is contaminated,
+is stale under the requested freshness rule or fails the domain trust checks.
 Refinement changes the query but cannot withdraw retained evidence. The
 owner must resolve the conflict. If the last available round also exhausted
 the budget, the assessment retains both findings. The fixed control omits
-the refiner on the same initial plan. In the synthetic two-source case the
+the refiner on the same initial plan. In the synthetic two-round case the
 second round obtains the missing evidence at a cost of ten extra tokens.
 This fixture does not establish a general quality or latency improvement.
 Run `cargo test -p gateway-application --lib recursive_retrieval`.
