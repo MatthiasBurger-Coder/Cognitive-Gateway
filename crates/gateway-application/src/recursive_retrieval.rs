@@ -704,7 +704,14 @@ mod tests {
                 .unwrap();
                 assert_eq!(port.0.calls.get(), 1);
                 assert!(outcome.rounds[0].next_queries.is_none());
-                assert_eq!(outcome.assessment.state, expected);
+                assert!(outcome.assessment.findings.contains(&expected));
+                let primary = match (rounds, expected) {
+                    (1, SufficiencyFinding::Stale | SufficiencyFinding::Untrusted) => {
+                        SufficiencyFinding::BudgetExhausted
+                    }
+                    _ => expected,
+                };
+                assert_eq!(outcome.assessment.state, primary);
                 assert_eq!(outcome.assessment.rejected.len(), 1);
                 assert_eq!(outcome.usage.tokens, 10);
                 if rounds == 1 {
