@@ -3,7 +3,7 @@
 import base64
 import json
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from enum import Enum
 from hashlib import sha256
 
@@ -43,9 +43,15 @@ class Receipt:
 KEY = Terminal("owner-a", "scope-a", "session-a", "run-a", 7)
 
 
+def receipt_digest(receipt):
+    fields = (astuple(receipt.terminal), receipt.kind.value, receipt.reference,
+              receipt.validation, receipt.issuer, receipt.subject)
+    return sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
+
+
 def fixture(kind, ref, issuer, subject):
-    digest = sha256(f"{ref}/{subject}".encode()).hexdigest()
-    return Receipt(KEY, kind, ref, digest, "verified", issuer, subject)
+    receipt = Receipt(KEY, kind, ref, "", "verified", issuer, subject)
+    return replace(receipt, digest=receipt_digest(receipt))
 
 
 # The tuples stand in for independently resolved records in the future service.
@@ -88,9 +94,11 @@ def check_corrected_failure(proposals, approval, retained):
     key = (receipt.terminal, receipt.subject)
     finding = retained.get(key)
     if (receipt.kind is not Proof.CORRECTION or receipt.validation != "verified"
+            or receipt.digest != receipt_digest(receipt)
             or finding is None or finding.kind is not Proof.FAILURE
             or finding.validation != "verified"
             or (finding.terminal, finding.reference) != key
+            or finding.digest != receipt_digest(finding)
             or finding.digest != approval.finding_digest):
         raise ValueError("approved failure unavailable or changed")
     check_proposals(proposals, [(finding, "FAILURE"), (receipt, None)])
@@ -155,6 +163,10 @@ class EvidenceContract(unittest.TestCase):
             "wrong terminal returned": {key: replace(finding, terminal=stale)},
             "withdrawn": {key: replace(finding, validation="withdrawn")},
             "other reference": {key: replace(finding, reference="receipt-x")},
+            "changed issuer with original digest": {key: replace(finding, issuer="other")},
+            "changed issuer with new digest": {
+                key: fixture(finding.kind, finding.reference, "other", finding.subject)
+            },
             "changed content": {key: fixture(Proof.FAILURE, finding.reference,
                                              finding.issuer, "attempt-x")},
         }
