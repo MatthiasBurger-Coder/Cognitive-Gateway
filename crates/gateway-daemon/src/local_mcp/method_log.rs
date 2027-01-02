@@ -115,6 +115,16 @@ impl MethodLog {
 }
 impl ObservabilityPort for MethodLog {
     fn observe(&self, event: Event) {
+        let context = &event.context;
+        if !self.context.as_ref().is_some_and(|host| {
+            host.instance == context.instance
+                && host.attempt == context.attempt
+                && host.binding == context.binding
+                && context.request != 0
+        }) {
+            self.dropped.fetch_add(1, Relaxed);
+            return;
+        }
         self.enqueue(Record::Method(event))
     }
 }
@@ -139,6 +149,11 @@ fn drain(
             dropped.fetch_add(1, Relaxed);
             continue;
         };
+        // Check the final bytes once for both destinations. Never log the rejection.
+        if line.len() > 1024 || !gateway_application::codex::security::credential_free_payload(&line) {
+            dropped.fetch_add(1, Relaxed);
+            continue;
+        }
         line.push(b'\n');
         if method
             && mirror
@@ -217,6 +232,53 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn foreign_events_and_credential_canaries_never_reach_either_sink() {
+        let (log, rx) = fixture();
+        let mut context = log.context.clone().unwrap();
+        context.request = 9;
+        let event = Event {
+            context,
+            span: 1,
+            parent: None,
+            sequence: 1,
+            operation: Operation::Delivery,
+            elapsed_us: None,
+            outcome: None,
+        };
+        for value in [
+            "prompt\nPRIVATE".to_owned(),
+            "connector-body-秘密".to_owned(),
+            "UFJJVkFURQ==".to_owned(),
+            "a".repeat(64),
+            "x".repeat(1025),
+        ] {
+            let mut foreign = event.clone();
+            foreign.context.binding = Some(value);
+            log.observe(foreign);
+        }
+        assert_eq!(log.dropped(), 5);
+        assert!(rx.try_recv().is_err());
+        // Inject behind admission to exercise the final byte check independently.
+        for value in [
+            r#"{"nested":{"api_key":"PRIVATE"}}"#.to_owned(),
+            "-----BEGIN PRIVATE KEY-----\nPRIVATE".to_owned(),
+            "OPENAI_API_KEY=PRIVATE".to_owned(),
+            "x".repeat(1025),
+        ] {
+            let mut invalid = event.clone();
+            invalid.context.binding = Some(value);
+            log.enqueue(Record::Method(invalid));
+        }
+        log.observe(event.clone());
+        let dropped = log.dropped.clone();
+        drop(log);
+        let mut output = Vec::new();
+        drain(rx, &mut output, &mut None, &dropped);
+        assert_eq!(dropped.load(Relaxed), 9);
+        assert_eq!(serde_json::from_slice::<Event>(&output).unwrap(), event);
     }
 
     #[test]
