@@ -8,6 +8,19 @@ The ordinary advisory pilot can continue if diagnostics or memory are unavailabl
 
 ## Installed MCP boundaries
 
+The trusted launcher can add `--diagnostic-format json-v1` for structured
+stderr or `--diagnostic-format console-v1` for local reading. Omitting the
+option keeps legacy diagnostics. Stdout remains reserved for MCP. Filter
+diagnostic records by schema version, severity and diagnostic code. Keep
+method spans separate. Identify a span by instance, request and span number
+inside its authorized scope. Do not equate transport IDs with task IDs.
+
+For a low-volume sample, use `--method-log stderr --method-sample-every 4`.
+Only eligible requests with a host sequence divisible by four contribute
+method events. Do not use this sample for completeness or assignment
+reconstruction. Remove the sampling option before selecting a mirror or
+an assignment. See [native checks and release gaps](observability-qualification.md).
+
 With method logging enabled, a scoped v1 tool call can produce two
 additional child spans under `tool` ([#391](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/391)).
 Use a forensic reader built with these operation names before capturing
@@ -111,7 +124,8 @@ line invalidates the snapshot. Retain the original for authorized review.
 On revocation stop tracing, revoke the profile and grant, review retained
 copies under the workspace retention policy and use existing erasure controls.
 Expiry denies access through the projection. It does not erase filesystem
-copies. Remove both launch flags to roll back method logging. Remove repair
+copies. Remove method sampling, assignment and logging flags together to
+roll back method logging. Omit the format option for legacy readers. Remove repair
 admission to stop reuse. Preserve original journals and unresolved decisions.
 Roll back the hook configuration and both supervisors together.
 
