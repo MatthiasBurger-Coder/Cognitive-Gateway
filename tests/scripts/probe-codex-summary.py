@@ -1,10 +1,12 @@
 """Exercise visible summary independently of the Codex loopback model input."""
 import hashlib
+import inspect
 import io
 from http.server import HTTPServer
 import json
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import subprocess
 import sys
@@ -14,20 +16,55 @@ import time
 
 fixture = runpy.run_path(str(Path(__file__).with_name("probe-inspection-denial.py")))
 require = fixture["require"]
-NOTICE = "CG | Task analysis unavailable."
+SCRIPTS = fixture["ROOT"] / "scripts"
+dashboard = runpy.run_path(str(SCRIPTS / "dashboard.py"))
+LABELS = {"validated": "Task validated.", "clarification": "Clarification needed.",
+          "unavailable": "Task analysis unavailable."}
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def ordinary_fixture(work, admission):
+def fixture_worker(case, envelope, expected_prompt):
+    """Simulate both worker operations, including a round trip of the exact fixture."""
+    import json
+    import os
+    from pathlib import Path
+    import sys
+
+    directory = Path(__file__).parent
+    operation = sys.argv[2]
+    with (directory / "calls").open("a") as log:
+        print(operation, file=log)
+    payload = json.load(sys.stdin)
+    mapping = json.loads(Path(sys.argv[sys.argv.index("--admission") + 1]).read_bytes())["mappings"][0]
+    turn = mapping["natural_language"]["ordinary_turn"]
+    scope = mapping["scope"]
+    if case == "validated":
+        envelope["binding"].update(scope, request_id="ordinary-" + os.environ["CG_PROMPT_REQUEST"],
+                                   turn_id=turn["turn_id"], source_digest=turn["input"])
+    elif case == "clarification":
+        envelope = dict(version="1.0", outcome=dict(status="clarification", reason="ambiguous_target"))
+    else:
+        sys.exit(1)
+    if operation == "prompt.describe" and payload == expected_prompt:
+        result = dict(canonical_ir=envelope)
+    elif operation == "prompt.verify-delivery" and case == "validated":
+        result = dict(verified=payload == dict(prompt=expected_prompt, envelope=envelope))
+    else:
+        sys.exit(2)
+    print(json.dumps(dict(status="ok", version="1.0", scope=scope, result=result)))
+
+
+def ordinary_fixture(work, admission, case):
     hook = runpy.run_path(str(work / "scripts/codex_gateway_hook.py"))
     directory = admission.parent / "ordinary"
     directory.mkdir(mode=0o700)
     document = json.loads(admission.read_bytes())
     document["mappings"][0]["natural_language"] = dict(
-        ordinary_model=dict(port=18093), capture=dict(expires_at=4_000_000_000))
+        ordinary_model=dict(port=18093),
+        capture=dict(expires_at=4_000_000_000, binding=dict(scope="project-x")))
     overlay = directory / "admission.json"
     overlay.write_text(json.dumps(document))
     marker = directory / "enabled.json"
@@ -39,7 +76,9 @@ def ordinary_fixture(work, admission):
     for path in (admission, overlay, marker, token):
         path.chmod(0o600)
     worker = directory / "cg-prompt"
-    worker.write_text('#!/bin/sh\ncat >/dev/null\necho x >> "${0%/*}/calls"\nexit 1\n')
+    envelope = json.loads((fixture["ROOT"] / "tests/fixtures/ordinary-prompt-v1/validated.json").read_bytes())
+    worker.write_text("#!/usr/bin/python3 -I\n" + inspect.getsource(fixture_worker)
+                      + f"\nfixture_worker({case!r}, {envelope!r}, {PROMPT!r})\n")
     worker.chmod(0o700)
     return directory
 
@@ -109,7 +148,12 @@ def probe(binary, work, home, server, case):
     version = subprocess.check_output([binary, "--version"], env=env, cwd=home, text=True).strip()
     require(version == "codex-cli 0.180.0", "client version")
     admission = fixture["configure"](work, home, binary, env, server.server_port)
-    directory = ordinary_fixture(work, admission)
+    directory = ordinary_fixture(work, admission, case)
+    shutil.copyfile(SCRIPTS / "dashboard_events.py", work / "scripts/dashboard_events.py")
+    monitor = home / "monitor"
+    subprocess.run([sys.executable, "-IB", SCRIPTS / "dashboard.py", "--init-live", work, monitor],
+                   env=env, check=True, timeout=5)
+    env["CG_DASHBOARD_DIR"] = str(monitor)
     server.requests, server.home, server.case = [], home, "thread"
     server.turns, server.scenario = [], case
     if case == "foreign":
@@ -127,12 +171,24 @@ def probe(binary, work, home, server, case):
         settings = home / "config.toml"
         settings.write_text(settings.read_text().replace("request_max_retries=0", "request_max_retries=1"))
     view = terminal(binary, work, home, env, server)
-    visible = view.count(NOTICE)
-    log = directory / "calls"
-    calls = log.read_text().count("x") if log.exists() else 0
-    print(version, case, "notice", visible, "worker calls", calls, "turn requests", len(server.turns))
     enrolled = case not in ("foreign", "restricted")
-    require(calls == int(enrolled), "unexpected worker count")
+    status = case if case in LABELS else "unavailable"
+    rows = dashboard["snapshot"](monitor, dashboard["digest"](str(work)))["live"]
+    require([(r["source"], r["stage"]) for r in rows] ==
+            ([("hook", "submitted"), ("hook", status)] if enrolled else []), "monitor stages")
+    require(len({r["turn"] for r in rows}) == int(enrolled), "monitor turn")
+    notice = "CG | " + LABELS[status]
+    if enrolled:
+        notice += " Turn " + rows[0]["turn"][:12] + "."
+    visible = view.count(notice)
+    log = directory / "calls"
+    calls = log.read_text().splitlines() if log.exists() else []
+    print(version, case, "notice", visible, "worker calls", len(calls), "turn requests", len(server.turns))
+    expected = ["prompt.describe"] if enrolled else []
+    if case == "validated":
+        expected.append("prompt.verify-delivery")
+    require(calls == expected, "unexpected worker operations")
+    require("artifact-1" not in view and "ambiguous_target" not in view, "private detail displayed")
     require(visible == view.count("CG |") == int(enrolled and case != "disabled"),
             "unexpected visible notice count")
     require(len(server.turns) == (2 if case in ("retry", "continuation") else 1), "request count")
@@ -141,7 +197,10 @@ def probe(binary, work, home, server, case):
                     for i in server.turns[-1]), "missing tool continuation")
     for items in server.turns:
         require("CG |" not in json.dumps(items), "notice leaked into context")
-        require(("service_unavailable" in json.dumps(items)) == enrolled, "context")
+        context = json.dumps(items)
+        for outcome, marker in (("validated", "task-inspect"), ("clarification", "ambiguous_target"),
+                                ("unavailable", "service_unavailable")):
+            require((marker in context) == (enrolled and status == outcome), "context")
         require(sum(part.get("text") == PROMPT for item in items if item.get("role") == "user"
                     for part in item["content"]) == 1,
                 "original prompt")
@@ -149,7 +208,8 @@ def probe(binary, work, home, server, case):
 
 def main():
     require({name for _, name in socket.if_nameindex()} == {"lo"}, "loopback only")
-    for case in ("visible", "disabled", "foreign", "restricted", "retry", "continuation"):
+    for case in ("validated", "clarification", "visible", "disabled", "foreign", "restricted",
+                 "retry", "continuation"):
         with tempfile.TemporaryDirectory(dir=Path.home()) as tmp, HTTPServer(
                 ("127.0.0.1", 0), Receiver) as server:
             home, work = Path(tmp) / "home", Path(tmp) / "work"
