@@ -1062,16 +1062,14 @@ fn strategy_handoff_uses_authorized_bounded_context_and_keeps_aggregate_usage() 
     assert_eq!(plan.selection, result.selection);
     assert_eq!(result.context_id, decision.context_id);
     assert_eq!(result.cumulative_usage, decision.cumulative_usage);
-    assert!(
-        adaptive
-            .attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy)
-            .is_err()
-    );
-    assert!(
-        session
-            .attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy)
-            .is_err()
-    );
+    for exhausted in [&mut adaptive, &mut session] {
+        assert_eq!(
+            exhausted.attempt_adaptive(&adaptive_adapter, &step, &assessment, &policy),
+            Err(StrategyDispatchError::Contract(
+                StrategyError::BudgetExceeded
+            ))
+        );
+    }
     assert_eq!(adaptive_adapter.0.get(), 1);
     assert_eq!(adaptive.usage(), session.usage());
 

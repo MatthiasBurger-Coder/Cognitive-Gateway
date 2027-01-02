@@ -66,6 +66,16 @@ impl StrategySession {
                 StrategyError::InvalidBudget,
             ));
         }
+        // Every admissible mechanism needs an iteration, latency and tokens.
+        // Report exhaustion before removing candidates for incompatibility.
+        if self.usage.iterations >= budget.iterations
+            || self.usage.latency_ms >= budget.latency_ms
+            || self.usage.tokens >= budget.tokens
+        {
+            return Err(StrategyDispatchError::Contract(
+                StrategyError::BudgetExceeded,
+            ));
+        }
         if evidence.state != SufficiencyFinding::Sufficient
             || evidence.findings != BTreeSet::from([SufficiencyFinding::Sufficient])
             || !evidence.missing_evidence.is_empty()
