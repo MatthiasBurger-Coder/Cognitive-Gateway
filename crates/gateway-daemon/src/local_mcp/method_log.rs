@@ -1,5 +1,7 @@
 //! One bounded diagnostic adapter. Only host-derived typed method events reach the mirror.
 use super::runtime::{FailureClass, failure_class};
+use super::telemetry::Diagnostic;
+use super::transport::TransportError;
 use gateway_application::observation::{
     Event, ObservabilityPort, ObservationContext, Operation, Outcome,
 };
@@ -22,7 +24,7 @@ const DRAIN: Duration = Duration::from_millis(50);
 enum Record {
     Method(Event),
     TransportClosed,
-    Diagnostic(Value),
+    Diagnostic(Diagnostic),
     Drain(mpsc::Sender<()>),
 }
 
@@ -77,8 +79,15 @@ impl MethodLog {
             self.dropped.fetch_add(1, Relaxed);
         }
     }
-    pub(super) fn diagnostic(&self, record: Value) {
-        self.enqueue(Record::Diagnostic(record))
+    pub(super) fn diagnostic(&self, record: Option<Diagnostic>) {
+        if let Some(record) = record {
+            self.enqueue(Record::Diagnostic(record));
+        } else {
+            self.dropped.fetch_add(1, Relaxed);
+        }
+    }
+    pub(super) fn transport_failure(&self, error: TransportError) {
+        self.enqueue(Record::Diagnostic(Diagnostic::closed(error)))
     }
     pub(super) fn transport_closed(&self) {
         self.enqueue(Record::TransportClosed);
@@ -123,7 +132,7 @@ fn drain(
                 continue;
             }
             Record::TransportClosed => (Ok(b"Local MCP transport terminated.".to_vec()), false),
-            Record::Diagnostic(value) => (serde_json::to_vec(&value), false),
+            Record::Diagnostic(value) => (value.stderr(), false),
             Record::Method(event) => (serde_json::to_vec(&event), true),
         };
         let Ok(mut line) = line else {

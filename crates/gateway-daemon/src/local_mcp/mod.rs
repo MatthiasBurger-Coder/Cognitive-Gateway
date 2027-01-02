@@ -3,6 +3,7 @@ mod contracts;
 pub(crate) mod decode;
 mod method_log;
 pub mod runtime;
+mod telemetry;
 pub mod transport;
 pub use runtime::RuntimeLimits;
 
@@ -593,9 +594,7 @@ impl Server {
         let outcome = self.bounded_serve(transport, read_timeout, write_timeout);
         self.phase = Phase::Closed;
         if let Err(error) = &outcome {
-            self.method_log.diagnostic(json!({
-                "event":"local_transport_closed","code":error.code(),"failure_class":"transport"
-            }));
+            self.method_log.transport_failure(*error);
             self.method_log.transport_closed();
         }
         self.method_log.flush();

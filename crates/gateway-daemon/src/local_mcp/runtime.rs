@@ -182,8 +182,8 @@ impl Server {
             }
             response["error"]["data"]["correlation_id"] = json!(correlation);
         }
-        let (bytes, class) = match bounded_json(&response, self.limits.outbound_bytes() - 1) {
-            Ok(bytes) => (bytes, failure_class(&response)),
+        let (bytes, class, replacement) = match bounded_json(&response, self.limits.outbound_bytes() - 1) {
+            Ok(bytes) => (bytes, failure_class(&response), None),
             Err(_) => {
                 self.metrics.rejected += 1;
                 let mut fallback =
@@ -195,7 +195,7 @@ impl Server {
                         bounded_json(&fallback, self.limits.outbound_bytes() - 1)?
                     }
                 };
-                (bytes, FailureClass::Runtime)
+                (bytes, FailureClass::Runtime, Some(fallback))
             }
         };
         let delivery = transport.send(bytes, timeout);
@@ -208,11 +208,13 @@ impl Server {
         self.metrics.failed += u64::from(class != FailureClass::None);
         let outcome = method_log::classify(&response, class);
         delivery_span.finish(outcome);
-        self.method_log.diagnostic(
-            json!({"event":"local_call_finished","correlation_id":correlation,
-            "delivery":if delivery.is_ok() { "accepted" } else { "unknown" },
-            "failure_class":class,"elapsed_ms":started.elapsed().as_millis()}),
-        );
+        self.method_log.diagnostic(telemetry::Diagnostic::finished(
+            correlation,
+            class,
+            delivery.err(),
+            started.elapsed(),
+            replacement.as_ref().unwrap_or(&response),
+        ));
         delivery
     }
     fn interruption(
