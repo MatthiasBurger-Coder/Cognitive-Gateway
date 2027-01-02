@@ -355,6 +355,17 @@ impl McpConnectorHost {
         &self.runtime.target
     }
 
+    /// Apply the same directional frame ceilings as the active transport.
+    pub(crate) fn admitted_limits(&self) -> Result<Limits, ConnectorFailure> {
+        self.runtime.admission.admit_target(&self.runtime.target)?;
+        let limits = &self.runtime.limits;
+        Ok(Limits {
+            max_inbound_frame_bytes: limits.inbound_bytes(),
+            max_outbound_frame_bytes: limits.outbound_bytes(),
+            ..limits.clone()
+        })
+    }
+
     /// Retrieve a tool's complete schemas from the exact current canonical
     /// inventory. This exposes no transport handle and conveys no permission.
     pub fn tool_schema(

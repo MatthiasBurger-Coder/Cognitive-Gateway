@@ -49,6 +49,13 @@ impl Failure {
 
 /// Required capability identifier. This contract registers no catalog entry.
 pub const HEALTH_READ: &str = "operator.connector.health.read";
+pub const LIMITS_READ: &str = "operator.connector.limits.read";
+
+#[derive(Clone, Copy)]
+enum Read {
+    Health,
+    Limits,
+}
 
 /// Fresh server-side inputs for the exact object. Never accept these from HTTP.
 pub struct HealthPolicy {
@@ -59,14 +66,18 @@ pub struct HealthPolicy {
 }
 
 impl HealthPolicy {
-    fn check(&self, principal: &ReferenceId, target: &ConnectorTarget) -> Result<(), Failure> {
+    fn check(&self, principal: &ReferenceId, target: &ConnectorTarget, read: Read) -> Result<(), Failure> {
         let step = &self.step;
+        let required = match read {
+            Read::Health => HEALTH_READ,
+            Read::Limits => LIMITS_READ,
+        };
         if self.principal != *principal
             || self.target != *target
             || step.process != ProcessReadiness::Eligible
             || step.capabilities.len() != 1
             || !step.capabilities.iter().any(|(id, definition)| {
-                id.as_str() == HEALTH_READ && definition.class() == CapabilityClass::Inspect
+                id.as_str() == required && definition.id() == id && definition.class() == CapabilityClass::Inspect
             })
             || PolicyEngine::evaluate(&self.authority, &step.as_input()).decision
                 != PolicyDecision::Allow
@@ -84,8 +95,8 @@ pub struct Binding<'a> {
     pub revision: u64,
 }
 
-/// All three operations are mandatory. Implementations resolve a live session,
-/// check current scoped health-read permission and persist content-free audit.
+/// Implementations resolve a live session, check current scoped permission
+/// and persist content-free audit. Health-only deployments fail closed for limits.
 /// A session token is never a principal and a dashboard token is never valid.
 pub trait Authority {
     fn authenticate(&self, cookie: &str) -> Result<ReferenceId, Failure>;
@@ -100,12 +111,28 @@ pub trait Authority {
         target: Option<&ConnectorTarget>,
         outcome: Result<(), Failure>,
     ) -> Result<(), Failure>;
+
+    fn authorize_limits_read(
+        &self,
+        _principal: &ReferenceId,
+        _target: &ConnectorTarget,
+    ) -> Result<Binding<'_>, Failure> {
+        Err(Failure::Denied)
+    }
+
+    fn audit_limits_read(
+        &self,
+        _principal: Option<&ReferenceId>,
+        _target: Option<&ConnectorTarget>,
+        _outcome: Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        Err(Failure::Unavailable)
+    }
 }
 
 fn target(raw: &str) -> Result<ConnectorTarget, Failure> {
     let (scope, connector) = raw
         .strip_prefix("/operator/v1/scopes/")
-        .and_then(|path| path.strip_suffix("/health"))
         .and_then(|path| path.split_once("/connectors/"))
         .ok_or(Failure::Invalid)?;
     for segment in [scope, connector] {
@@ -124,7 +151,11 @@ fn target(raw: &str) -> Result<ConnectorTarget, Failure> {
     })
 }
 
-fn snapshot(binding: Binding<'_>, expected: Option<&str>) -> Result<Value, Failure> {
+fn snapshot(binding: Binding<'_>, expected: Option<&str>, read: Read) -> Result<Value, Failure> {
+    let limits = match read {
+        Read::Limits => Some(binding.host.admitted_limits().map_err(|_| Failure::Denied)?),
+        Read::Health => None,
+    };
     let revision = binding.revision.to_string();
     if let Some(value) = expected {
         if value.parse::<u64>().map(|n| n.to_string()).as_deref() != Ok(value) {
@@ -134,11 +165,30 @@ fn snapshot(binding: Binding<'_>, expected: Option<&str>) -> Result<Value, Failu
             return Err(Failure::Stale);
         }
     }
-    let sample = binding.host.health_snapshot();
     let observed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Failure::Unavailable)?
         .as_secs();
+    if let Some(limits) = limits {
+        return Ok(json!({
+            "source": "mcp_host",
+            "revision": revision,
+            "observed_at": observed,
+            "expires_at": observed + 15,
+            "limits": {
+                "inbound_frame_bytes": limits.max_inbound_frame_bytes,
+                "outbound_frame_bytes": limits.max_outbound_frame_bytes,
+                "message_bytes": limits.max_message_bytes,
+                "inventory_bytes": limits.inventory_bytes,
+                "items": limits.items,
+                "pages": limits.pages,
+                "events_per_request": limits.events_per_request,
+                "call_timeout_ns": limits.call_timeout.as_nanos(),
+                "shutdown_ns": limits.shutdown.as_nanos(),
+            }
+        }));
+    }
+    let sample = binding.host.health_snapshot();
     let state = match sample.health {
         ConnectorHealth::Healthy if sample.succeeded == 0 => "unknown",
         ConnectorHealth::Healthy => "healthy",
@@ -160,6 +210,11 @@ fn snapshot(binding: Binding<'_>, expected: Option<&str>) -> Result<Value, Failu
 pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Response {
     let mut principal = None;
     let mut selected = None;
+    // Choose the audit operation even when authentication or origin checks fail.
+    let (read, path) = match request.raw_target.strip_suffix("/limits") {
+        Some(path) => (Read::Limits, Some(path)),
+        None => (Read::Health, request.raw_target.strip_suffix("/health")),
+    };
     let result = (|| {
         let host = format!("127.0.0.1:{port}");
         if request.host != host
@@ -178,19 +233,22 @@ pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Re
             .filter(|value| !value.is_empty() && value.len() <= 4096)
             .ok_or(Failure::Unauthenticated)?;
         let identity = principal.insert(authority.authenticate(cookie)?);
-        let object = selected.insert(target(request.raw_target)?);
-        let binding = authority.authorize_health_read(identity, object)?;
+        let object = selected.insert(target(path.ok_or(Failure::Invalid)?)?);
+        let binding = match read {
+            Read::Health => authority.authorize_health_read(identity, object)?,
+            Read::Limits => authority.authorize_limits_read(identity, object)?,
+        };
         if binding.host.configured_target() != object {
             return Err(Failure::Denied);
         }
-        binding.policy.check(identity, object)?;
-        snapshot(binding, request.expected_revision)
+        binding.policy.check(identity, object, read)?;
+        snapshot(binding, request.expected_revision, read)
     })();
-    let audited = authority.audit_health_read(
-        principal.as_ref(),
-        selected.as_ref(),
-        result.as_ref().map(|_| ()).map_err(|e| *e),
-    );
+    let outcome = result.as_ref().map(|_| ()).map_err(|e| *e);
+    let audited = match read {
+        Read::Health => authority.audit_health_read(principal.as_ref(), selected.as_ref(), outcome),
+        Read::Limits => authority.audit_limits_read(principal.as_ref(), selected.as_ref(), outcome),
+    };
     let (status, body) = match audited.map_err(|_| Failure::Unavailable).and(result) {
         Ok(value) => (200, value),
         Err(error) => {
