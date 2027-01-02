@@ -180,7 +180,9 @@ def _install(hook, args, options, directory, base, checks, conversation_focus, t
 
         def confirm():
             checks["validate"](ROOT, directory, mapping, mapping["natural_language"], pin)
-            if base.read_bytes() != source:
+            if (base.read_bytes() != source or hook["launcher"]()[2] != options
+                    or hook["ordinary_overlay"](directory, marker).read_bytes() != overlay
+                    or json.loads((directory / ("active-" + identity + ".json")).read_bytes()) != marker):
                 raise ValueError("Admission changed during staging")
 
         anchor = dict(source_evidence=pin, enrollment=identity)
@@ -268,7 +270,8 @@ def evaluate(hook, args, options, now, report):
     if not anchor.is_file():
         return now + 3600
     state = directory / "maintenance.json"
-    if state.is_symlink() or anchor.is_symlink():
+    if (state.is_symlink() or anchor.is_symlink() or anchor.stat().st_size >= 1048576
+            or (state.exists() and (not state.is_file() or state.stat().st_size >= 4096))):
         raise ValueError("invalid_storage")
     identity = digest(anchor.read_bytes())
     incident = json.loads(state.read_bytes()) if state.exists() else {}

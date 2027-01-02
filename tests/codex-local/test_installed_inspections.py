@@ -68,6 +68,23 @@ class InspectionGeneration(unittest.TestCase):
         with self.assertRaisesRegex(hook.Blocked, "different revision"):
             self.select()
 
+    def test_modified_candidate_cannot_replace_verified_set(self):
+        self.installer.main()
+        path = self.select()
+        self.verify.side_effect = lambda name, route, candidate: candidate.write_text("changed")
+        with self.assertRaisesRegex(hook.Blocked, "Staged inspection profile changed"):
+            self.installer.main()
+        self.assertEqual(self.select(), path)
+
+    def test_two_installers_cannot_overlap(self):
+        def contend(*args):
+            with self.assertRaises(BlockingIOError):
+                self.installer.main()
+        self.verify.side_effect = contend
+        self.installer.main()
+        self.assertEqual(self.verify.call_count, 7)
+        self.select()
+
     def test_interruption_and_revocation_during_verification(self):
         self.installer.main()
         path = self.select()

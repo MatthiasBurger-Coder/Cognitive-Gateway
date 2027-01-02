@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -263,6 +264,9 @@ def previous_set(pointer):
     hook.private_inspection(pointer)
     raw = pointer.read_bytes()
     marker = json.loads(raw)
+    hook.require(re.fullmatch("[a-f0-9]{64}", marker["revision"])
+                 and re.fullmatch("[a-f0-9]{32}", marker["generation"]),
+                 "Invalid inspection pointer")
     folder = pointer.parent / marker["revision"] / marker["generation"]
     hook.require(folder.resolve().is_relative_to(pointer.parent)
                  and folder.resolve() == folder, "Invalid profile directory")
@@ -298,7 +302,12 @@ def install(cg, options, dest):
             staged.write(json.dumps(marker).encode())
             staged.flush()
             os.fsync(staged.fileno())
-            hook.require(hook.launcher()[2] == options and hook.profile_root(options) == dest
+            for filename, expected in hashes.items():
+                path = dest / generation / filename
+                hook.private_inspection(path)
+                hook.require(hashlib.sha256(path.read_bytes()).hexdigest() == expected,
+                             "Staged inspection profile changed")
+            hook.require(hook.launcher()[::2] == (cg, options) and hook.profile_root(options) == dest
                          and hook.inspection_binding(options) == binding
                          and catalog_snapshot() == catalog and previous_set(pointer) == before,
                          "Changed inspection inputs. Review again.")
@@ -311,7 +320,9 @@ def main():
     cg, _, options = hook.launcher()
     dest = hook.profile_root(options)
     dest.parent.mkdir(mode=0o700, exist_ok=True)
-    hook.require(dest.parent.resolve() == dest.parent, "Invalid inspection root")
+    info = dest.parent.stat()
+    hook.require(dest.parent.resolve() == dest.parent and info.st_uid == os.getuid()
+                 and not info.st_mode & 0o022, "Invalid inspection root")
     fd = os.open(dest.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_NB | fcntl.LOCK_EX)

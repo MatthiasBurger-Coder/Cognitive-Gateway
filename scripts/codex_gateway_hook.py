@@ -307,7 +307,7 @@ def authorize(prompt, route=DEFAULT, profile=None):
 
     def recheck():
         if installed:
-            require(launcher()[2] == options and inspection_profile(options, route) == profile,
+            require(launcher()[::2] == (cg, options) and inspection_profile(options, route) == profile,
                     "Inspection generation changed")
     require(
         profile.is_file(),
@@ -784,7 +784,8 @@ def installed_ordinary(options, prompt, *, snapshot=None, maintenance=False):
     marker = directory / "enabled.json"
     if not marker.is_file() or len(prompt.encode()) > 4096:
         return None
-    if marker.is_symlink() or marker.stat().st_size >= 1048576:
+    if (directory.resolve() != directory or marker.is_symlink()
+            or marker.stat().st_size >= 1048576):
         return None
     enabled = ordinary_marker(directory)
     overlay = ordinary_overlay(directory, enabled)
