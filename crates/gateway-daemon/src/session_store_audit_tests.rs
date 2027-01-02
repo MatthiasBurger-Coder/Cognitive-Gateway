@@ -269,6 +269,22 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
             }
             let audits = serde_json::to_value(&j.observation_policy_audits).unwrap();
             assert_eq!(audits.as_array().unwrap().len(), 4);
+            // Repeat one real, validated audit in memory for controlled clock and page boundaries.
+            let first = &j.observation_policy_audits[0];
+            let raw: Vec<u8> = serde_json::from_value(audits[0]["bytes"].clone()).unwrap();
+            let at = serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["recorded_at_ms"].as_u64().unwrap();
+            let project = |count, now, filter| observation_audit::project_activity(
+                std::iter::repeat_n(first,count), &cp.owner, &cp.snapshot.session, 3600, filter, now
+            );
+            let full = project(50,at+3600000,Some(true))?;
+            assert_eq!(full.events.len(),50);
+            assert!(!full.partial);
+            let truncated = project(51,at,None)?;
+            assert_eq!(truncated.events.len(),50);
+            assert!(truncated.partial);
+            assert!(!project(51,at,Some(false))?.partial);
+            assert!(project(1,at+3601000,None)?.events.is_empty());
+            assert!(project(1,at-1,None).is_err());
             let bytes = audits
                 .as_array()
                 .unwrap()
@@ -304,11 +320,13 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
     let id = reader
         .read(|j| Ok(j.sessions[0].checkpoint.snapshot.session.clone()))
         .unwrap();
+    activity::check(&reader,&id);
     let failed = coordinator.recover(&owner(), &id).unwrap();
     assert_eq!(failed.state, SessionState::Failed);
     assert_eq!(reader.archive_terminal().unwrap(), 1);
     assert_eq!(reader.archive_terminal().unwrap(), 0);
     let fresh = reopen(reader.store.scope());
+    activity::check(&fresh,&id);
     assert_eq!(
         fresh.load(&owner(), &id).unwrap().checkpoint.snapshot,
         failed
@@ -388,4 +406,142 @@ fn empty_audit_collection_preserves_legacy_journal_wire() {
     assert!(wire.get("observation_policy_audits").is_none());
     let decoded: Journal = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+}
+
+mod activity {
+    use super::*;
+    use crate::operator::{self, activity as api, Failure};
+    use gateway_policy::{Approval,PolicyAuthority,ProcessReadiness,StepFacts};
+    use std::{cell::Cell,collections::BTreeMap};
+    use serde_json::json;
+
+    struct Access<'a> {
+        store: &'a PostgresSessionStore,
+        revision: Revision,
+        authenticated: OwnerBinding,
+        capability: &'static str,
+        disclosed: bool,
+        audit_available: bool,
+        audited: Cell<Option<Result<(),Failure>>>,
+    }
+
+    impl CurrentAuthorityPort for Access<'_> {
+        fn admit(&self, _: &OwnerBinding, _: RequestedExecution) -> Result<RecordRef,SessionError> {
+            panic!("activity reads cannot start sessions")
+        }
+        fn disclose(&self, owner: &OwnerBinding, _: &SessionId) -> Result<(), SessionError> {
+            assert_eq!(owner, &self.authenticated);
+            self.disclosed.then_some(()).ok_or(SessionError::AuthorityDenied)
+        }
+    }
+
+    impl api::Authority for Access<'_> {
+        fn authenticate_owner(&self, cookie:&str) -> Result<OwnerBinding, Failure> {
+            assert_eq!(cookie,"fixture");
+            Ok(self.authenticated.clone())
+        }
+        fn authorize_activity_read(&self, owner:&OwnerBinding, target:&api::Target)->Result<api::Binding<'_>,Failure>{
+        let id = CapabilityId::new(self.capability).unwrap();
+        let authority = PolicyAuthority {
+            capabilities: BTreeMap::from([(
+                id.clone(),
+                CapabilityDefinition::new(id.clone(), CapabilityClass::Inspect),
+            )]),
+            policies: vec![
+                PolicyDefinition::new(PolicyId::new("fixture").unwrap(), "Fixture", [id.clone()])
+                    .unwrap(),
+            ],
+            ..Default::default()
+        };
+        let step = ResolvedStepPolicyInput {
+            step: PlanStepId::new("inspect").unwrap(),
+            capabilities: authority.capabilities.clone(),
+            operating_mode: OperatingMode::Development,
+            execution_profile: ExecutionProfile::FullPath,
+            process: ProcessReadiness::Eligible,
+            resolved: true,
+            has_prerequisites: false,
+            constraints: Default::default(),
+            preconditions: Default::default(),
+            facts: StepFacts {
+                authorizations: BTreeMap::from([(id.clone(), Approval::Granted)]),
+                consents: BTreeMap::from([(id, Approval::Granted)]),
+                ..Default::default()
+            },
+        };
+
+            Ok(api::Binding{store:self.store, revision:self.revision, owner:owner.clone(),target:target.clone(),authority,step})
+        }
+        fn audit_activity_read(&self, _:Option<&OwnerBinding>, _:Option<&api::Target>, outcome:Result<(),Failure>)->Result<(),Failure>{
+            self.audited.set(Some(outcome));
+            self.audit_available.then_some(()).ok_or(Failure::Unavailable)
+        }
+    }
+
+    impl Access<'_> {
+        fn get(&self, path:&str, expected_revision:Option<&str>)->operator::Response {
+            self.audited.set(None);
+            let result = api::handle(9443,self,operator::Request{
+                method:"GET",host:"127.0.0.1:9443",origin:None,operator_header:Some("1"),
+                session_cookie:Some("fixture"),raw_target:path,expected_revision,
+            });
+            assert!(self.audited.get().is_some());
+            if result.status != 200 {
+                assert_eq!(result.body.as_object().unwrap().len(),1);
+                assert!(result.body["code"].is_string());
+            }
+            result
+        }
+    }
+
+    pub(super) fn check(store:&PostgresSessionStore,id:&SessionId) {
+        let before = store.load(&owner(),id).unwrap();
+        let revision = before.checkpoint.snapshot.revision;
+        let mut access = Access {store, revision, authenticated:owner(), capability:api::ACTIVITY_READ, disclosed:true, audit_available:true, audited:Cell::new(None)};
+        let scope = store.store.scope().as_str();
+        let path = format!("/operator/v1/scopes/{scope}/sessions/{}/activity/1h/all", id.as_str());
+        let reply = access.get(&path,Some(&revision.value().to_string()));
+        assert_eq!(reply.status,200);
+        assert_eq!(access.audited.get(),Some(Ok(())));
+        let body = reply.body;
+        assert_eq!(body.as_object().unwrap().len(),6);
+        assert_eq!(body["source"],"session_policy_audit");
+        assert_eq!(body["revision"],revision.value().to_string());
+        assert_eq!(body["partial"],false);
+        let observed = body["observed_at"].as_u64().unwrap();
+        assert_eq!(body["expires_at"],observed+15);
+        let events = body["events"].as_array().unwrap();
+        assert_eq!(events.len(),4);
+        for (event,(stage,decision)) in events.iter().zip([
+            ("authorize","denied"), ("pre_effect","denied"), ("pre_effect","allowed"), ("authorize","allowed")
+        ]) {
+            let at = event["recorded_at_ms"].as_u64().unwrap();
+            assert!(((observed-3600)*1000..=observed*1000+999).contains(&at));
+            assert!(event["revision"].as_str().unwrap().parse::<u64>().unwrap() <= revision.value());
+            assert_eq!(*event,json!({"revision":event["revision"],"recorded_at_ms":at,"operation":"observation","stage":stage,"decision":decision}));
+        }
+        for (status,slice) in [("allowed",&events[2..]), ("denied",&events[..2])] {
+            let filtered = access.get(&path.replace("/all",&format!("/{status}")),None);
+            assert_eq!(filtered.body["events"],json!(slice));
+        }
+        assert_eq!(access.get(&path, Some("0")).status,409);
+        access.revision = revision.next().unwrap();
+        assert_eq!(access.get(&path,None).status,409);
+        access.revision = revision;
+        assert_eq!(access.get(&path.replace(scope,"foreign"),None).status,403);
+        assert_eq!(access.get(&path.replace(id.as_str(),"missing"),None).status,403);
+        access.authenticated.client_owner = ClientOwnerId::new("other").unwrap();
+        assert_eq!(access.get(&path,None).status,403);
+        access.authenticated = owner();
+        access.capability = operator::HEALTH_READ;
+        assert_eq!(access.get(&path,None).status,403);
+        access.capability = api::ACTIVITY_READ;
+        access.disclosed = false;
+        assert_eq!(access.get(&path,None).status,403);
+        assert_eq!(access.audited.get(),Some(Err(Failure::Denied)));
+        access.disclosed = true;
+        access.audit_available = false;
+        assert_eq!(access.get(&path,None).status,503);
+        assert_eq!(store.load(&owner(),id).unwrap(),before);
+    }
 }
