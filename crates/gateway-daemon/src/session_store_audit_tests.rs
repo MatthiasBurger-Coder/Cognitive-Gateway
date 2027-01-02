@@ -270,14 +270,17 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
             let audits = serde_json::to_value(&j.observation_policy_audits).unwrap();
             assert_eq!(audits.as_array().unwrap().len(), 4);
             // Repeat one real, validated audit in memory for controlled clock and page boundaries.
-            let first = &j.observation_policy_audits[0];
+            // Use the same newest-first slice traversal as retained_activity.
+            let records: Vec<_> = (0..51)
+                .map(|_| serde_json::from_value(audits[0].clone()).unwrap())
+                .collect();
             let raw: Vec<u8> = serde_json::from_value(audits[0]["bytes"].clone()).unwrap();
             let at = serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["recorded_at_ms"]
                 .as_u64()
                 .unwrap();
-            let project = |count, now, filter| {
+            let project = |count: usize, now, filter| {
                 observation_audit::project_activity(
-                    std::iter::repeat_n(first, count),
+                    records[..count].iter().rev(),
                     &cp.owner,
                     &cp.snapshot.session,
                     3600,
@@ -303,7 +306,7 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
                 (&cp.owner, &other_session),
             ] {
                 let page = observation_audit::project_activity(
-                    [first].into_iter(),
+                    records[..1].iter().rev(),
                     owner,
                     session,
                     3600,
@@ -320,7 +323,7 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
                 copy["bytes"] = serde_json::json!(serde_json::to_vec(body).unwrap());
                 let record = serde_json::from_value(copy).unwrap();
                 observation_audit::project_activity(
-                    [&record].into_iter(),
+                    std::slice::from_ref(&record).iter().rev(),
                     &cp.owner,
                     &cp.snapshot.session,
                     3600,
