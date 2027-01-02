@@ -4,6 +4,8 @@ use gateway_application::sessions::{SessionError, development::*};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::PathBuf, process::Command};
 mod operator;
+#[cfg(target_os = "linux")]
+pub use operator::observe_ci;
 pub(crate) use operator::review_profile;
 pub use operator::{decision_profile, status_profile, verify_profile};
 

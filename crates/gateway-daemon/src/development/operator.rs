@@ -4,6 +4,10 @@ use crate::{cognitive_store::CognitiveStore, session_store::PostgresSessionStore
 use serde::Deserialize;
 use std::{io::Read, path::Path};
 mod decision;
+#[cfg(target_os = "linux")]
+mod ci;
+#[cfg(target_os = "linux")]
+pub use ci::observe_ci;
 mod repair;
 pub use decision::decision_profile;
 
