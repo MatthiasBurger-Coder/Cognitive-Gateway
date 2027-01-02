@@ -67,8 +67,11 @@ fn local_notice_rechecks_revocation_then_reconciles_the_original_checkpoint() {
     let private = |p: &Path, value: &Value| {
         trusted_file::create_private(p, &serde_json::to_vec(value).unwrap()).unwrap()
     };
-    private(&profile, &json!({"database":"","account":7,"verifier_app":ACTIONS_APP,
-        "token":"private-value","curl":"","git":"","checkout":"","workspace":"","assignment":w.assignment}));
+    private(
+        &profile,
+        &json!({"database":"","account":7,"verifier_app":ACTIONS_APP,
+        "token":"private-value","curl":"","git":"","checkout":"","workspace":"","assignment":w.assignment}),
+    );
     let policy = json!({"profile":profile,"assignment":w.assignment,"revision":1,"goal_branch":"main",
         "cutoff":w.cutoff,"expires_at":w.expires_at,"automation_actor":7,"local_notification":true});
     private(&path, &policy);
@@ -78,7 +81,7 @@ fn local_notice_rechecks_revocation_then_reconciles_the_original_checkpoint() {
     assert_eq!(advisory["decision"], "NOTIFY");
     assert!(!target.exists());
     let checkpoint = std::fs::read(&receipt).unwrap();
-    for remove in [false,true] {
+    for remove in [false, true] {
         let calls = std::cell::Cell::new(0);
         let revoke = || {
             calls.set(calls.get() + 1);
@@ -107,7 +110,10 @@ fn local_notice_rechecks_revocation_then_reconciles_the_original_checkpoint() {
     assert_eq!(replay["local_notification"], "ALREADY_PRESENT");
     assert_eq!(std::fs::read(&receipt).unwrap(), checkpoint);
     std::fs::write(&target, b"{").unwrap();
-    assert_eq!(observe(&path, true, clock, fetch), Err(SessionError::OutcomeUnknown));
+    assert_eq!(
+        observe(&path, true, clock, fetch),
+        Err(SessionError::OutcomeUnknown)
+    );
     assert_eq!(std::fs::read(&target).unwrap(), b"{");
     for file in [profile, path, receipt, target] {
         std::fs::remove_file(file).unwrap();

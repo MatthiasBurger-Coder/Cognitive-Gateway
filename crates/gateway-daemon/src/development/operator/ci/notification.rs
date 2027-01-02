@@ -5,9 +5,17 @@ use sha2::{Digest, Sha256};
 pub(super) fn message(watch: &Watch, updated: i64, conclusion: &Value) -> Result<Value> {
     let task = &watch.assignment;
     let identity = serde_json::to_vec(&(
-        "cg-ci-local-v1", task, watch.revision, watch.cutoff, watch.expires_at,
-        &watch.goal_branch, watch.automation_actor, updated, conclusion,
-    )).map_err(|_| SessionError::InvalidInput)?;
+        "cg-ci-local-v1",
+        task,
+        watch.revision,
+        watch.cutoff,
+        watch.expires_at,
+        &watch.goal_branch,
+        watch.automation_actor,
+        updated,
+        conclusion,
+    ))
+    .map_err(|_| SessionError::InvalidInput)?;
     Ok(json!({
         "notification_id":format!("{:x}", Sha256::digest(identity)),
         "attempt_key":task.key()?, "watch_revision":watch.revision,
@@ -38,7 +46,10 @@ pub(super) fn publish(
         return Err(SessionError::AuthorityDenied);
     }
     current.admit(&profile, now)?;
-    if record["report"]["observed_at"].as_i64().is_none_or(|observed| observed > now) {
+    if record["report"]["observed_at"]
+        .as_i64()
+        .is_none_or(|observed| observed > now)
+    {
         return Err(STALE);
     }
 
@@ -51,9 +62,13 @@ pub(super) fn publish(
             (file, "PUBLISHED")
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let mut file = trusted_file::open(&target, trusted_file::Policy::Private).map_err(unknown)?;
+            let mut file =
+                trusted_file::open(&target, trusted_file::Policy::Private).map_err(unknown)?;
             let mut saved = Vec::new();
-            Read::by_ref(&mut file).take(bytes.len() as u64 + 1).read_to_end(&mut saved).map_err(unknown)?;
+            Read::by_ref(&mut file)
+                .take(bytes.len() as u64 + 1)
+                .read_to_end(&mut saved)
+                .map_err(unknown)?;
             if saved != bytes {
                 return Err(SessionError::OutcomeUnknown);
             }
@@ -63,6 +78,7 @@ pub(super) fn publish(
     };
     file.sync_all().map_err(unknown)?;
     std::fs::File::open(target.parent().ok_or(SessionError::InvalidInput)?)
-        .and_then(|dir| dir.sync_all()).map_err(unknown)?;
+        .and_then(|dir| dir.sync_all())
+        .map_err(unknown)?;
     Ok(status)
 }

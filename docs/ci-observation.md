@@ -5,8 +5,8 @@ once per observation. This is the first read-only GitHub slice of
 [#659](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/659)
 and [#660](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/660).
 The [inventory](proactive-inventory.md) still blocks unsolicited sources and
-external effects. Nothing registers a schedule, calls a model, creates a
-session, captures learning evidence or sends a notification.
+external effects. Observation registers no schedule, calls no model and
+creates no session. Local notification needs separate enrollment below.
 
 ## Enrollment
 
@@ -24,6 +24,7 @@ accepts these fields only.
 | `cutoff`, `expires_at` | Inclusive start and exclusive end in Unix seconds, at most 24 hours apart |
 | `automation_actor` | Positive GitHub user ID whose triggered runs should be ignored |
 | `goal_branch` | Exact PR head branch, or null when the goal needs clarification |
+| `local_notification` | Optional boolean, defaults to false. Allow one local file for a relevant failure or timeout |
 
 Use one stable private profile directory per operator deployment. Review
 the watch and profile together. Removing the watch blocks new reads.
@@ -52,6 +53,38 @@ credentials. Redelivery after a fresh source check yields `NO_ACTION`
 with reason `replay`. Conflicting or partial records block processing.
 Preserve them for operator review. Changing directories or losing storage
 breaks local deduplication. A crash after checkpointing can lose the
-advisory output. No receipt proves delivery. Distributed claims, channel
-reconciliation and governed task proposals remain open under
-[#661](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/661).
+advisory output. The checkpoint alone does not prove notification delivery.
+
+## Private operator notification
+
+For [#661](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/661)
+set `local_notification` to true **before the first observation**. The
+terminal receipt then binds the notice identity and payload to that
+assignment and watch. Existing receipts cannot gain permission retroactively.
+`--observe-ci` still only checkpoints. Use
+`cg-verify-development --notify-ci /absolute/watch.json` for local delivery.
+It uses the same bounded source read, then rechecks the watch, profile and
+expiry immediately before publishing. Removing the watch blocks new
+publication at that check. Revocation cannot retract an existing notice.
+
+The [local channel](../crates/gateway-daemon/src/development/operator/ci/notification.rs)
+is a private `ci-REPOSITORY-RUN-ATTEMPT.notice` file beside the receipt.
+It contains the numeric repository, pull request, run and attempt, the
+failure conclusion, timestamp and opaque correlation references. Use the
+attempt key to review the enrolled assignment. Keep both files together.
+
+* `PUBLISHED` confirms the file and directory were synced. It cannot confirm
+  that a person read the message.
+* `ALREADY_PRESENT` means the file matched byte for byte after a restart or
+  retry. A missing file can be created from a matching revalidated receipt.
+  Deleting it loses this local deduplication guarantee.
+* `NOT_APPLICABLE` means the assessment did not qualify for notification.
+* `CG_OUTCOME_UNKNOWN` stops delivery on an incomplete or conflicting
+  channel record or uncertain write. Preserve the file for investigation.
+
+The report's `dispatch=false` concerns task execution. A notice confers
+no execution authority. No task, session claim or budget is created.
+EPIC-08 still owns admission, reservations, current policy and consent
+for any task handoff. Distributed delivery and external reconciliation
+remain unqualified. This local channel cannot establish exactly-once
+delivery across hosts or directory changes.

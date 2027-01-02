@@ -90,7 +90,9 @@ fn observe(
     let (mut report, notice) = assess(&watch, &run, now, &receipt)?;
     if notify {
         report["local_notification"] = match notice {
-            Some(message) => json!(notification::publish(path, &watch, &receipt, &message, clock)?),
+            Some(message) => json!(notification::publish(
+                path, &watch, &receipt, &message, clock
+            )?),
             None => json!("NOT_APPLICABLE"),
         };
     }

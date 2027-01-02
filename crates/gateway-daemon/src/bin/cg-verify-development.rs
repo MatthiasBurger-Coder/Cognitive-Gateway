@@ -6,7 +6,8 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
     #[cfg(target_os = "linux")]
-    if let Some(flag @ ("--observe-ci" | "--notify-ci")) = first.as_deref().and_then(|v| v.to_str()) {
+    if let Some(flag @ ("--observe-ci" | "--notify-ci")) = first.as_deref().and_then(|v| v.to_str())
+    {
         let (Some(path), None) = (args.next(), args.next()) else {
             eprintln!("usage: cg-verify-development {flag} ABSOLUTE_PRIVATE_WATCH");
             return ExitCode::from(2);
