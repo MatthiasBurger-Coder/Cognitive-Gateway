@@ -3,7 +3,11 @@ use super::*;
 use crate::{cognitive_store::CognitiveStore, session_store::PostgresSessionStore, trusted_file};
 use serde::Deserialize;
 use std::{io::Read, path::Path};
+#[cfg(target_os = "linux")]
+mod ci;
 mod decision;
+#[cfg(target_os = "linux")]
+pub use ci::{notify_ci, observe_ci};
 mod repair;
 pub use decision::decision_profile;
 

@@ -20,13 +20,13 @@ optimization, training, promotion and scheduling remain with their owners.
 
 ### Decisions requiring named owners
 
-These are proposed defaults for review. Record the responsible role,
+R1 is accepted. R2 through R4 remain open. Record the responsible role,
 decision, scope, revision and example evidence for each. Reassess only
 affected consumers when a decision changes.
 
-| Reviewer | Decision requested |
+| Reviewer | Decision and status |
 | --- | --- |
-| R1 · Maintainer | Review ADR-030 for this boundary. Use deterministic local extraction, zero model calls, no catalog, process or runtime v1 changes. Keep approval separate. |
+| R1 · Maintainer | Accepted 2027-01-02 at baseline `01bacbf` under [ADR-030](adr/ADR-030-artifact-evolution.md#session-reflection-decision). Derive proposals locally from verified outcomes with zero model calls. Preserve v1 contracts and require independent approval before activation. |
 | R2 · Key user | Review a pending lesson and a no-change example in an authorized, read-only curation view. Neither changes the session response. A lost acknowledgement displays an unresolved write until reconciliation. |
 | R3 · Session and learning owners | Confirm the source table, including artifact eligibility. Identify the authorized verdict and approval issuers, immutable lookup, delivery and withdrawal operations. Supply one accepted and one refused fixture per source. |
 | R4 · Memory and budget owners | Validate the identity, retention and reservation rules below against concurrent operator actions and restart. Supply the actual limits and accounting authority before enabling the binding. |
@@ -271,7 +271,7 @@ The key-user examples are a simulation. No human acceptance is inferred.
 | P1–P4, P6 · Product, 451.1–3 | Architecture and QA checked #449, #451 and the operator path. Late approval requires a separate event. Automatic scheduling stays with #446. | VERIFIED |
 | D1–D6 · Architecture, 451.1–3 | Product and QA checked the terminal journal, two-record limit, shared success ID and forgotten-source exception. Select linked storage and explicit replay. | VERIFIED |
 | Q1–Q2, Q4, Q7–Q9 · QA, 451.1–3 | Product and architecture checked receipt constraints, skipped database scenarios and recovery. An uncertain commit must be reconciled before reporting no change. | VERIFIED |
-| P5, P7, D7–D9, Q3, Q5–Q6, Q10 · All | R1–R4, scoped EPIC-12 proofs and actual shared-service results remain outstanding. Recheck each work package against its exit criteria. | UNKNOWN |
+| P5, P7, D7–D9, Q3, Q5–Q6, Q10 · All | R2–R4, scoped EPIC-12 proofs and actual shared-service results remain outstanding. Recheck each work package against its exit criteria. | UNKNOWN |
 
 All three roles selected B. The production hold remains. A changed
 source revision, authority contract or storage migration reopens the
