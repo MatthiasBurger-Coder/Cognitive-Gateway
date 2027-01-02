@@ -45,20 +45,35 @@ fn branch(s: &str) -> bool {
 
 /// Read a single pinned attempt, recheck admission and persist only a terminal disposition.
 pub fn observe_ci(path: &Path) -> Result<Value> {
+    observe(path, now_seconds, |profile, assignment| {
+        let reader = CurlReader::new(profile.curl, Some(profile.token))
+            .map_err(|_| SessionError::InvalidInput)?;
+        current_run(&reader, assignment)
+    })
+}
+
+fn observe(
+    path: &Path,
+    clock: impl Fn() -> Result<i64>,
+    fetch: impl FnOnce(Profile, &Assignment) -> Result<Value>,
+) -> Result<Value> {
     let watch: Watch = read_private(path)?;
     let profile = read_profile(&watch.profile)?;
-    watch.admit(&profile, now_seconds()?)?;
-    let reader = CurlReader::new(profile.curl, Some(profile.token))
-        .map_err(|_| SessionError::InvalidInput)?;
-    let run = current_run(&reader, &watch.assignment)?;
+    watch.admit(&profile, clock()?)?;
+    let run = fetch(profile, &watch.assignment)?;
     let latest: Watch = read_private(path)?;
     if watch != latest {
         return Err(STALE);
     }
     let profile = read_profile(&watch.profile)?;
-    let now = now_seconds()?;
+    let now = clock()?;
     watch.admit(&profile, now)?;
-    assess(&watch, &run, now, &path.with_added_extension("receipt"))
+    let task = &watch.assignment;
+    let receipt = watch.profile.with_file_name(format!(
+        "ci-{}-{}-{}.receipt",
+        task.repository, task.ci_run, task.attempt
+    ));
+    assess(&watch, &run, now, &receipt)
 }
 
 fn current_run(reader: &impl GitHubReader, t: &Assignment) -> Result<Value> {
@@ -113,18 +128,26 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
     if !(w.cutoff..=now).contains(&updated) {
         return Err(STALE);
     }
-    let actor = run["triggering_actor"]["id"].as_u64().filter(|v| *v != 0).ok_or(STALE)?;
-    let head = run["head_branch"].as_str().filter(|s| branch(s)).ok_or(STALE)?;
+    let user = |key: &str| run[key]["id"].as_u64().filter(|v| *v != 0).ok_or(STALE);
+    let actor = user("triggering_actor")?;
+    let original = user("actor")?;
+    let head = run["head_branch"]
+        .as_str()
+        .filter(|s| branch(s))
+        .ok_or(STALE)?;
     let terminal = match (run["status"].as_str(), run.get("conclusion")) {
         (Some("completed"), Some(Value::String(_))) => {
             conclusion(run)?;
             true
         }
-        (Some("queued" | "in_progress" | "waiting" | "pending" | "requested"), Some(Value::Null)) => false,
+        (
+            Some("queued" | "in_progress" | "waiting" | "pending" | "requested"),
+            Some(Value::Null),
+        ) => false,
         _ => return Err(STALE),
     };
     let (decision, reason) = match w.goal_branch.as_deref() {
-        _ if actor == w.automation_actor => ("NO_ACTION", "self"),
+        _ if [actor, original].contains(&w.automation_actor) => ("NO_ACTION", "self"),
         None => ("CLARIFY", "missing_goal"),
         Some(goal) if goal != head => ("NO_ACTION", "unrelated"),
         _ if !terminal => ("MONITOR", "incomplete"),
@@ -139,7 +162,7 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
         "watch_revision":w.revision, "observed_at":now, "dispatch":false});
     let receipt = json!({"report":report, "assignment":task, "cutoff":w.cutoff,
         "expires_at":w.expires_at, "goal_branch":w.goal_branch, "automation_actor":w.automation_actor,
-        "actor":actor, "head":head, "updated_at":updated, "conclusion":run["conclusion"]});
+        "actor":actor, "original_actor":original, "head":head, "updated_at":updated, "conclusion":run["conclusion"]});
     if terminal {
         let bytes = serde_json::to_vec(&receipt).map_err(|_| SessionError::InvalidInput)?;
         if bytes.len() > 1_048_576 {
@@ -147,8 +170,11 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
         }
         match trusted_file::new_private_file(path) {
             Ok(mut file) => {
-                file.write_all(&bytes).and_then(|_| file.sync_all())
-                    .and_then(|_| std::fs::File::open(path.parent().unwrap()).and_then(|dir| dir.sync_all()))
+                file.write_all(&bytes)
+                    .and_then(|_| file.sync_all())
+                    .and_then(|_| {
+                        std::fs::File::open(path.parent().unwrap()).and_then(|dir| dir.sync_all())
+                    })
                     .map_err(|_| SessionError::Unavailable)?;
                 return Ok(report);
             }
@@ -167,14 +193,23 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
     if previous != receipt || !(updated..=now).contains(&observed) {
         return Err(STALE);
     }
-    Ok(json!({"decision":"NO_ACTION","reason":"replay","attempt_key":task.key()?,
-        "watch_revision":w.revision,"observed_at":observed,"dispatch":false}))
+    Ok(
+        json!({"decision":"NO_ACTION","reason":"replay","attempt_key":task.key()?,
+        "watch_revision":w.revision,"observed_at":observed,"dispatch":false}),
+    )
 }
 
 // GitHub Actions emits whole UTC seconds. Reject offsets and invalid calendar dates.
 fn timestamp(s: &str) -> Option<i64> {
-    if s.len() != 20 || !s.is_ascii()
-        || !s.bytes().zip(b"0000-00-00T00:00:00Z").all(|(c, &p)| if p == b'0' { c.is_ascii_digit() } else { c == p })
+    if s.len() != 20
+        || !s.is_ascii()
+        || !s.bytes().zip(b"0000-00-00T00:00:00Z").all(|(c, &p)| {
+            if p == b'0' {
+                c.is_ascii_digit()
+            } else {
+                c == p
+            }
+        })
     {
         return None;
     }
@@ -185,8 +220,26 @@ fn timestamp(s: &str) -> Option<i64> {
     let minute = s[14..16].parse::<i64>().ok()?;
     let second = s[17..19].parse::<i64>().ok()?;
     let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let lengths = [31, 28 + i64::from(leap(year)), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if year < 1970 || !(1..=*lengths.get(month)?).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+    let lengths = [
+        31,
+        28 + i64::from(leap(year)),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if year < 1970
+        || !(1..=*lengths.get(month)?).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
         return None;
     }
     let years = (1970..year).map(|y| 365 + i64::from(leap(y))).sum::<i64>();
