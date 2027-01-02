@@ -125,11 +125,32 @@ fn detected_procedure() -> (LearnedProcedure, PatternReport) {
 
 #[test]
 fn paired_history_only_ranks_current_eligible_strategies() {
+    ranked_case(RankedCase::Preview);
+}
+
+#[test]
+fn ranked_attempt_rejects_foreign_scope_before_read_or_dispatch() {
+    ranked_case(RankedCase::Foreign);
+}
+
+#[test]
+fn ranked_attempt_charges_one_dispatch_in_compiled_scope() {
+    ranked_case(RankedCase::Matching);
+}
+
+enum RankedCase {
+    Preview,
+    Foreign,
+    Matching,
+}
+
+fn ranked_case(case: RankedCase) {
     use gateway_application::reasoning_strategy::*;
     use gateway_domain::cognitive_routing::{PrivacyBoundary, TaskClass};
+    use std::cell::Cell;
     use std::collections::BTreeMap;
 
-    struct Adapter;
+    struct Adapter(Cell<usize>);
     impl ReasoningAdapter for Adapter {
         fn supported_strategies(&self) -> BTreeSet<ReasoningStrategy> {
             [ReasoningStrategy::Direct, ReasoningStrategy::MultiPass].into()
@@ -139,18 +160,34 @@ fn paired_history_only_ranks_current_eligible_strategies() {
         }
         fn attempt(
             &self,
-            _: StrategyHandoff<'_>,
+            handoff: StrategyHandoff<'_>,
         ) -> Result<StrategyAttempt, StrategyAttemptFailure> {
-            panic!("preview cannot dispatch")
+            self.0.set(self.0.get() + 1);
+            assert_eq!(handoff.prior_usage.iterations, 1);
+            assert_eq!(handoff.selection.selected, ReasoningStrategy::Direct);
+            Ok(StrategyAttempt {
+                output_reference: promotion::id("result"),
+                provenance_references: BTreeSet::new(),
+                cost_unit: "credits".into(),
+                usage: StrategyUsage {
+                    tokens: 4,
+                    latency_ms: 2,
+                    ..StrategyUsage::default()
+                },
+            })
         }
     }
-    struct Traces(experience_adapter::InMemoryVerifiedExecutionSource);
+    struct Traces(
+        experience_adapter::InMemoryVerifiedExecutionSource,
+        Cell<usize>,
+    );
     impl ExperienceIngestionPort for Traces {
         fn list_verified(
             &self,
             scope: &ContextScopeId,
             limits: PatternLimits,
         ) -> Result<Vec<VerifiedExecution>, PatternError> {
+            self.1.set(self.1.get() + 1);
             self.0.list_verified(scope, limits)
         }
     }
@@ -174,9 +211,11 @@ fn paired_history_only_ranks_current_eligible_strategies() {
     }
     let (template, memory, source) =
         verified_history(&[("first", "FAILURE"), ("second", "SUCCESS")]);
+    let adapter = Adapter(Cell::new(0));
+    let traces = Traces(source, Cell::new(0));
     let history = StrategyHistory {
         memory: &memory,
-        source: &Traces(source),
+        source: &traces,
         situation: template.fingerprint(),
         runtime: &promotion::id("fixture-runtime-v1"),
         at: UnixTimestamp::new(20),
@@ -184,7 +223,7 @@ fn paired_history_only_ranks_current_eligible_strategies() {
     };
     let contract = ReasoningStrategyContract::new(
         ReasoningStrategy::MultiPass,
-        Adapter.capabilities(),
+        adapter.capabilities(),
         "json".into(),
         VerificationExpectation::None,
         StrategyBudget {
@@ -202,7 +241,7 @@ fn paired_history_only_ranks_current_eligible_strategies() {
         REASONING_STRATEGY_VERSION,
     )
     .unwrap();
-    let session = StrategySession::new(contract);
+    let mut session = StrategySession::new(contract);
     let evidence = SufficiencyAssessment {
         state: SufficiencyFinding::Sufficient,
         findings: [SufficiencyFinding::Sufficient].into(),
@@ -227,14 +266,87 @@ fn paired_history_only_ranks_current_eligible_strategies() {
         task: TaskClass::Reasoning,
         max_privacy: PrivacyBoundary::OnDevice,
         cost_unit: "credits".into(),
-        approved: Adapter
+        approved: adapter
             .supported_strategies()
             .into_iter()
             .map(|s| (s, requirements.clone()))
             .collect(),
     };
+    if !matches!(case, RankedCase::Preview) {
+        let (_, inputs, _) = setup(true);
+        let budget = ContextBudget::new(
+            TokenBudget(1_000),
+            BTreeMap::from([
+                (ContextBudgetClass::AuthorityReserved, TokenBudget(100)),
+                (ContextBudgetClass::TaskReserved, TokenBudget(100)),
+                (ContextBudgetClass::OutputContractReserved, TokenBudget(100)),
+                (ContextBudgetClass::RuntimeState, TokenBudget(100)),
+                (ContextBudgetClass::SafetyMargin, TokenBudget(100)),
+            ]),
+        )
+        .unwrap();
+        let step = gateway_application::context_budgeting::compile_budgeted_step(
+            inputs.prepare(0).unwrap(),
+            &budget,
+            &NonEmptyText::new("fixture-model").unwrap(),
+            &[],
+            &[],
+            &BTreeSet::new(),
+            &SemanticEstimator,
+        )
+        .unwrap();
+        assert_eq!(&step.step.basis().scope, history.situation.scope());
+        if matches!(case, RankedCase::Foreign) {
+            let foreign = SituationFingerprint::new(
+                ContextScopeId::new("other-project").unwrap(),
+                history.situation.signals().to_vec(),
+            )
+            .unwrap();
+            let other = StrategyHistory {
+                situation: &foreign,
+                ..history
+            };
+            assert_eq!(
+                session.attempt_ranked(&adapter, &step, &evidence, &policy, &other),
+                Err(StrategyDispatchError::Contract(
+                    StrategyError::ContextIncomplete
+                ))
+            );
+            assert_eq!(traces.1.get(), 0);
+            assert_eq!(adapter.0.get(), 0);
+            assert_eq!(session.usage(), &StrategyUsage::default());
+            return;
+        }
+        let (choice, _, decision) = session
+            .attempt_ranked(&adapter, &step, &evidence, &policy, &history)
+            .unwrap();
+        assert_eq!(choice.primary, StrategyEligibility::LowerHistoricalSuccess);
+        assert_eq!(decision.selection, choice.selection);
+        assert_eq!(
+            decision.context_id,
+            *step.step.context().execution_context().id()
+        );
+        assert_eq!(
+            decision.cumulative_usage,
+            StrategyUsage {
+                iterations: 1,
+                tokens: 4,
+                latency_ms: 2,
+                ..StrategyUsage::default()
+            }
+        );
+        assert!(
+            session
+                .attempt_ranked(&adapter, &step, &evidence, &policy, &history)
+                .is_err()
+        );
+        assert_eq!(traces.1.get(), 1);
+        assert_eq!(adapter.0.get(), 1);
+        assert_eq!(session.usage(), &decision.cumulative_usage);
+        return;
+    }
     let plan = |p: &StrategyPolicy, h: &StrategyHistory<'_, _, _>| {
-        session.plan_ranked(&Adapter, &evidence, p, h).unwrap()
+        session.plan_ranked(&adapter, &evidence, p, h).unwrap()
     };
     let (choice, comparison) = plan(&policy, &history);
     assert_eq!(choice.primary, StrategyEligibility::LowerHistoricalSuccess);
@@ -260,6 +372,7 @@ fn paired_history_only_ranks_current_eligible_strategies() {
     policy.approved.remove(&ReasoningStrategy::Direct);
     assert_eq!(plan(&policy, &history).1, HistoryComparison::NoAlternative);
     assert_eq!(session.usage(), &StrategyUsage::default());
+    assert_eq!(adapter.0.get(), 0);
 }
 
 struct Governor;
