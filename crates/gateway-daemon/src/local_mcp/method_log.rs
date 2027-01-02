@@ -150,7 +150,9 @@ fn drain(
             continue;
         };
         // Check the final bytes once for both destinations. Never log the rejection.
-        if line.len() > 1024 || !gateway_application::codex::security::credential_free_payload(&line) {
+        if line.len() > 1024
+            || !gateway_application::codex::security::credential_free_payload(&line)
+        {
             dropped.fetch_add(1, Relaxed);
             continue;
         }
