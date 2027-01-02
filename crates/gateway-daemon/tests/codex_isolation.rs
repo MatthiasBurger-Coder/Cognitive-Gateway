@@ -364,6 +364,15 @@ fn admission_credentials_are_refused_before_retention() {
 }
 #[test]
 fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
+    admitted_stdio(false);
+}
+
+#[test]
+fn admitted_tool_observes_only_reached_boundaries_and_excludes_private_reads() {
+    admitted_stdio(true);
+}
+
+fn admitted_stdio(observe: bool) {
     let f = Fixture::new();
     let config_file = f.root.join("admission.json");
     std::fs::write(&config_file, f.config.to_string()).unwrap();
@@ -377,7 +386,7 @@ fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
         "cg://workspaces/workspace-example/projects/project-example/bindings/binding-example/references/situation-a/7/{}",
         resource["reference"]["digest"].as_str().unwrap()
     );
-    let frames = vec![
+    let mut frames = vec![
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"codex","version":"1.0"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cg_situation_inspect_v1","arguments":f.reference_request()}}),
@@ -386,6 +395,13 @@ fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
     ];
     let mut command = Command::new(env!("CARGO_BIN_EXE_cg-mcp"));
     command.env_clear();
+    if observe {
+        command.args(["--method-log", "stderr"]);
+        let mut rejected = frames[2].clone();
+        rejected["id"] = json!(5);
+        rejected["params"]["arguments"]["schema_version"] = json!("unsupported");
+        frames.push(rejected);
+    }
     // Instrumentation is the sole coverage allowlist entry.
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
@@ -419,6 +435,12 @@ fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let diagnostics = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut stderr, &mut bytes).unwrap();
+        bytes
+    });
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut responses: Vec<Value> = vec![];
     for frame in frames {
@@ -430,7 +452,8 @@ fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
         }
     }
     drop(stdin);
-    let output = child.wait_with_output().unwrap();
+    let mut output = child.wait_with_output().unwrap();
+    output.stderr = diagnostics.join().unwrap();
     assert!(output.status.success(), "{:?}", output.stderr);
     assert_eq!(
         responses[1]["result"]["structuredContent"]["status"], "ok",
@@ -445,10 +468,45 @@ fn real_stdio_admitted_launch_queries_and_resources_preserve_isolation() {
     .unwrap();
     assert_eq!(actual, *resource);
     assert_eq!(responses[3]["error"]["data"]["code"], "CG_SCOPE_DENIED");
+    let mut methods = Vec::new();
     for line in String::from_utf8(output.stderr).unwrap().lines() {
         let event: Value = serde_json::from_str(line).unwrap();
+        if observe && event.get("operation").is_some() {
+            assert!(!line.contains("situation-a") && !line.contains("project-example"));
+            methods.push(event);
+            continue;
+        }
         assert_eq!(event["event"], "local_call_finished");
         assert!(event.get("payload").is_none());
+    }
+    if !observe {
+        return;
+    }
+    assert_eq!(responses[4]["result"]["structuredContent"]["diagnostics"][0]["code"], "CG_UNSUPPORTED_VERSION");
+    for (index, reply) in responses.iter().enumerate().skip(1) {
+        let correlation = reply["result"]["_meta"]["cg/correlation_id"].as_str()
+            .or_else(||reply["error"]["data"]["correlation_id"].as_str()).unwrap();
+        let request = correlation.rsplit('-').next().unwrap().parse::<u64>().unwrap();
+        let events: Vec<_> = methods.iter().filter(|e|e["context"]["request"] == request).collect();
+        if index == 2 || index == 3 {
+            assert!(events.is_empty());
+            continue;
+        }
+        let tool = events.iter().find(|e|e["operation"] == "tool").unwrap();
+        for operation in ["facade","output_check"] {
+            let pair:Vec<_> = events.iter().filter(|e|e["operation"] == operation).collect();
+            if operation == "facade" && index == 4 {
+                assert!(pair.is_empty());
+                continue;
+            }
+            assert_eq!(pair.len(),2);
+            assert_eq!(pair[0]["context"],tool["context"]);
+            assert_eq!(pair[0]["parent"],tool["span"]);
+            assert_eq!(pair[1]["span"],pair[0]["span"]);
+            assert!(pair[0]["elapsed_us"].is_null());
+            assert!(pair[1]["elapsed_us"].is_u64());
+            assert_eq!(pair[1]["outcome"],"returned");
+        }
     }
 }
 

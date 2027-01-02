@@ -44,6 +44,8 @@ pub enum Operation {
     Dispatch,
     Handle,
     Tool,
+    Facade,
+    OutputCheck,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -78,7 +78,7 @@ fn same_wire_ids_do_not_join_projects_or_overwrite_cancelled_delivery() {
                 .find(|e| e.operation == Operation::Delivery && e.outcome.is_some());
             assert_eq!(terminal.unwrap().outcome, Some(Outcome::Cancelled));
         } else {
-            assert_eq!(events.len(), 8);
+            assert_eq!(events.len(), 12);
         }
         (task, host.clone(), text)
     };

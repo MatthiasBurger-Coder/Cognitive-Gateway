@@ -409,10 +409,13 @@ impl Server {
     }
 
     fn call(&self, id: Value, params: &Value, trace: &method_log::Trace) -> Value {
-        trace.observe(Operation::Tool, || self.execute_tool(id, params))
+        let tool = trace.enter(Operation::Tool);
+        let response = self.execute_tool(id, params, tool.trace());
+        tool.response(Some(&response));
+        response
     }
 
-    fn execute_tool(&self, id: Value, params: &Value) -> Value {
+    fn execute_tool(&self, id: Value, params: &Value, trace: &method_log::Trace) -> Value {
         if !params_object(
             params,
             &["name", "arguments", "_meta"],
@@ -466,7 +469,8 @@ impl Server {
         {
             contracts::failure("CG_SCOPE_DENIED")
         } else {
-            match &self.context {
+            let facade = trace.enter(Operation::Facade);
+            let envelope = match &self.context {
                 Some(context) => self.application.execute_with_context(
                     tool["operation"].as_str().unwrap(),
                     request,
@@ -475,11 +479,23 @@ impl Server {
                 None => self
                     .application
                     .execute(tool["operation"].as_str().unwrap(), request),
+            };
+            if facade.enabled() {
+                let class = runtime::envelope_class(&envelope);
+                let outcome = if class == runtime::FailureClass::None && envelope["status"] != "ok" {
+                    Outcome::Unknown
+                } else {
+                    method_log::classify(&envelope, class)
+                };
+                facade.finish(outcome);
             }
+            envelope
         };
+        let check = trace.enter(Operation::OutputCheck);
         let envelope = if runtime::bounded_json(&envelope, self.limits.outbound_bytes() / 2)
             .is_err()
         {
+            check.finish(Outcome::Validation);
             failure("CG_LIMIT_EXCEEDED")
         } else if security::credential_free(&envelope)
             && (envelope["result"]["canonical_result"]["kind"] != "document"
@@ -489,8 +505,10 @@ impl Server {
                     })))
             && security::inline_allowed(&envelope["result"])
         {
+            check.finish(Outcome::Returned);
             envelope
         } else {
+            check.finish(Outcome::Denied);
             failure("CG_SENSITIVITY_DENIED")
         };
         result(
