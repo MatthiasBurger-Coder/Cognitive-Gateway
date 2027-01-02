@@ -65,6 +65,23 @@ Run `cargo test -p gateway-application --lib observation::guard` and
 `cargo test -p gateway-daemon --lib local_mcp::method_log` for the
 recording port, nested spans, loss and daemon classification.
 
+## Asynchronous completion (#388)
+
+Use `observe_result` only when the owner distinguishes a normal return
+from an error with no finer classification. It returns the original
+result. It never formats either variant. A future dropped before polling
+has not entered the operation. After a pending poll, dropping the future
+records unknown because an effect may already be in flight. Only an owner
+with explicit cancellation evidence may finish with cancelled. The MCP
+adapter retains its existing policy, timeout and transport distinctions.
+
+An instrumentation macro with `skip_all` could omit arguments but would
+still need explicit mapping for errors, cancellation, lost acknowledgements
+and sensitive return values. Keep the explicit guard and avoid a new macro
+dependency. Use the guard suite above to verify pending drop, both result
+variants, controlled cancellation and panic. No runtime catches unwinding
+to recover telemetry.
+
 ## Migration and rollback
 
 | Sequence | Owner and exit evidence |

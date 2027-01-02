@@ -52,6 +52,23 @@ impl<P: ObservabilityPort> OperationTrace<P> {
         )
     }
 
+    /// For operations with no richer outcome contract. Dropping a pending
+    /// future cannot establish whether the underlying effect completed.
+    pub async fn observe_result<T, E>(
+        &self,
+        operation: Operation,
+        call: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let guard = self.enter(operation);
+        let result = call.await;
+        guard.finish(if result.is_ok() {
+            Outcome::Returned
+        } else {
+            Outcome::Failed
+        });
+        result
+    }
+
     pub fn enter(&self, operation: Operation) -> OperationGuard<P> {
         let mut trace = self.clone();
         let started = self.0.as_ref().map(|request| {
@@ -180,6 +197,39 @@ mod tests {
             trace.enter(Operation::Delivery).finish(Outcome::Returned);
         }
         assert!(port.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pending_drop_and_returned_error_do_not_claim_success() {
+        use std::future::{pending, ready};
+        use std::task::{Context, Poll, Waker};
+
+        let port = Recorder::default();
+        let trace = OperationTrace::admitted(context(), port.clone(), Instant::now);
+        let mut cx = Context::from_waker(Waker::noop());
+        let call = || trace.observe_result(Operation::Worker, pending::<Result<(), ()>>());
+        drop(call());
+        assert!(port.0.lock().unwrap().is_empty());
+        let mut started = Box::pin(call());
+        assert!(started.as_mut().poll(&mut cx).is_pending());
+        drop(started);
+        for result in [Err("SECRET"), Ok(12)] {
+            let mut work = Box::pin(trace.observe_result(Operation::Tool, ready(result)));
+            assert_eq!(work.as_mut().poll(&mut cx), Poll::Ready(result));
+        }
+        trace.enter(Operation::Dispatch).finish(Outcome::Cancelled);
+        let events = port.0.lock().unwrap();
+        assert_eq!(events.len(), 8);
+        assert_eq!(
+            events.iter().filter_map(|e| e.outcome).collect::<Vec<_>>(),
+            [
+                Outcome::Unknown,
+                Outcome::Failed,
+                Outcome::Returned,
+                Outcome::Cancelled,
+            ]
+        );
+        assert!(!serde_json::to_string(&*events).unwrap().contains("SECRET"));
     }
 
     #[test]
