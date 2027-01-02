@@ -246,6 +246,76 @@ class Renewal(unittest.TestCase):
             installer._install(vars(hook), [], self.options, self.directory, self.base,
                                vars(renewal), False, False)
 
+    def tick(self, now):
+        _, args, options = hook.launcher()
+        with renewal.locked(self.directory):
+            return installer.renew(vars(hook), args, options, now)
+
+    def enroll(self):
+        with patch("time.time", return_value=1000000):
+            self.install()
+        installer.check_protocol.reset_mock()
+        return 1000000 + 30 * 86400
+
+    def test_renewal_preserves_enrollment_and_skips_unrelated_changes(self):
+        expiry = self.enroll()
+        anchor = self.directory / "enabled.json"
+        original = anchor.read_bytes()
+        current = hook.ordinary_marker(self.directory)
+        before = {p: p.stat().st_mtime_ns for p in self.directory.iterdir()}
+        (self.root / "unrelated").write_text("new")
+        (self.root / "QUALITY.md").touch()
+        self.assertEqual(self.tick(expiry - 432001), "current")
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.directory.iterdir()})
+        installer.check_protocol.assert_not_called()
+        self.assertEqual(self.tick(expiry - 432000), "renewed")
+        self.assertEqual(self.tick(expiry - 431999), "current")
+        installer.check_protocol.assert_called_once()
+        active = hook.ordinary_marker(self.directory)
+        self.assertNotEqual(active["overlay_sha256"], current["overlay_sha256"])
+        self.assertEqual(anchor.read_bytes(), original)
+        self.assertEqual(active["source_evidence"], current["source_evidence"])
+        self.assertEqual(active["launch"], current["launch"])
+        with patch("time.time", return_value=expiry):
+            self.assertEqual(hook.installed_ordinary(self.options, ""), self.directory)
+
+    def test_interrupt_and_recover_after_expiry(self):
+        expiry = self.enroll()
+        current = hook.ordinary_marker(self.directory)
+        replace = os.replace
+        for step in (1, 2, 3):
+            calls = []
+            def interrupt(src, dst):
+                calls.append(dst)
+                if len(calls) == step:
+                    raise OSError()
+                replace(src, dst)
+            with patch("os.replace", side_effect=interrupt), self.assertRaises(OSError):
+                self.tick(expiry)
+            self.assertEqual(hook.ordinary_marker(self.directory), current)
+            with patch("time.time", return_value=expiry):
+                self.assertIsNone(hook.installed_ordinary(self.options, ""))
+        self.assertEqual(self.tick(expiry), "renewed")
+        self.assertEqual(self.tick(expiry), "current")
+        for path in self.directory.glob("*.json"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_revocation_and_source_change_during_renewal(self):
+        expiry = self.enroll()
+        current = hook.ordinary_marker(self.directory)
+        source = self.root / "QUALITY.md"
+        installer.check_protocol.side_effect = lambda *a: source.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "confirmation_required"):
+            self.tick(expiry)
+        self.assertEqual(hook.ordinary_marker(self.directory), current)
+        source.write_text("rules")
+        anchor = self.directory / "enabled.json"
+        installer.check_protocol.side_effect = lambda *a: anchor.unlink()
+        with self.assertRaises(ValueError):
+            self.tick(expiry)
+        self.assertEqual(self.tick(expiry), "disabled")
+        self.assertFalse(anchor.exists())
+
     def test_window_and_project_lock(self):
         self.assertEqual([renewal.renewal_due(1000000 + n, 1000000)
                           for n in (432001, 432000, 431999, -1)], [False, True, True, True])

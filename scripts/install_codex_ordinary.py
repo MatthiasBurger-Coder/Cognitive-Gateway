@@ -16,10 +16,23 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_private(path, data):
+def write_private(path, data, check=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(data)
-    os.replace(f.name, path)
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            if check:
+                check()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def profile(mapping, source, model, now):
@@ -159,9 +172,69 @@ def _install(hook, args, options, directory, base, checks, conversation_focus, t
         checks["validate"](ROOT, directory, mapping, mapping["natural_language"], pin)
         if base.read_bytes() != source:
             raise ValueError("Admission changed during validation")
-        marker["source_evidence"] = pin
-    write_private(directory / "admission.json", overlay)
-    write_private(directory / "enabled.json", json.dumps(marker).encode())
+        identity = os.urandom(16).hex()
+        marker.update(source_evidence=pin, enrollment=identity)
+        write_private(hook["ordinary_overlay"](directory, marker), overlay)
+        write_private(directory / ("active-" + identity + ".json"), json.dumps(marker).encode())
+
+        def confirm():
+            checks["validate"](ROOT, directory, mapping, mapping["natural_language"], pin)
+            if base.read_bytes() != source:
+                raise ValueError("Admission changed during staging")
+
+        anchor = dict(source_evidence=pin, enrollment=identity)
+        write_private(enabled, json.dumps(anchor).encode(), confirm)
+    else:
+        write_private(directory / "admission.json", overlay)
+        write_private(enabled, json.dumps(marker).encode())
+
+
+def renew(hook, args, options, now):
+    """Called under the project lock. Never create or modify enrollment."""
+    base = Path(options["--admission"])
+    directory = base.parent / "ordinary"
+
+    def read():
+        snapshot = {}
+        selected = hook["installed_ordinary"](options, "", snapshot=snapshot, maintenance=True)
+        if selected != directory or "enrollment" not in snapshot.get("marker", {}):
+            raise ValueError("invalid_binding")
+        return snapshot
+
+    if not (directory / "enabled.json").is_file():
+        return "disabled"
+    if "enrollment" not in hook["ordinary_marker"](directory):
+        return "untracked"
+    snapshot = read()
+    marker = snapshot["marker"]
+    document = json.loads(snapshot["overlay"])
+    mapping = hook["select_mapping"](document, options)
+    previous = mapping.pop("natural_language")
+    capture = previous["capture"]
+    checks = runpy.run_path(str(Path(__file__).with_name("profile_renewal.py")))
+    if not checks["renewal_due"](capture["expires_at"], now):
+        return "current"
+    source = base.read_bytes()
+    model = json.loads((directory / "state/registry.json").read_bytes())["profiles"][MODEL]["profile"]
+    if (marker["admission_sha256"] != digest(source)
+            or previous != profile(mapping, source, model, capture["captured_at"])):
+        raise ValueError("confirmation_required")
+    mapping["natural_language"] = profile(mapping, source, model, now)
+    overlay = json.dumps(document).encode()
+    check_protocol(hook, directory / "cg-prompt", args, options, overlay)
+    candidate = dict(marker, overlay_sha256=digest(overlay))
+    staged = hook["ordinary_overlay"](directory, candidate)
+    active = directory / ("active-" + marker["enrollment"] + ".json")
+
+    def confirm():
+        if (staged.read_bytes() != overlay or hook["launcher"]()[1:] != (args, options)
+                or read() != snapshot):
+            raise ValueError("confirmation_required")
+
+    write_private(staged, overlay)
+    write_private(active.with_suffix(".previous"), json.dumps(marker).encode())
+    write_private(active, json.dumps(candidate).encode(), confirm)
+    return "renewed"
 
 
 if __name__ == "__main__":

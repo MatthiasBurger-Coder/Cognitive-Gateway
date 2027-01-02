@@ -681,14 +681,45 @@ def ordinary_model_environment(options, prompt):
     }
 
 
-def installed_ordinary(options, prompt, *, snapshot=None):
+def ordinary_marker(directory):
+    anchor = json.loads((directory / "enabled.json").read_bytes())
+    if "enrollment" not in anchor:
+        return anchor
+    identity = anchor["enrollment"]
+    if not re.fullmatch("[a-f0-9]{32}", identity):
+        raise ValueError("Invalid enrollment")
+    active = directory / ("active-" + identity + ".json")
+    info = active.stat()
+    if (active.resolve() != active or not active.is_file() or info.st_size >= 1048576
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("Invalid generation")
+    current = json.loads(active.read_bytes())
+    if (current.get("enrollment") != identity or "source_evidence" not in current
+            or current.get("source_evidence") != anchor["source_evidence"]):
+        raise ValueError("Changed enrollment")
+    return current
+
+
+def ordinary_overlay(directory, marker):
+    if "enrollment" not in marker:
+        return directory / "admission.json"
+    key = marker["overlay_sha256"]
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise ValueError("Invalid generation")
+    return directory / ("overlay-" + key + ".json")
+
+
+def installed_ordinary(options, prompt, *, snapshot=None, maintenance=False):
     """Select a private advisory overlay without changing the MCP admission."""
     base = Path(options["--admission"])
     directory = base.parent / "ordinary"
     marker = directory / "enabled.json"
-    overlay = directory / "admission.json"
     if not marker.is_file() or len(prompt.encode()) > 4096:
         return None
+    if marker.is_symlink() or marker.stat().st_size >= 1048576:
+        return None
+    enabled = ordinary_marker(directory)
+    overlay = ordinary_overlay(directory, enabled)
     for path in (base, directory, marker, overlay, directory / "token", directory / "cg-prompt"):
         if path.resolve() != path:
             return None
@@ -697,7 +728,6 @@ def installed_ordinary(options, prompt, *, snapshot=None):
             return None
     if max(p.stat().st_size for p in (base, marker, overlay)) >= 1_048_576:
         return None
-    enabled = json.loads(marker.read_bytes())
     if "source_evidence" in enabled and snapshot is not None:
         snapshot["marker"] = enabled
     source, candidate = base.read_bytes(), overlay.read_bytes()
@@ -712,7 +742,8 @@ def installed_ordinary(options, prompt, *, snapshot=None):
     profile = mapping.pop("natural_language")
     if document != json.loads(source) or profile.get("model") is not None:
         return None
-    if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
+    if profile["ordinary_model"]["port"] != 18093 or (
+            not maintenance and time.time() >= profile["capture"]["expires_at"]):
         return None
     if "source_evidence" in enabled:
         import runpy
@@ -814,7 +845,7 @@ class FocusTurn:
         self.event_turn = event.get("turn_id")
         self.turn = focus_turn_id(session, event.get("turn_id"))
         self.previous = update_focus(self.path, self.begin)
-        raw = (directory / "admission.json").read_bytes()
+        raw = ordinary_overlay(directory, marker).read_bytes()
         if hashlib.sha256(raw).hexdigest() != marker["overlay_sha256"]:
             raise ValueError("Changed project overlay")
         self.document = json.loads(raw)
@@ -885,7 +916,7 @@ class FocusTurn:
         if self.request and self.profile["ordinary_turn"]["input"] != hashlib.sha256(prompt.encode()).hexdigest():
             return False
         if installed_ordinary(self.options, prompt) != self.directory or self.scope != focus_digest(
-                json.loads((self.directory / "enabled.json").read_bytes()), self.options):
+                ordinary_marker(self.directory), self.options):
             return False
 
         def commit(state):
@@ -939,7 +970,7 @@ def prompt_context(prompt, event=None):
     snapshot = {}
     try:
         ordinary = installed_ordinary(options, prompt, snapshot=snapshot)
-        marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
+        marker = ordinary_marker(ordinary) if ordinary else {}
         if not isinstance(marker, dict):
             raise ValueError("Invalid ordinary marker")
         if (snapshot or "source_evidence" in marker) and marker != snapshot.get("marker"):
