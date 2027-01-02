@@ -3,7 +3,7 @@ import {spawn} from "node:child_process";
 import {readFileSync, writeFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
-const {port,token,scope,other,home,source}=JSON.parse(readFileSync(0,"utf8"));
+const {port,token,scope,other,home,source,revision,otherSource}=JSON.parse(readFileSync(0,"utf8"));
 const chrome=spawn("/usr/bin/google-chrome",["--headless","--disable-background-networking","--no-first-run",
   "--disable-sync","--remote-debugging-pipe","--user-data-dir="+home+"/chrome","about:blank"],
   {env:{...process.env,PATH:"/usr/bin:/bin"},stdio:["ignore","ignore","ignore","pipe","pipe"]});
@@ -65,6 +65,20 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),10);
   assert(await evaluate("document.documentElement.scrollWidth<=360"));
   assert(await evaluate("document.getElementById('content').textContent.includes("+JSON.stringify(source)+")"));
+  const contains = value => evaluate("document.body.innerHTML.includes("+JSON.stringify(value)+")");
+  assert(!await contains(otherSource));
+  assert(!await contains("/private/hidden"));
+  assert(await contains("Git-Hinweis") && await contains("Veraltet"));
+  const filterKind = kind => evaluate("document.querySelector('#filter-kind').value="+
+    JSON.stringify(kind)+";document.querySelector('#filter-kind').onchange()");
+  await filterKind("test_execution");
+  assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
+  assert(await contains("Unvollständig") && await contains("Prüfung"));
+  await evaluate("document.querySelectorAll('tbody details').forEach(d=>d.open=true)");
+  for (const id of [source,revision]) {
+    assert(await evaluate("document.body.innerText.includes("+JSON.stringify(id)+")"));
+  }
+  await filterKind("");
   await evaluate("document.querySelector('#pages button:last-child').click()");
   assert(await evaluate("document.getElementById('pages').textContent.includes('2 / 3')"));
   for (const page of ["lessons","decisions","impact"]) {
@@ -73,16 +87,31 @@ try {
   }
   assert(await evaluate("document.body.innerText.includes('-10') && document.body.innerText.includes('13')"));
   await evaluate("document.getElementById('nav-memory').click()");
+  await evaluate("document.querySelectorAll('tbody details').forEach(d=>d.open=true)");
+  const grant=home+"/access.json";
+  const access=JSON.parse(readFileSync(grant));
+  access.references=access.references.filter(id=>id!==source);
+  writeFileSync(grant,JSON.stringify(access));
+  await evaluate("document.getElementById('refresh').click()");
+  await waitFor("document.getElementById('content').innerText.includes('Keine freigegebenen Einträge')");
+  assert(!await contains(source));
+  assert.equal(await evaluate("document.getElementById('pages').textContent"),"");
   const change="document.getElementById('scope').value="+JSON.stringify(other)+";document.getElementById('scope').onchange()";
   assert.equal(await evaluate(change+";document.getElementById('content').textContent"),"");
   await waitFor("document.querySelector('tbody')!==null");
-  assert(!await evaluate("document.body.textContent.includes("+JSON.stringify(source)+")"));
+  assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"),1);
+  assert(await contains(otherSource));
+  for (const id of [source,revision,scope]) {
+    assert(!await evaluate("document.getElementById('content').innerHTML.includes("+JSON.stringify(id)+")"));
+    assert(!JSON.stringify(await send("Page.getNavigationHistory")).includes(id));
+  }
   const file=home+"/other/access.json";
   writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file)),expires:0}));
   await evaluate("document.getElementById('refresh').click()");
   await waitFor("!document.getElementById('login').hidden");
   assert.equal(await evaluate("document.getElementById('content').textContent"),"");
   assert.equal(await evaluate("document.getElementById('scope').options.length"),0);
+  assert(!await contains(otherSource));
   assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
   console.log("Chrome: keyboard, 360 px, pagination, five views, switch and revocation passed");
 } finally {
