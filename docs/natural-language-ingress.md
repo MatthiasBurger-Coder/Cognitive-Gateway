@@ -185,7 +185,9 @@ Read the local journal for the project, failure reason, delivery status and
 action. The private `maintenance.json` records an incident. The first
 transient failure schedules retries at one, five and fifteen minutes from
 that failure. Missed slots coalesce, and a restart keeps the deadlines.
-A new reason gets a new warning. Missing approval requires operator review.
+Each reason gets one warning until recovery. A change of reason preserves
+the first failure time and consumed retry slots across restarts. Missing
+approval requires operator review and ends rapid retries.
 After repair wait for the next check or reinstall with the reviewed inputs.
 A successful check clears the incident.
 

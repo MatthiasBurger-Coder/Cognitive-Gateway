@@ -298,11 +298,17 @@ def evaluate(hook, args, options, now, report):
         if status in ("current", "renewed"):
             state.unlink(missing_ok=True)
         return now + 3600
-    warn = reason != incident.get("reason")
+    if not incident:
+        incident = dict(identity=identity, first=now, attempts=0, warned=[])
+    # Older state records only the last warning. Keep its original retry clock.
+    if "warned" not in incident:
+        incident["warned"] = [incident["reason"]]
+    warn = reason not in incident["warned"]
     if warn:
-        transient = reason in ("publication_failed", "model_unavailable")
-        incident = dict(identity=identity, reason=reason, first=now,
-                        attempts=0 if transient else len(RETRY))
+        incident["warned"].append(reason)
+    incident["reason"] = reason
+    if reason not in ("publication_failed", "model_unavailable"):
+        incident["attempts"] = len(RETRY)
     incident["next"] = deadline(incident, now)
     write_private(state, json.dumps(incident).encode())
     if warn:

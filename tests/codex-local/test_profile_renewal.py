@@ -340,6 +340,33 @@ class Renewal(unittest.TestCase):
         self.scheduled(first + 4500 + 30 * 86400)
         self.assertEqual(len(self.messages), 2)
 
+    def test_alternating_failures_share_retry_slots_and_warnings_across_restarts(self):
+        first = self.enroll()
+        state = self.directory / "maintenance.json"
+        messages = []
+        _, args, options = hook.launcher()
+        failures = [ValueError("model_unavailable"), OSError()] * 3
+        for elapsed, due, consumed in [(0, 60, 0), (60, 300, 1), (180, 300, 1),
+                                       (300, 900, 2), (900, 4500, 3), (960, 4500, 3),
+                                       (4500, 8100, 3), (8100, 11700, 3)]:
+            worker = load("install_codex_ordinary")
+            with renewal.locked(self.directory), patch.object(
+                    worker, "renew", side_effect=failures[0]) as attempt:
+                wake = worker.evaluate(vars(hook), args, options, first + elapsed, messages.append)
+            if attempt.called:
+                failures.pop(0)
+            self.assertEqual(wake, first + due)
+            saved = json.loads(state.read_bytes())
+            self.assertEqual((saved["first"], saved["attempts"]), (first, consumed))
+            if elapsed == 0:
+                # Restart from the original single-reason format.
+                saved.pop("warned")
+                write(state, saved)
+        self.assertFalse(failures)
+        self.assertEqual(len(messages), 2)
+        self.assertIn("model_unavailable", messages[0])
+        self.assertIn("publication_failed", messages[1])
+
     def test_retry_cannot_approve_changed_content(self):
         self.messages = []
         first = self.enroll()
