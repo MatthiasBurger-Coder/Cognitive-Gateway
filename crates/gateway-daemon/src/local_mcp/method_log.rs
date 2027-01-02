@@ -18,7 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const QUEUE: usize = 256;
+// One qualification burst (406 method records, 103 diagnostics and a drain)
+// fits even while the private mirror rechecks file identity before each write.
+const QUEUE: usize = 512;
 const DRAIN: Duration = Duration::from_millis(50);
 
 enum Record {

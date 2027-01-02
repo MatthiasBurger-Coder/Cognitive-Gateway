@@ -100,7 +100,7 @@ lesson permits an edit, publication, merge or access change.
 
 ## Loss, retention and rollback
 
-The adapter queues 256 records, drops on saturation, and waits up to 50 ms
+The adapter queues 512 records, drops on saturation, and waits up to 50 ms
 for drain. The embedding host can inspect `Server::dropped_observations`.
 A blocked writer may lose diagnostics at exit. Each private segment is
 create-only, mode 0600, at most 1 MiB and 4096 records. Path, permissions,

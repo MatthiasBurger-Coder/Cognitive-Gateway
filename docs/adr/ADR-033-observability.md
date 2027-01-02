@@ -110,6 +110,29 @@ require separate owner evidence under #392 and #395.
 Run `cargo test --offline -p gateway-daemon --lib local_mcp::` for this
 slice. Preserve the existing coverage and installed protocol gates.
 
+## MCP operating targets for qualification (#393)
+
+The trusted launcher selects legacy, JSON or console diagnostics independently
+of optional method tracing. With `--method-log stderr`, the additional option
+`--method-sample-every N` selects whole eligible requests whose host sequence
+is divisible by N (1 through 65535). Omission selects all eligible requests.
+Reject sampling with an assignment or private mirror. Sampled exclusions do
+not count as lost events. Count failed enqueue, drain and write attempts per
+server without request, binding or tenant labels. Never sample owner records.
+
+Proposed acceptance targets for the native Linux 100-ping control in
+`tests/scripts/qualify_mcp_trace.py` follow. Operations approval is pending.
+
+- Preserve all 103 normalized replies for each valid launch, including a
+  blocked stderr. No raw canary may reach a sink.
+- Keep the method queue at 512 records per server with nonblocking submission.
+  An undrained burst of 1024 method records must count 512 drops. Allow at
+  most 50 ms for the final acknowledgment before abandoning the wait.
+- Require complete method pairs on healthy stderr and mirror runs. Compare
+  p95 ping latency with the same binary and tracing disabled. Investigate
+  values above twice the baseline plus 100 microseconds. Record child CPU
+  and peak resident memory before closing the input stream in every run.
+
 ## Migration and rollback
 
 | Sequence | Owner and exit evidence |
