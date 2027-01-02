@@ -294,6 +294,38 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
             assert!(!project(51, at, Some(false))?.partial);
             assert!(project(1, at + 3601000, None)?.events.is_empty());
             assert!(project(1, at - 1, None).is_err());
+            // A foreign record must be skipped without hiding the next eligible one.
+            let mut foreign = cp.owner.clone();
+            foreign.client_owner = ClientOwnerId::new("other").unwrap();
+            let other_session = SessionId::new("other-session").unwrap();
+            for (owner, session) in [
+                (&foreign, &cp.snapshot.session),
+                (&cp.owner, &other_session),
+            ] {
+                let page = observation_audit::project_activity(
+                    [first].into_iter(), owner, session, 3600, None, at,
+                )?;
+                assert!(page.events.is_empty());
+                assert!(!page.partial);
+            }
+            // Exercise the projection only. Never persist or validate these altered copies.
+            let mut body: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            let project_copy = |body: &serde_json::Value| {
+                let mut copy = audits[0].clone();
+                copy["bytes"] = serde_json::json!(serde_json::to_vec(body).unwrap());
+                let record = serde_json::from_value(copy).unwrap();
+                observation_audit::project_activity(
+                    [&record].into_iter(), &cp.owner, &cp.snapshot.session, 3600, None, at,
+                )
+            };
+            body["contract"] = serde_json::json!("cg.connector-effect-policy-audit");
+            let effect = project_copy(&body)?;
+            assert_eq!(effect.events.len(), 1);
+            let event = serde_json::to_value(&effect.events[0]).unwrap();
+            assert_eq!(event["operation"], "effect");
+            assert_eq!(event["decision"], "allowed");
+            body["outcome"] = serde_json::json!({"kind":"ALLOWED","unexpected":true});
+            assert!(matches!(project_copy(&body), Err(SessionError::StorageUnavailable)));
             let bytes = audits
                 .as_array()
                 .unwrap()
@@ -548,6 +580,10 @@ mod activity {
     pub(super) fn check(store: &PostgresSessionStore, id: &SessionId) {
         let before = store.load(&owner(), id).unwrap();
         let revision = before.checkpoint.snapshot.revision;
+        assert!(matches!(
+            store.retained_activity(store.store.scope(), &owner(), id, revision, 3599, None),
+            Err(SessionError::InvalidInput)
+        ));
         let mut access = Access {
             store,
             revision,
