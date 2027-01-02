@@ -1439,6 +1439,9 @@ def report_reserved_turn(result, event, status, reason, history_included, starte
     notices = ["CG |", label]
     if reference:
         notices.append("Turn " + reference + ".")
+    # Canonical task delivery has no bound consultation receipt. Only the
+    # managed turn supervisor can report a completed fact lookup.
+    notices.append("Fact lookup unknown.")
     if history_included:
         notices.append("Verification history included.")
     if "systemMessage" in result:

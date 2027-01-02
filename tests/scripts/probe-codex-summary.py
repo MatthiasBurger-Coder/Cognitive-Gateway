@@ -180,7 +180,10 @@ def probe(binary, work, home, server, case):
     notice = "CG | " + LABELS[status]
     if enrolled:
         notice += " Turn " + rows[0]["turn"][:12] + "."
+    notice += " Fact lookup unknown."
     visible = view.count(notice)
+    require("No match." not in view and view.count("Fact lookup unknown.") == visible,
+            "unexpected lookup claim")
     log = directory / "calls"
     calls = log.read_text().splitlines() if log.exists() else []
     print(version, case, "notice", visible, "worker calls", len(calls), "turn requests", len(server.turns))
@@ -198,6 +201,7 @@ def probe(binary, work, home, server, case):
     for items in server.turns:
         require("CG |" not in json.dumps(items), "notice leaked into context")
         context = json.dumps(items)
+        require("Fact lookup unknown." not in context, "lookup notice leaked into context")
         for outcome, marker in (("validated", "task-inspect"), ("clarification", "ambiguous_target"),
                                 ("unavailable", "service_unavailable")):
             require((marker in context) == (enrolled and status == outcome), "context")
