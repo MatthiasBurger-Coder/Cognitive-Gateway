@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -110,7 +111,7 @@ def probe(binary, work, home, server):
 
 
 def main():
-    require({p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}, "loopback only")
+    require({name for _, name in socket.if_nameindex()} == {"lo"}, "loopback only")
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as server:
         home, work = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir(mode=0o700)
