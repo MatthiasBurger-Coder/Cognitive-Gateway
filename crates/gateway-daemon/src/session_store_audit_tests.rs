@@ -294,7 +294,7 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
             assert!(!project(51, at, Some(false))?.partial);
             assert!(project(1, at + 3601000, None)?.events.is_empty());
             assert!(project(1, at - 1, None).is_err());
-            // A foreign record must be skipped without hiding the next eligible one.
+            // Neither a different owner nor a different session may see the record.
             let mut foreign = cp.owner.clone();
             foreign.client_owner = ClientOwnerId::new("other").unwrap();
             let other_session = SessionId::new("other-session").unwrap();
@@ -303,7 +303,12 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
                 (&cp.owner, &other_session),
             ] {
                 let page = observation_audit::project_activity(
-                    [first].into_iter(), owner, session, 3600, None, at,
+                    [first].into_iter(),
+                    owner,
+                    session,
+                    3600,
+                    None,
+                    at,
                 )?;
                 assert!(page.events.is_empty());
                 assert!(!page.partial);
@@ -315,7 +320,12 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
                 copy["bytes"] = serde_json::json!(serde_json::to_vec(body).unwrap());
                 let record = serde_json::from_value(copy).unwrap();
                 observation_audit::project_activity(
-                    [&record].into_iter(), &cp.owner, &cp.snapshot.session, 3600, None, at,
+                    [&record].into_iter(),
+                    &cp.owner,
+                    &cp.snapshot.session,
+                    3600,
+                    None,
+                    at,
                 )
             };
             body["contract"] = serde_json::json!("cg.connector-effect-policy-audit");
@@ -325,7 +335,10 @@ fn postgres_real_cg09_audits_are_immutable_redacted_and_do_not_invalidate_active
             assert_eq!(event["operation"], "effect");
             assert_eq!(event["decision"], "allowed");
             body["outcome"] = serde_json::json!({"kind":"ALLOWED","unexpected":true});
-            assert!(matches!(project_copy(&body), Err(SessionError::StorageUnavailable)));
+            assert!(matches!(
+                project_copy(&body),
+                Err(SessionError::StorageUnavailable)
+            ));
             let bytes = audits
                 .as_array()
                 .unwrap()
