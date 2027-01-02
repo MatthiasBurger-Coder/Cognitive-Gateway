@@ -108,22 +108,40 @@ function rate(r) {
   return [r.denominator ? num(100*r.rate)+" %" : "Unbekannt",
           r.numerator+" / "+r.denominator, num(r.unknown)];
 }
+function reportAge(report) {
+  const seconds=Math.max(0,data.refreshed-report.at);
+  if (seconds<60) return seconds+" s";
+  if (seconds<3600) return Math.floor(seconds/60)+" min";
+  return num(Math.floor(seconds/3600))+" h";
+}
 function analytics(report) {
   cards([["Aufgaben",report.population],["Fehlend",report.missing],["Ausgeschlossen",report.excluded],
          ["Vollständige Paare",report.pairs.length],["Ohne Vergleich",report.unmatched]]);
-  content.append(node("p",report.start+" · "+report.days+" Tage · Bericht vom "+date(report.at)));
+  const last=new Date(report.start+"T00:00:00Z");
+  last.setUTCDate(last.getUTCDate()+report.days-1);
+  const age=node("span",reportAge(report));
+  age.id="report-age";
+  const summary=node("p","Kohorte "+report.start+" bis "+last.toISOString().slice(0,10)+
+                     " (UTC) · Bericht vom "+date(report.at)+" · Alter beim Abruf ");
+  summary.append(age);
+  content.append(summary);
+  if (!report.groups.length) content.append(node("p",report.population
+    ? "Keine auswertbaren Aufgaben in der Kohorte." : "Die Kohorte ist leer."));
   for (const g of report.groups) {
     const r=g.reviews;
+    const group=g.client+" · Klasse "+short(g.task_class);
     table(["Messwert","Anteil","Anzahl / bekannt","Unbekannt"],[
       ["Erste Prüfung bestanden",...rate(g.first_pass)],["Belegte Änderung",...rate(g.reuse)],
       ["Rückfall in 7 Tagen",...rate(g.recurrence)],["Unabhängig geprüft",...rate(r.coverage)],
       ["Schädlich",...rate(r.harmful)],["Irreführend",...rate(r.misleading)],["Unnötig",...rate(r.unnecessary)]
-    ],g.client+" · Klasse "+short(g.task_class)+" · "+g.tasks+" Aufgaben");
+    ],group+" · "+g.tasks+" Aufgaben");
+    content.append(node("small","Eine Empfehlung kann in mehreren Kategorien zählen. "+
+                        "Empfehlungen mit mehreren negativen Merkmalen: "+num(r.overlap)));
     table(["Messwert","Wert","Bekannt","Unbekannt / ungelöst"],[
       ["Weitere Versuche Ø",num(g.rework.mean),g.rework.known,g.rework.unknown],
       ["Reparatur in Minuten · Median",num(g.repair_minutes.median),g.repair_minutes.verified,g.repair_minutes.unresolved],
       ["Tokens ein / aus",num(g.tokens.input)+" / "+num(g.tokens.output),g.tokens.known,g.tokens.unknown]
-    ],"Aufwand");
+    ],"Aufwand · "+group);
   }
   table(["Client","Δ Sekunden","Δ Tokens"],report.pairs.map(p=>[p.client,num(p.seconds),num(p.tokens)]),
         "Mit CG minus Kontrolllauf",true);
@@ -244,7 +262,10 @@ async function refresh(change=false) {
     const version=d=>JSON.stringify({...d,refreshed:0});
     if (!data || version(next)!==version(data) || (next.live||[]).some(e=>
          next.refreshed-e.at>30 && data.refreshed-e.at<=30)) show(next);
-    else data=next;
+    else {
+      data=next;
+      if ($("report-age")) $("report-age").textContent=reportAge(next.impact);
+    }
     clearTimeout(expiry);
     expiry=setTimeout(()=>logout("Freigabe abgelaufen."),Math.min(2147483647,next.expires*1000-Date.now()));
   } catch(e) {
