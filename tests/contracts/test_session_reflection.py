@@ -15,6 +15,11 @@ class Proof(Enum):
     CORRECTION = "approval"
 
 
+class Disposition(Enum):
+    DEFER = "deferred"
+    REJECT = "rejected"
+
+
 @dataclass(frozen=True)
 class Terminal:
     owner: str
@@ -71,6 +76,18 @@ def check_proposals(proposals, sources):
         raise ValueError("missing admission")
 
 
+def check_without_receipt(state, disposition, proposals):
+    """Audit the decision and the absence of admissions before proof arrives."""
+    expected = {
+        "unknown": Disposition.DEFER,
+        "ack": Disposition.REJECT,
+        "timeout": Disposition.REJECT,
+    }[state]
+    if disposition is not expected:
+        raise ValueError("wrong disposition for operational state")
+    check_proposals(proposals, [])
+
+
 class EvidenceContract(unittest.TestCase):
     def test_exact_binding_and_replay_identity(self):
         for source, label in SOURCES:
@@ -110,6 +127,25 @@ class EvidenceContract(unittest.TestCase):
                       "already-satisfied", "unapproved-correction", "log-error"):
             with self.subTest(state=state), self.assertRaises(ValueError):
                 Proof(state)
+
+    def test_unknown_defers_admission_until_reconciliation(self):
+        for state in ("ack", "timeout"):
+            with self.subTest(state=state):
+                check_without_receipt(state, Disposition.REJECT, [])
+                with self.assertRaises(ValueError):
+                    check_without_receipt(state, Disposition.DEFER, [])
+
+        check_without_receipt("unknown", Disposition.DEFER, [])
+        with self.assertRaises(ValueError):
+            check_without_receipt("unknown", Disposition.REJECT, [])
+
+        # The same terminal can reconcile to either verified outcome.
+        for receipt, label in (SOURCES[0], SOURCES[2]):
+            with self.subTest(outcome=label):
+                row = Proposal((KEY, receipt.reference), receipt, label)
+                with self.assertRaises(ValueError):
+                    check_without_receipt("unknown", Disposition.DEFER, [row])
+                check_proposals([row], [(receipt, label)])
 
 
 def check_usage(events, limit):
