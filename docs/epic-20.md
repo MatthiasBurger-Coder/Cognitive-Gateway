@@ -161,7 +161,11 @@ pilot records and independent review for the real run.
 
 For development, set the [activation test variables](client-activation.md)
 and build the binaries in [turn consultation](turn-consultation.md).
-The browser check uses Node 22+ and installed Google Chrome. The final
+The browser check uses Node 22+ and installed Google Chrome. Set
+`CG_DASHBOARD_BROWSER=1` for the final command to compare the rendered
+decision with the real CLI and check withdrawal on refresh. Its synthetic
+turn uses the fixture owner and receipt as session and turn inputs.
+This does not establish a real client decision. The final
 command requires Docker and the debug `cg-verify-development` binary in
 `CG_EDIT_BIN`. Run only in the disposable test environment.
 
