@@ -70,15 +70,33 @@ Errors contain only a `code` string.
 
 Implement `Authority` against the deployment session owner and current
 application policy. Resolve the principal for each request, enforce
-expiry and rotation, check the exact permission through CG-09 and return
-the admitted host with its public revision. Keep binding and permission
-valid through the read. Audit each decision including denial with a safe
+expiry and rotation and return the admitted host with its public revision.
+Capture `HealthPolicy` for this principal and target using current trusted
+policy authority and the exact resolved step from
+[`PolicyApplication::step_input`](../crates/gateway-application/src/policy_application.rs).
+Verify the resolution basis against the current scope and revision.
+Keep binding and permission valid through the read.
+
+The handler requires an eligible process and exactly one INSPECT capability
+named `operator.connector.health.read`. It rechecks principal and target
+and requires an Allow decision from
+[`PolicyEngine`](../crates/gateway-policy/src/lib.rs) before testing the
+requested revision or observing the host. Missing approvals, unmet
+evidence requirements, blocked processes and unrelated permissions all
+produce the same denial. No capability registration or grant ships with
+this handler. The catalog and policy owners must admit an appropriate
+inspection step before production use.
+
+Audit each decision including denial with a safe
 reference and outcome. Treat the requested target as untrusted even on
 denial. An audit failure suppresses the response data.
 
 The [contract tests](../crates/gateway-daemon/src/mcp_client/host_tests.rs)
-use a fixture authority and the real MCP host. Installed TLS, session
-revocation, current policy, durable audit and browser behavior remain
+use fixture policy inputs with the real CG-09 engine and MCP host.
+Existing task [action bindings](../crates/gateway-application/src/sessions/authority.rs)
+identify a run and dispatch. They cannot establish a browser session or
+serve as an access audit for reads outside a task. Installed TLS, session
+revocation, current policy sourcing, durable audit and browser behavior remain
 unqualified. No write operation or preview is supported. Before adding
 commands require the CSRF, replay, idempotency, concurrency and audit
 controls in ADR-032 and separate #379 qualification.

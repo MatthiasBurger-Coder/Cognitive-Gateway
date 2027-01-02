@@ -736,7 +736,10 @@ mod operator_api {
     fn policy(capability: &str, class: CapabilityClass) -> HealthPolicy {
         let id = CapabilityId::new(capability).unwrap();
         let authority = PolicyAuthority {
-            capabilities: BTreeMap::from([(id.clone(), CapabilityDefinition::new(id.clone(), class))]),
+            capabilities: BTreeMap::from([(
+                id.clone(),
+                CapabilityDefinition::new(id.clone(), class),
+            )]),
             policies: vec![
                 PolicyDefinition::new(PolicyId::new("fixture").unwrap(), "Fixture", [id.clone()])
                     .unwrap(),
@@ -878,7 +881,10 @@ mod operator_api {
     fn cg09_requires_the_exact_current_inspection_before_revision_disclosure() {
         let mut deployment = deployment();
         let denied = |deployment: &Deployment| {
-            let request = Request { expected_revision: Some("41"), ..read() };
+            let request = Request {
+                expected_revision: Some("41"),
+                ..read()
+            };
             let response = handle(9443, deployment, request);
             assert_eq!(response.status, 403);
             assert_eq!(response.body, json!({"code": "denied"}));

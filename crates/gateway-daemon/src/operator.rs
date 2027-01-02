@@ -1,8 +1,8 @@
 //! Read-only operator API. The deployment owns TLS, sessions and policy facts.
 //! This adapter starts no listener and supplies no default authority.
 use crate::mcp_client::McpConnectorHost;
-use gateway_application::{connector_resilience::ConnectorHealth, connectors::ConnectorTarget};
 use gateway_application::policy_application::ResolvedStepPolicyInput;
+use gateway_application::{connector_resilience::ConnectorHealth, connectors::ConnectorTarget};
 use gateway_domain::{CapabilityClass, ContextScopeId, NonEmptyText, ReferenceId};
 use gateway_policy::{PolicyAuthority, PolicyDecision, PolicyEngine, ProcessReadiness};
 use serde_json::{Value, json};
