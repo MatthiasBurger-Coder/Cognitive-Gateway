@@ -704,11 +704,16 @@ mod tests {
                 .unwrap();
                 assert_eq!(port.0.calls.get(), 1);
                 assert!(outcome.rounds[0].next_queries.is_none());
+                if expected == SufficiencyFinding::Stale {
+                    // The fresh-only batch contract rejects stale data before assessment.
+                    assert_eq!(outcome.stop, RecursiveStop::AdapterFailure);
+                    assert_eq!(outcome.rounds[0].error, Some(RetrievalError::InvalidResult));
+                    assert!(outcome.assessment.accepted.is_empty());
+                    continue;
+                }
                 assert!(outcome.assessment.findings.contains(&expected));
                 let primary = match (rounds, expected) {
-                    (1, SufficiencyFinding::Stale | SufficiencyFinding::Untrusted) => {
-                        SufficiencyFinding::BudgetExhausted
-                    }
+                    (1, SufficiencyFinding::Untrusted) => SufficiencyFinding::BudgetExhausted,
                     _ => expected,
                 };
                 assert_eq!(outcome.assessment.state, primary);
