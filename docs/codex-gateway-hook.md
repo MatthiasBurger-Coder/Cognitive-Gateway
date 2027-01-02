@@ -336,6 +336,22 @@ flat installations need a fresh reviewed installation. Ordinary profile
 maintenance never runs this command.
 
 The hook denies all seven inspections if any member is missing or changed.
+Every denied turn still returns a bounded failure through the supervisor.
+It writes no diagnostic history. To investigate a profile denial separately,
+run this operator check with an existing private absolute diagnostics directory
+(owner only, mode 0700) and the affected capability.
+
+```sh
+python3 -IB scripts/diagnose_codex_inspections.py quality.verification-planning --diagnostics "$HOME/.local/state/cg-diagnostics"
+```
+
+The check returns 2 for a profile denial, 1 for unavailable diagnostics and
+0 for a matching complete set. It reports each reason once per project
+binding and capability, storing only warning digests in private files.
+Run it again after repair to verify the complete set and clear the incident.
+The check never dispatches, approves or installs profiles. It cannot establish
+service availability or successful planning.
+
 A different revision can indicate changed admission bytes or catalog
 sources. It does not establish why a revision changed. For missing or
 unreadable inputs check the local launcher and file permissions first.

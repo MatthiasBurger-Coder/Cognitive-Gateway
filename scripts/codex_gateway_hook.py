@@ -257,6 +257,31 @@ def private_inspection(path, *, folder=False):
             "invalid private storage")
 
 
+def other_inspection_revision(dest):
+    """Recognize flat and generation layouts without following storage links."""
+    root = dest.parent
+    try:
+        root.stat()
+    except FileNotFoundError:
+        return False
+    require(root.resolve() == root, "invalid private storage")
+    names = {route.capability + ".json" for route in ROUTES.values()}
+    for revision in root.iterdir():
+        if (revision == dest or not re.fullmatch("[a-f0-9]{64}", revision.name)
+                or revision.is_symlink() or not revision.is_dir()):
+            continue
+        for entry in revision.iterdir():
+            if entry.is_symlink():
+                continue
+            if entry.name in names and entry.is_file():
+                return True
+            if re.fullmatch("[a-f0-9]{32}", entry.name) and entry.is_dir():
+                if any(p.name in names and not p.is_symlink() and p.is_file()
+                       for p in entry.iterdir()):
+                    return True
+    return False
+
+
 def inspection_profile(options, route):
     """Pin one complete set, including capabilities other than the requested one."""
     try:
@@ -267,8 +292,7 @@ def inspection_profile(options, route):
         try:
             private_inspection(pointer)
         except FileNotFoundError:
-            others = dest.parent.glob("[a-f0-9]" * 64)
-            if any(path != dest and any(path.glob("*.json")) for path in others):
+            if other_inspection_revision(dest):
                 raise Blocked("another revision present") from None
             raise Blocked("no active installation") from None
         current = json.loads(pointer.read_bytes())

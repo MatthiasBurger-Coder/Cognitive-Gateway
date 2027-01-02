@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,67 @@ class InspectionGeneration(unittest.TestCase):
 
     def select(self, route=hook.DEFAULT):
         return hook.inspection_profile(self.options, route)
+
+    def test_other_revision_without_pointer_ignores_noise_and_redirects(self):
+        self.installer.main()
+        old = self.select()
+        dest = hook.profile_root(self.options)
+        hook.inspection_pointer(dest).unlink()
+        self.base.write_text(self.base.read_text() + " ")
+        with self.assertRaisesRegex(hook.Blocked, "another revision present"):
+            self.select()
+        old.parent.rename(self.base.parent / "moved")
+        old.parent.symlink_to(self.base.parent / "moved")
+        (dest / "unrelated.json").write_text("{}")
+        with self.assertRaisesRegex(hook.Blocked, "no active installation"):
+            self.select()
+        (dest / old.name).write_text("{}")
+        with self.assertRaisesRegex(hook.Blocked, "another revision present"):
+            self.select()
+
+    def test_operator_dedup_survives_restart_and_clears_after_complete_recovery(self):
+        directory = self.base.parent / "diagnostics"
+        directory.mkdir(mode=0o700)
+        messages = []
+
+        def check():
+            diagnose = runpy.run_path(str(ROOT / "scripts/diagnose_codex_inspections.py"))["diagnose"]
+            return diagnose(vars(hook), self.options, hook.DEFAULT, directory, messages.append)
+
+        self.installer.main()
+        path = self.select(hook.ROUTES["prüfplan"])
+        original = path.read_bytes()
+        path.unlink()
+        for _ in range(2):
+            with self.assertRaisesRegex(hook.Blocked, "missing quality.verification-planning"):
+                self.select()
+        self.assertEqual(list(directory.iterdir()), [])
+        self.assertEqual([check(), check()], [2, 2])
+        self.assertEqual(len(messages), 1)
+        path.write_text("raw-secret")
+        path.chmod(0o600)
+        self.assertEqual(check(), 2)
+        path.unlink()
+        self.assertEqual(check(), 2)
+        self.assertEqual(len(messages), 2)
+        state, = directory.iterdir()
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("raw-secret", str(messages) + state.read_text())
+        self.assertNotIn(str(directory.parent), str(messages))
+        path.write_bytes(original)
+        path.chmod(0o600)
+        self.assertEqual([check(), check()], [0, 0])
+        self.assertFalse(state.exists())
+        self.assertEqual(len(messages), 3)
+        path.unlink()
+        self.assertEqual(check(), 2)
+        self.assertEqual(messages[-1], messages[0])
+        state.unlink()
+        state.symlink_to(self.base)
+        before = self.base.read_bytes()
+        with self.assertRaises(hook.Blocked):
+            check()
+        self.assertEqual(self.base.read_bytes(), before)
 
     def test_partial_set_denies_every_route_and_rebuilds(self):
         with self.assertRaisesRegex(hook.Blocked, "no active installation"):
