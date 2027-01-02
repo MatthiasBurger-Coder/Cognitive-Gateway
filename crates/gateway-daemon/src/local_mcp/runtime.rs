@@ -103,7 +103,11 @@ pub fn failure_class(response: &Value) -> FailureClass {
     if response.get("error").is_some() {
         return FailureClass::Validation;
     }
-    match response["result"]["structuredContent"]["diagnostics"][0]["code"].as_str() {
+    envelope_class(&response["result"]["structuredContent"])
+}
+
+pub(super) fn envelope_class(envelope: &Value) -> FailureClass {
+    match envelope["diagnostics"][0]["code"].as_str() {
         Some(
             "CG_POLICY_DENIED"
             | "CG_CONSENT_REQUIRED"
@@ -607,7 +611,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 8);
+        assert_eq!(events.len(), 12);
         let request = correlation
             .rsplit('-')
             .next()
@@ -624,11 +628,17 @@ mod tests {
             .enumerate()
         {
             assert_eq!(events[index]["operation"], operation);
-            assert_eq!(events[7 - index]["span"], events[index]["span"]);
-            assert!(!events[7 - index]["outcome"].is_null());
+            assert_eq!(events[11 - index]["span"], events[index]["span"]);
+            assert!(!events[11 - index]["outcome"].is_null());
             if index > 0 {
                 assert_eq!(events[index]["parent"], events[index - 1]["span"]);
             }
+        }
+        for (start, name, outcome) in [(4, "facade", "failed"), (6, "output_check", "returned")] {
+            assert_eq!(events[start]["operation"], name);
+            assert_eq!(events[start]["parent"], events[3]["span"]);
+            assert_eq!(events[start + 1]["span"], events[start]["span"]);
+            assert_eq!(events[start + 1]["outcome"], outcome);
         }
         assert!(!log.contains("cg_registry_inspect_v1"));
     }

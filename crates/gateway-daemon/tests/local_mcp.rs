@@ -149,7 +149,8 @@ fn private_method_trace_requires_matching_assignment_and_admission() {
     let frame = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
         "name":"private-canary","arguments":{"scope":{
             "workspace_id":BINDING[7],"project_id":BINDING[9],"binding_id":BINDING[11]}}
-    }}).to_string();
+    }})
+    .to_string();
     let cwd = root.to_str().unwrap();
     for (name, assignment, bound) in [
         ("bound", Some(&valid), true),

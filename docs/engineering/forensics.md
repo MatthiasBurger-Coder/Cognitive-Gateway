@@ -6,6 +6,33 @@ This procedure is for an authorized operator on a trusted Linux filesystem.
 Treat an exported case as restricted evidence. Keep it outside client access.
 The ordinary advisory pilot can continue if diagnostics or memory are unavailable.
 
+## Installed MCP boundaries
+
+With method logging enabled, a scoped v1 tool call can produce two
+additional child spans under `tool` ([#391](https://github.com/MatthiasBurger-Coder/Cognitive-Gateway/issues/391)).
+Use a forensic reader built with these operation names before capturing
+new segments. Earlier strict readers may reject them. Existing segments
+and MCP protocol replies keep their original format.
+
+| Span | What it establishes |
+|---|---|
+| `facade` | The daemon actually called the application. Classification uses the existing structured diagnostic classes. An unknown envelope without a diagnostic or an explicit ok status remains unknown. A version rejection before the call emits no facade span. |
+| `output_check` | The daemon checked the envelope against size and disclosure constraints. An oversized envelope yields validation and a disclosure refusal yields denied. A returned check can still carry an application error. |
+
+Neither span proves transport delivery, consent or successful execution.
+Free text, session v2, private reads and credential-bearing requests keep
+their exclusions. No new instrumentation is claimed inside semantic
+compilation, planning, policy, consent, session execution, model calls,
+connectors, durable storage or independent verification. Those integrations
+and graceful shutdown coverage remain blocked pending their owner tests.
+
+The [stdio test](../../crates/gateway-daemon/tests/codex_isolation.rs)
+uses the built `cg-mcp` executable, a synthetic admitted workspace and a
+local situation lookup. It checks correlation, parentage, timing and
+outcomes alongside pre-dispatch rejection and private read exclusion.
+Run `cargo test --offline -p gateway-daemon --test codex_isolation --test local_mcp`
+and `cargo test --offline -p gateway-daemon --lib local_mcp::`.
+
 ## Capture and lookup
 
 1. Build with `cargo build --locked -p gateway-daemon --bin cg-mcp --bin cg-forensic`.
