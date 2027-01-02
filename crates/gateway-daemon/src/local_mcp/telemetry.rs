@@ -1,4 +1,4 @@
-//! Private, output-only diagnostics. Always serialize the legacy projection on stderr.
+//! Private, output-only diagnostics. Legacy stderr is the default projection.
 use super::{runtime::FailureClass, transport::TransportError};
 use gateway_application::codex::FacadeError;
 use serde::Serialize;
