@@ -759,7 +759,14 @@ fn inspect_minimality(
     policy.approved_capabilities = context.approved_capability_ids().iter().cloned().collect();
     // Isolate the additional task check from the general v1 projection guards.
     assert_eq!(
-        project(&resolved, &catalog, Some(&mapping), Some(&context), Some(&policy)).status,
+        project(
+            &resolved,
+            &catalog,
+            Some(&mapping),
+            Some(&context),
+            Some(&policy)
+        )
+        .status,
         ProjectionStatus::CompatibleV1Shape
     );
     app.inspect_task_composition(
@@ -796,8 +803,13 @@ fn task_composition_refuses_a_selected_optional_skill() {
     let input = input();
     let mut rules = rules();
     let mut skills = composition::skill_rules();
-    skills.roots.insert(SkillId::new("nested-provider").unwrap(), RequirementCardinality::Optional);
-    rules.skills.insert(input.plan.steps()[0].id().clone(), skills);
+    skills.roots.insert(
+        SkillId::new("nested-provider").unwrap(),
+        RequirementCardinality::Optional,
+    );
+    rules
+        .skills
+        .insert(input.plan.steps()[0].id().clone(), skills);
     let result = inspect_minimality(
         &input,
         rules,
@@ -820,7 +832,10 @@ fn task_composition_uses_group_cardinality_for_selected_alternatives() {
     )
     .unwrap();
     let members = vec![original.id().clone(), other.id().clone()];
-    let step = input.plan.steps()[0].clone().with_capability_requirements(members.clone()).unwrap();
+    let step = input.plan.steps()[0]
+        .clone()
+        .with_capability_requirements(members.clone())
+        .unwrap();
     input.alternatives.push(RequirementAlternatives {
         step: step.id().clone(),
         members: members.into_iter().collect(),
@@ -832,13 +847,16 @@ fn task_composition_uses_group_cardinality_for_selected_alternatives() {
         input.delta.id().clone(),
         vec![original.clone(), other],
         vec![step],
-    ).unwrap();
-    let inspect = |current: &ResolutionSnapshotInput| inspect_minimality(
-        current,
-        rules(),
-        &["good"],
-        &["architecture.dependency-analysis"],
-    );
+    )
+    .unwrap();
+    let inspect = |current: &ResolutionSnapshotInput| {
+        inspect_minimality(
+            current,
+            rules(),
+            &["good"],
+            &["architecture.dependency-analysis"],
+        )
+    };
     assert!(inspect(&input).is_ok());
     input.alternatives[0].cardinality = RequirementCardinality::Optional;
     assert_eq!(inspect(&input), Err(vec![TaskCompositionGap::OptionalWork]));
