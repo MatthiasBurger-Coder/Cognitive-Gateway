@@ -31,6 +31,7 @@ pub mod sandbox;
 pub mod solver_profiles;
 
 pub mod local_mcp;
+pub mod operator;
 
 pub mod codex_setup;
 pub mod codex_workspace;

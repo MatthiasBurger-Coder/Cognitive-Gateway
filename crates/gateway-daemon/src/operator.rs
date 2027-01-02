@@ -1,0 +1,175 @@
+//! Read-only operator API. The deployment owns TLS, session storage and CG-09.
+//! This adapter starts no listener and supplies no default authority.
+use crate::mcp_client::McpConnectorHost;
+use gateway_application::{connector_resilience::ConnectorHealth, connectors::ConnectorTarget};
+use gateway_domain::{ContextScopeId, NonEmptyText, ReferenceId};
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Parsed HTTP fields. The listener must reject duplicate headers/cookies,
+/// transfer encoding and bodies before dispatch. Never log the session cookie.
+pub struct Request<'a> {
+    pub method: &'a str,
+    pub host: &'a str,
+    pub origin: Option<&'a str>,
+    pub operator_header: Option<&'a str>,
+    pub session_cookie: Option<&'a str>,
+    pub raw_target: &'a str,
+    pub expected_revision: Option<&'a str>,
+}
+
+pub struct Response {
+    pub status: u16,
+    pub headers: &'static [(&'static str, &'static str)],
+    pub body: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Invalid,
+    Unauthenticated,
+    Denied,
+    Stale,
+    Unavailable,
+}
+
+impl Failure {
+    fn diagnostic(self) -> (u16, &'static str) {
+        match self {
+            Self::Invalid => (400, "invalid_request"),
+            Self::Unauthenticated => (401, "unauthenticated"),
+            Self::Denied => (403, "denied"),
+            Self::Stale => (409, "stale_revision"),
+            Self::Unavailable => (503, "unavailable"),
+        }
+    }
+}
+
+pub struct Binding<'a> {
+    pub host: &'a McpConnectorHost,
+    /// Current public deployment revision of this binding.
+    pub revision: u64,
+}
+
+/// All three operations are mandatory. Implementations resolve a live session,
+/// check current scoped health-read permission and persist content-free audit.
+/// A session token is never a principal and a dashboard token is never valid.
+pub trait Authority {
+    fn authenticate(&self, cookie: &str) -> Result<ReferenceId, Failure>;
+    fn authorize_health_read(
+        &self,
+        principal: &ReferenceId,
+        target: &ConnectorTarget,
+    ) -> Result<Binding<'_>, Failure>;
+    fn audit_health_read(
+        &self,
+        principal: Option<&ReferenceId>,
+        target: Option<&ConnectorTarget>,
+        outcome: Result<(), Failure>,
+    ) -> Result<(), Failure>;
+}
+
+fn target(raw: &str) -> Result<ConnectorTarget, Failure> {
+    let (scope, connector) = raw
+        .strip_prefix("/operator/v1/scopes/")
+        .and_then(|path| path.strip_suffix("/health"))
+        .and_then(|path| path.split_once("/connectors/"))
+        .ok_or(Failure::Invalid)?;
+    for segment in [scope, connector] {
+        if matches!(segment, "" | "." | "..")
+            || segment.len() > 128
+            || !segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(Failure::Invalid);
+        }
+    }
+    Ok(ConnectorTarget {
+        scope: ContextScopeId::new(scope).map_err(|_| Failure::Invalid)?,
+        connector: NonEmptyText::new(connector).map_err(|_| Failure::Invalid)?,
+    })
+}
+
+fn snapshot(binding: Binding<'_>, expected: Option<&str>) -> Result<Value, Failure> {
+    let revision = binding.revision.to_string();
+    if let Some(value) = expected {
+        if value.parse::<u64>().map(|n| n.to_string()).as_deref() != Ok(value) {
+            return Err(Failure::Invalid);
+        }
+        if value != revision {
+            return Err(Failure::Stale);
+        }
+    }
+    let sample = binding.host.health_snapshot();
+    let observed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Failure::Unavailable)?
+        .as_secs();
+    let state = match sample.health {
+        ConnectorHealth::Healthy if sample.succeeded == 0 => "unknown",
+        ConnectorHealth::Healthy => "healthy",
+        ConnectorHealth::Degraded => "degraded",
+        ConnectorHealth::Unavailable => "unavailable",
+    };
+    Ok(json!({
+        "source": "mcp_host",
+        "revision": revision,
+        "observed_at": observed,
+        "expires_at": observed + 15,
+        "partial": state == "unknown",
+        "state": state,
+    }))
+}
+
+/// Dispatch one parsed request from the dedicated loopback HTTPS listener.
+/// The configured port is trusted deployment input, never a request field.
+pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Response {
+    let mut principal = None;
+    let mut selected = None;
+    let result = (|| {
+        let host = format!("127.0.0.1:{port}");
+        if request.host != host
+            || request.origin.is_some_and(|o| o != format!("https://{host}"))
+            || request.operator_header != Some("1")
+        {
+            return Err(Failure::Denied);
+        }
+        if request.method != "GET" {
+            return Err(Failure::Invalid);
+        }
+        let cookie = request
+            .session_cookie
+            .filter(|value| !value.is_empty() && value.len() <= 4096)
+            .ok_or(Failure::Unauthenticated)?;
+        let identity = principal.insert(authority.authenticate(cookie)?);
+        let object = selected.insert(target(request.raw_target)?);
+        let binding = authority.authorize_health_read(identity, object)?;
+        if binding.host.configured_target() != object {
+            return Err(Failure::Denied);
+        }
+        snapshot(binding, request.expected_revision)
+    })();
+    let audited = authority.audit_health_read(
+        principal.as_ref(),
+        selected.as_ref(),
+        result.as_ref().map(|_| ()).map_err(|e| *e),
+    );
+    let (status, body) = match audited.map_err(|_| Failure::Unavailable).and(result) {
+        Ok(value) => (200, value),
+        Err(error) => {
+            let (status, code) = error.diagnostic();
+            (status, json!({"code": code}))
+        }
+    };
+    Response {
+        status,
+        headers: &[
+            ("Cache-Control", "no-store"),
+            ("Content-Type", "application/json"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+        ],
+        body,
+    }
+}

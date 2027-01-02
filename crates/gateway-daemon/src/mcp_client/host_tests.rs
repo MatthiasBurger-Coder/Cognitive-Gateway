@@ -716,3 +716,136 @@ fn tool_schema_does_not_release_metadata_revoked_inside_mapping() {
         Err(Error::SessionDenied(ConnectorFailureCode::PermissionDenied))
     );
 }
+
+mod operator_api {
+    use super::{build, configuration};
+    use crate::{mcp_client::McpConnectorHost, operator::*};
+    use gateway_application::connectors::{ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget};
+    use gateway_domain::ReferenceId;
+    use serde_json::json;
+    use std::cell::Cell;
+
+    struct Deployment {
+        host: McpConnectorHost,
+        revoked: Cell<bool>,
+        audit_down: Cell<bool>,
+        last: Cell<Option<Result<(), Failure>>>,
+    }
+
+    impl Authority for Deployment {
+        fn authenticate(&self, cookie: &str) -> Result<ReferenceId, Failure> {
+            match cookie {
+                "private-cookie" => Ok(ReferenceId::new("private-principal").unwrap()),
+                "offline" => Err(Failure::Unavailable),
+                _ => Err(Failure::Unauthenticated),
+            }
+        }
+
+        fn authorize_health_read(
+            &self,
+            principal: &ReferenceId,
+            _: &ConnectorTarget,
+        ) -> Result<Binding<'_>, Failure> {
+            assert_eq!(principal.as_str(), "private-principal");
+            if self.revoked.get() {
+                return Err(Failure::Denied);
+            }
+            // Deliberately return the same host even for a different scope.
+            Ok(Binding {
+                host: &self.host,
+                revision: 42,
+            })
+        }
+
+        fn audit_health_read(
+            &self,
+            _: Option<&ReferenceId>,
+            _: Option<&ConnectorTarget>,
+            outcome: Result<(), Failure>,
+        ) -> Result<(), Failure> {
+            self.last.set(Some(outcome));
+            if self.audit_down.get() {
+                return Err(Failure::Unavailable);
+            }
+            Ok(())
+        }
+    }
+
+    fn deployment() -> Deployment {
+        Deployment {
+            host: build(configuration()).unwrap(),
+            revoked: Cell::new(false),
+            audit_down: Cell::new(false),
+            last: Cell::new(None),
+        }
+    }
+
+    fn read() -> Request<'static> {
+        Request {
+            method: "GET",
+            host: "127.0.0.1:9443",
+            origin: Some("https://127.0.0.1:9443"),
+            operator_header: Some("1"),
+            session_cookie: Some("private-cookie"),
+            raw_target: "/operator/v1/scopes/scope/connectors/example.records/health",
+            expected_revision: Some("42"),
+        }
+    }
+
+    #[test]
+    fn local_snapshot_requires_live_authority_and_audit_each_time() {
+        let deployment = deployment();
+        let response = handle(9443, &deployment, read());
+        assert_eq!(response.status, 200);
+        let observed = response.body["observed_at"].as_u64().unwrap();
+        assert_eq!(
+            response.body,
+            json!({
+                "source": "mcp_host",
+                "state": "unknown",
+                "revision": "42",
+                "partial": true,
+                "observed_at": observed,
+                "expires_at": observed + 15
+            })
+        );
+        assert_eq!(deployment.last.get(), Some(Ok(())));
+        deployment.host.lifecycle(&configuration().target, ConnectorLifecycleCommand::Disable).unwrap();
+        assert_eq!(handle(9443, &deployment, read()).body["state"], "unavailable");
+        deployment.revoked.set(true);
+        assert_eq!(handle(9443, &deployment, read()).status, 403);
+        assert_eq!(deployment.last.get(), Some(Err(Failure::Denied)));
+        deployment.revoked.set(false);
+        deployment.audit_down.set(true);
+        let response = handle(9443, &deployment, read());
+        assert_eq!(response.status, 503);
+        assert_eq!(response.body, json!({"code": "unavailable"}));
+        assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn direct_api_rejects_untrusted_inputs_without_returning_scoped_data() {
+        let deployment = deployment();
+        for (request, status, code) in [
+            (Request { session_cookie: None, ..read() }, 401, "unauthenticated"),
+            (Request { session_cookie: Some("dashboard"), ..read() }, 401, "unauthenticated"),
+            (Request { session_cookie: Some("offline"), ..read() }, 503, "unavailable"),
+            (Request { method: "POST", ..read() }, 400, "invalid_request"),
+            (Request { origin: Some("https://foreign"), ..read() }, 403, "denied"),
+            (Request { host: "foreign", ..read() }, 403, "denied"),
+            (Request { operator_header: None, ..read() }, 403, "denied"),
+            (Request { raw_target: "/operator/v1/scopes/else/connectors/example.records/health", ..read() }, 403, "denied"),
+            (Request { raw_target: "/operator/v1/scopes/scope/connectors/else/health", ..read() }, 403, "denied"),
+            (Request { raw_target: "/operator/v1/scopes/%2F/connectors/example.records/health", ..read() }, 400, "invalid_request"),
+            (Request { expected_revision: Some("041"), ..read() }, 400, "invalid_request"),
+            (Request { expected_revision: Some("41"), ..read() }, 409, "stale_revision"),
+        ] {
+            deployment.last.set(None);
+            let response = handle(9443, &deployment, request);
+            assert_eq!(response.status, status);
+            assert_eq!(response.body, json!({"code": code}));
+            assert!(response.headers.contains(&("Cache-Control", "no-store")));
+            assert!(matches!(deployment.last.get(), Some(Err(_))));
+        }
+    }
+}
