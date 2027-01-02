@@ -76,7 +76,12 @@ fn interactive_with_args(args: &[&str], frames: &str) -> std::process::Output {
 fn trace_options_reject_relative_paths_and_incomplete_bindings() {
     for options in [
         &["--diagnostic-format", "arbitrary"][..],
-        &["--diagnostic-format", "json-v1", "--diagnostic-format", "console-v1"],
+        &[
+            "--diagnostic-format",
+            "json-v1",
+            "--diagnostic-format",
+            "console-v1",
+        ],
         &["--method-log", "relative"][..],
         &["--method-assignment", "/assignment"],
         &["--method-log", "stderr", "--method-assignment", "relative"],
@@ -193,8 +198,11 @@ fn diagnostic_formats_agree_without_changing_protocol_or_leaking_wire_ids() {
         let frames = include_str!("../../../tests/fixtures/local-mcp/lifecycle.jsonl");
         let output = interactive_with_args(&args, frames);
         assert!(output.status.success());
-        let replies = String::from_utf8(output.stdout).unwrap().lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone()).collect::<Vec<_>>();
+        let replies = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone())
+            .collect::<Vec<_>>();
         assert_eq!(replies.len(), 6);
         let text = String::from_utf8(output.stderr).unwrap();
         assert!(!text.contains("discovery"));
@@ -206,7 +214,11 @@ fn diagnostic_formats_agree_without_changing_protocol_or_leaking_wire_ids() {
                 let mut fields = serde_json::Map::new();
                 for field in line.split_ascii_whitespace() {
                     let (key, raw) = field.split_once('=').unwrap();
-                    assert!(fields.insert(key.into(), serde_json::from_str(raw).unwrap()).is_none());
+                    assert!(
+                        fields
+                            .insert(key.into(), serde_json::from_str(raw).unwrap())
+                            .is_none()
+                    );
                 }
                 Value::Object(fields)
             };

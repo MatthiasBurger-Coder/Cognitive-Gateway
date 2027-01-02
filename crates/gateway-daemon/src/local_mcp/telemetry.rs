@@ -255,7 +255,8 @@ mod tests {
             &response,
         )
         .unwrap();
-        let stderr: Value = serde_json::from_slice(&diagnostic.stderr(DiagnosticFormat::Legacy).unwrap()).unwrap();
+        let stderr: Value =
+            serde_json::from_slice(&diagnostic.stderr(DiagnosticFormat::Legacy).unwrap()).unwrap();
         assert_eq!(
             stderr,
             json!({"event":"local_call_finished","correlation_id":"cg-1-2-3-busy-4",
@@ -267,7 +268,8 @@ mod tests {
         );
         let closed = Diagnostic::closed(TransportError::Timeout);
         assert_eq!(
-            serde_json::from_slice::<Value>(&closed.stderr(DiagnosticFormat::Legacy).unwrap()).unwrap(),
+            serde_json::from_slice::<Value>(&closed.stderr(DiagnosticFormat::Legacy).unwrap())
+                .unwrap(),
             json!({"event":"local_transport_closed","code":"CG_TRANSPORT_TIMEOUT","failure_class":"transport"})
         );
         for raw in [

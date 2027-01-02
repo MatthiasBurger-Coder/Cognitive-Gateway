@@ -1,7 +1,8 @@
 //! Dedicated private-stdio entrypoint; environment names only, no auth-store reads.
 use gateway_daemon::codex_workspace::admit_local;
 use gateway_daemon::local_mcp::{
-    DiagnosticFormat, LaunchBinding, RuntimeLimits, Server, environment_allowed, transport::StdioTransport,
+    DiagnosticFormat, LaunchBinding, RuntimeLimits, Server, environment_allowed,
+    transport::StdioTransport,
 };
 use std::io::Read;
 use std::time::Duration;
@@ -12,7 +13,9 @@ fn main() {
     }));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
-        eprintln!("Optional --diagnostic-format json-v1 or --diagnostic-format console-v1 for stderr.");
+        eprintln!(
+            "Optional --diagnostic-format json-v1 or --diagnostic-format console-v1 for stderr."
+        );
         eprintln!(
             "cg-mcp --client-name NAME --client-version VERSION --principal ID --workspace ID --project ID --binding ID\nPrivate stdio MCP; trusted launcher arguments required. No provider credentials. Optional --runtime-limits FILE (bounded JSON); --diagnostics prints default limits. Optional --method-log stderr or --method-log ABSOLUTE_NEW_FILE (also mirrors stderr method events). Optional --method-assignment ABSOLUTE_PRIVATE_ASSIGNMENT_JSON with --method-log and admission. Optional admission: --admission FILE --cwd ABSOLUTE_PATH --repository ABSOLUTE_PATH --session ID."
         );
@@ -47,7 +50,10 @@ fn main() {
         std::process::exit(2);
     }
     let mut format = DiagnosticFormat::Legacy;
-    if let Some(pair) = args.chunks_exact(2).position(|p| p[0] == "--diagnostic-format") {
+    if let Some(pair) = args
+        .chunks_exact(2)
+        .position(|p| p[0] == "--diagnostic-format")
+    {
         let index = pair * 2;
         format = match args[index + 1].as_str() {
             "json-v1" => DiagnosticFormat::JsonV1,
