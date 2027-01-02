@@ -1,10 +1,10 @@
 {
   "hooks": {
     "UserPromptSubmit": [
-      {"hooks": [{"type": "command", "command": "git -c \"alias.cg-codex-hook=!git rev-parse --show-toplevel >/dev/null && sh scripts/codex_hook_supervisor.sh UserPromptSubmit\" cg-codex-hook || exit 2", "timeout": 25}]}
+      {"hooks": [{"type": "command", "command": "git -c \"alias.cg-codex-hook=!git rev-parse --show-toplevel >/dev/null && sh scripts/codex_hook_supervisor.sh UserPromptSubmit\" cg-codex-hook || $(exit 2)", "timeout": 25}]}
     ],
     "PreToolUse": [
-      {"hooks": [{"type": "command", "command": "git -c \"alias.cg-codex-hook=!git rev-parse --show-toplevel >/dev/null && sh scripts/codex_hook_supervisor.sh PreToolUse\" cg-codex-hook || exit 2", "timeout": 5}]}
+      {"hooks": [{"type": "command", "command": "git -c \"alias.cg-codex-hook=!git rev-parse --show-toplevel >/dev/null && sh scripts/codex_hook_supervisor.sh PreToolUse\" cg-codex-hook || $(exit 2)", "timeout": 5}]}
     ]
   }
 }

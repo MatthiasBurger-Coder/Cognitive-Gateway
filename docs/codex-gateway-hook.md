@@ -312,6 +312,32 @@ Codex skips untrusted hooks. Start a fresh session in this trusted checkout.
 Test the first example, then confirm that `CG: Ändere das README` is blocked
 and ordinary prompts still work.
 
+### Native installed-client denial probe
+
+Run the [isolated probe](../tests/scripts/probe-inspection-denial.py) from a
+reviewed checkout on a merged-/usr Linux host with Bubblewrap and a reviewed
+native Codex CLI 0.180.0 binary. Set `CODEX_BIN` to its absolute path.
+Only the fixture home receives trust for the two checked-in hook commands.
+The fixture has a disabled MCP server, no grants and a loopback Responses
+receiver. Its home and checkout disappear on exit.
+
+```sh
+bwrap --unshare-net --die-with-parent --clearenv \
+  --setenv PATH /usr/bin:/bin --setenv HOME /fixture --tmpfs /fixture \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+  --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp \
+  --ro-bind "$PWD" /repo --ro-bind "$CODEX_BIN" /codex --chdir /repo \
+  python3 -IB tests/scripts/probe-inspection-denial.py /codex
+```
+
+At `426fd91`, two turns with no installation and two with an inactive older
+revision produced four fresh turn markers, zero receiver requests and one
+operator warning per reason. Codex returned 0 for each blocked turn. The
+separate diagnostic command returned 2 each time. An ordinary message
+reached the receiver once without inspection approval. This covers denial
+and ordinary availability. Successful planning recovery still requires a
+qualified installation and reviewed current grants.
+
 ## What the decision covers
 
 The installer snapshots the project agents, skills and processes in
@@ -326,11 +352,50 @@ in the snapshot. No lifecycle state is advanced. The assignments are:
 | tester | quality-architecture-validation, quality-testing-strategy, quality-gate, traceability-engineer |
 | security-sandbox-engineer | security-threat-modeling |
 
-Each profile is stored under `codex-inspections/<digest>/` beside the configured
-operator admission. A change to that admission or the catalog sources invalidates
-the lookup. Review changes before rerunning the installer. To revoke a profile,
-remove its capability file from the active directory. Reinstallation recreates
-all grants. The hook never installs profiles. Direct MCP calls still use the
+Each complete set lives under `codex-inspections/<digest>/<generation>/`
+beside the configured operator admission. The private
+`active-<checkout-hash>.json` file selects one set for the checkout.
+The installer command above is the operator's explicit approval to generate
+all seven profiles for the reviewed admission, catalog and assignments.
+Keep the checkout and private installation under operator control. Older
+flat installations need a fresh reviewed installation. Ordinary profile
+maintenance never runs this command.
+
+The hook denies all seven inspections if any member is missing or changed.
+Every denied turn still returns a bounded failure through the supervisor.
+It writes no diagnostic history. To investigate a profile denial separately,
+run this operator check with an existing private absolute diagnostics directory
+(owner only, mode 0700) and the affected capability.
+
+```sh
+python3 -IB scripts/diagnose_codex_inspections.py quality.verification-planning --diagnostics "$HOME/.local/state/cg-diagnostics"
+```
+
+The check returns 2 for a profile denial, 1 for unavailable diagnostics and
+0 for a matching complete set. It reports each reason once per project
+binding and capability, storing only warning digests in private files.
+Run it again after repair to verify the complete set and clear the incident.
+The check never dispatches, approves or installs profiles. It cannot establish
+service availability or successful planning.
+
+A different revision can indicate changed admission bytes or catalog
+sources. It does not establish why a revision changed. For missing or
+unreadable inputs check the local launcher and file permissions first.
+Review the current inputs and assignments, then run the installer. It
+stages and verifies all profiles before replacing the active selector.
+Verify recovery in the qualified installation with both commands and
+inspect each request-specific planning result.
+
+```sh
+python3 scripts/codex_verify.py plan-file scripts/install_codex_ordinary.py
+python3 scripts/codex_verify.py plan-file scripts/codex_gateway_hook.py
+```
+
+To revoke the set remove the checkout's active selector. Removing one
+capability also disables the entire set. Keep the installer stopped during
+revocation. For rollback restore the reviewed source and assignment inputs,
+then use the installer to regenerate and verify the set. Never copy old grants
+to a new key. The hook never installs profiles. Direct MCP calls still use the
 original MCP admission. The separate profiles are for the Codex hook.
 
 The hook checks the input fields for presence and shape. It passes the selected
