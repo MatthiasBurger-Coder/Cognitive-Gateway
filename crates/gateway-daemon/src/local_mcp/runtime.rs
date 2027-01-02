@@ -459,8 +459,7 @@ impl Server {
                         if let Some(other_id) = value.get("id").filter(|id| request_id(id)) {
                             rejected_ids.insert(other_id.to_string());
                             self.metrics.rejected += 1;
-                            let busy =
-                                NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let busy = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let busy_correlation = format!("{correlation}-busy-{busy}");
                             let rejected = if method_observation_allowed(&value) {
                                 self.method_log.request(busy)
@@ -469,11 +468,7 @@ impl Server {
                             };
                             self.emit(
                                 transport,
-                                diagnostic(
-                                    other_id.clone(),
-                                    "CG_OVERLOADED",
-                                    &busy_correlation,
-                                ),
+                                diagnostic(other_id.clone(), "CG_OVERLOADED", &busy_correlation),
                                 write_timeout,
                                 &busy_correlation,
                                 (Instant::now(), rejected),

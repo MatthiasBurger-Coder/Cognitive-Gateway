@@ -19,7 +19,8 @@ fn check_cancelled_observer(result_ready: bool) {
     if result_ready {
         let (mut worker, _) = setup(0, false, vec![]);
         worker.seen.insert("worker-only".into());
-        tx.send((worker, Some(result(json!(42), json!({}))))).unwrap();
+        tx.send((worker, Some(result(json!(42), json!({})))))
+            .unwrap();
     }
     // Keep the sender alive so the pending case polls instead of disconnecting.
     let request = InFlight {
