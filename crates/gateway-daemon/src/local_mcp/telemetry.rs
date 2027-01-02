@@ -123,9 +123,7 @@ impl Diagnostic {
             FailureClass::Validation | FailureClass::Policy | FailureClass::Runtime => {
                 Severity::Warning
             }
-            FailureClass::Application if code == Some("CONNECTOR_RATE_LIMITED") => {
-                Severity::Warning
-            }
+            _ if failure.is_none() && matches!(code, Some("CG_TIMEOUT" | "CONNECTOR_RATE_LIMITED")) => Severity::Warning,
             FailureClass::Application | FailureClass::Transport => Severity::Error,
         };
         Some(Self {
@@ -202,6 +200,10 @@ mod tests {
         assert_eq!(limited["diagnostic_code"], "CONNECTOR_RATE_LIMITED");
         assert_eq!(limited["severity"], "warning");
         assert_eq!(limited["failure_class"], "application");
+        let timeout = project(json!({"result":{"structuredContent":{"diagnostics":[{"code":"CG_TIMEOUT"}]}}}));
+        assert_eq!(timeout["diagnostic_code"], "CG_TIMEOUT");
+        assert_eq!(timeout["severity"], "warning");
+        assert_eq!(timeout["failure_class"], "application");
         assert!(!limited.to_string().contains("PRIVATE"));
         let unknown = project(json!({"error":{"data":{"code":"PRIVATE"}}}));
         assert!(unknown["diagnostic_code"].is_null());
