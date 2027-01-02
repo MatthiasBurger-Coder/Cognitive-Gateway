@@ -131,9 +131,12 @@ pub(super) fn diagnostic(id: Value, code: &'static str, correlation: &str) -> Va
 }
 fn method_observation_allowed(v: &Value, scope: &Value) -> bool {
     match v["method"].as_str() {
-        Some("tools/call") => v["params"]["arguments"]["scope"] == *scope && v["params"]["name"]
-            .as_str()
-            .is_some_and(|name| name != crate::natural_language::TOOL && !name.ends_with("_v2")),
+        Some("tools/call") => {
+            v["params"]["arguments"]["scope"] == *scope
+                && v["params"]["name"].as_str().is_some_and(|name| {
+                    name != crate::natural_language::TOOL && !name.ends_with("_v2")
+                })
+        }
         Some("resources/read") => v["params"]["uri"]
             .as_str()
             .is_some_and(|uri| uri.starts_with("cg://contracts/") || uri == "cg://runtime/health"),

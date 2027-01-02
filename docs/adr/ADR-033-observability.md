@@ -82,6 +82,34 @@ dependency. Use the guard suite above to verify pending drop, both result
 variants, controlled cancellation and panic. No runtime catches unwinding
 to recover telemetry.
 
+## Local MCP correlation (#386)
+
+The [runtime](../../crates/gateway-daemon/src/local_mcp/runtime.rs) issues
+one counter value for a delivery and its response correlation string.
+Overload replies retain the existing busy suffix with a new counter.
+Neither JSON-RPC IDs, request metadata nor caller correlation fields
+select the method trace. Tool calls need the exact launcher scope for
+method observation even when rejected as busy. This check affects
+observation only. The application still owns request admission.
+
+The [sink](../../crates/gateway-daemon/src/local_mcp/method_log.rs) checks
+the entire host context including the issued request. The worker carries
+the delivery parent explicitly. A retry gets a fresh request while the
+same admitted assignment and client keep the same binding and attempt.
+An independently enrolled new CI attempt changes the binding. Unbound
+requests have no durable grouping. Session, task and execution IDs remain
+with their existing owners. No raw owner IDs or new wire fields are added.
+
+The [synthetic test](../../crates/gateway-daemon/src/local_mcp/correlation_tests.rs)
+interleaves two projects with identical client inputs and reopens a
+truncated set of observations through the forensic projection. A complete
+retry cannot complete an earlier delivery. The synthetic input tests
+grouping only. Real process recovery and reconciliation of session effects
+require separate owner evidence under #392 and #395.
+
+Run `cargo test --offline -p gateway-daemon --lib local_mcp::` for this
+slice. Preserve the existing coverage and installed protocol gates.
+
 ## Migration and rollback
 
 | Sequence | Owner and exit evidence |
