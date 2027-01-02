@@ -70,9 +70,11 @@ impl<S: MemoryStore, P: StrategyTraceSource> StrategyHistory<'_, S, P> {
         if report.metrics.rejected_count != 0 || report.metrics.sampled_out_count != 0 {
             return Ok(HistoryComparison::Incomplete);
         }
-        let Some(group) = report.findings.iter().find(|f| {
-            &f.runtime == self.runtime && &f.fingerprint == self.situation
-        }) else {
+        let Some(group) = report
+            .findings
+            .iter()
+            .find(|f| &f.runtime == self.runtime && &f.fingerprint == self.situation)
+        else {
             return Ok(HistoryComparison::Incomplete);
         };
         let mut cases = BTreeMap::new();
@@ -80,7 +82,12 @@ impl<S: MemoryStore, P: StrategyTraceSource> StrategyHistory<'_, S, P> {
         let mut digests = BTreeSet::new();
         let mut successes = [0; 2];
         for record in group.successes.iter().chain(&group.failures) {
-            let digest = record.basis.memory().source_digest.as_str().to_ascii_lowercase();
+            let digest = record
+                .basis
+                .memory()
+                .source_digest
+                .as_str()
+                .to_ascii_lowercase();
             if !traces.insert(&record.trace) || !digests.insert(digest) {
                 return Err(PatternError::DuplicateInput);
             }
@@ -117,7 +124,8 @@ impl StrategySession {
     ) -> Result<(StrategyPlan, HistoryComparison), StrategyDispatchError> {
         let mut comparison = HistoryComparison::NoAlternative;
         let plan = self.plan_with_preference(adapter, evidence, policy, |alternative| {
-            comparison = history.compare(policy, &self.contract, alternative)
+            comparison = history
+                .compare(policy, &self.contract, alternative)
                 .unwrap_or(HistoryComparison::Unavailable);
             matches!(comparison, HistoryComparison::Paired {
                 primary_successes, fallback_successes, ..
@@ -136,7 +144,9 @@ impl StrategySession {
         history: &StrategyHistory<'_, S, P>,
     ) -> Result<(StrategyPlan, HistoryComparison, StrategyDecision), StrategyDispatchError> {
         if &step.step.basis().scope != history.situation.scope() {
-            return Err(StrategyDispatchError::Contract(StrategyError::ContextIncomplete));
+            return Err(StrategyDispatchError::Contract(
+                StrategyError::ContextIncomplete,
+            ));
         }
         let (plan, comparison) = self.plan_ranked(adapter, evidence, policy, history)?;
         let decision = self.dispatch(adapter, step, evidence, plan.selection.clone())?;

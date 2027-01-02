@@ -255,7 +255,10 @@ impl<A: PromotionAuthority, S: PromotionStore> ReflexEngine<A, S> {
     ) -> Result<ProcedureVersion, ReflexFailure> {
         let started = inputs.now();
         let situation = inputs.situation()?;
-        let (_, registry) = self.promotion.inspect().map_err(|_| ReflexFailure::RegistryUnavailable)?;
+        let (_, registry) = self
+            .promotion
+            .inspect()
+            .map_err(|_| ReflexFailure::RegistryUnavailable)?;
         let procedure = match_active(&registry, &situation.fingerprint)?;
         let now = inputs.now();
         check_budget(budget, started, started, now, 0, 0)?;
@@ -265,9 +268,22 @@ impl<A: PromotionAuthority, S: PromotionStore> ReflexEngine<A, S> {
         if !situation.blockers.is_empty() {
             return Err(ReflexFailure::Blocked);
         }
-        evidence_gate(procedure, &situation.observations, now, budget.max_evidence_age_seconds, false)?;
+        evidence_gate(
+            procedure,
+            &situation.observations,
+            now,
+            budget.max_evidence_age_seconds,
+            false,
+        )?;
         let version = ProcedureVersion::of(procedure);
-        registry.eligible(&version, procedure.fingerprint().scope(), cohort, ExecutionMode::Active, now)
+        registry
+            .eligible(
+                &version,
+                procedure.fingerprint().scope(),
+                cohort,
+                ExecutionMode::Active,
+                now,
+            )
             .map_err(|_| ReflexFailure::Inactive)?;
         Ok(version)
     }

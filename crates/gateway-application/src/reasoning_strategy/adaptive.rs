@@ -155,7 +155,8 @@ impl StrategySession {
         let mut selection = select_supported(&self.contract, evidence, &eligible, &capabilities)?;
         let mut primary = primary;
         if eligible.remove(&requested)
-            && let Ok(alternative) = select_supported(&self.contract, evidence, &eligible, &capabilities)
+            && let Ok(alternative) =
+                select_supported(&self.contract, evidence, &eligible, &capabilities)
             && prefer_fallback(alternative.selected)
         {
             selection = alternative;
