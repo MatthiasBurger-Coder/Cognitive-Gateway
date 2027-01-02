@@ -1,3 +1,6 @@
+#[path = "support/observation_ownership.rs"]
+mod observation_ownership;
+
 use gateway_application::{connector_policy::*, connectors::*};
 use gateway_domain::*;
 use gateway_policy::*;
