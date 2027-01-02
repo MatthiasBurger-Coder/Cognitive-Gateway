@@ -167,7 +167,10 @@ fn snapshot(binding: Binding<'_>, expected: Option<&str>, read: Read) -> Result<
                 .map_err(|_| Failure::Denied)?,
         ),
         Read::Health => {
-            binding.host.check_target_admission().map_err(|_| Failure::Denied)?;
+            binding
+                .host
+                .check_target_admission()
+                .map_err(|_| Failure::Denied)?;
             None
         }
     };

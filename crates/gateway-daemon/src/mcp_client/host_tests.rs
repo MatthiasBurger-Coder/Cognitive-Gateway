@@ -1063,7 +1063,10 @@ mod operator_api {
         deployment.host = limits_host(configuration(), admitted.clone());
         assert_eq!(handle(9443, &deployment, read()).status, 200);
         admitted.store(false, Ordering::Release);
-        let stale = Request { expected_revision: Some("41"), ..read() };
+        let stale = Request {
+            expected_revision: Some("41"),
+            ..read()
+        };
         for request in [read(), stale] {
             let response = handle(9443, &deployment, request);
             assert_eq!(response.status, 403);
