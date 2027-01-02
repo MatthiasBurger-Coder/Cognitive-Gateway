@@ -83,13 +83,22 @@ impl DeclarativeResolutionApplication {
                 }
             }
         }
-        gaps.extend(projection.problems.into_iter().map(TaskCompositionGap::Projection));
+        gaps.extend(
+            projection
+                .problems
+                .into_iter()
+                .map(TaskCompositionGap::Projection),
+        );
         let composition = if gaps.is_empty() {
             let context = context.expect("compatible projection has context");
             let policy = policy.expect("compatible projection has policy");
-            let selected = report.alternatives[0].iter().find(|a| &a.step == step)
+            let selected = report.alternatives[0]
+                .iter()
+                .find(|a| &a.step == step)
                 .expect("complete plan");
-            let contracts = &inspection.policy_inputs.iter()
+            let contracts = &inspection
+                .policy_inputs
+                .iter()
                 .find(|p| &p.alternative == selected)
                 .expect("inspected binding")
                 .required_capabilities;
@@ -97,9 +106,16 @@ impl DeclarativeResolutionApplication {
                 gaps.push(TaskCompositionGap::ExcessApprovals);
             }
             if report.discovery.sets.iter().any(|set| {
-                &set.step == step && selected.chosen.contains_key(&set.requirement)
-                    && resolved.snapshot.request().alternatives().iter()
-                        .find(|group| &group.step == step && group.members.contains(&set.requirement))
+                &set.step == step
+                    && selected.chosen.contains_key(&set.requirement)
+                    && resolved
+                        .snapshot
+                        .request()
+                        .alternatives()
+                        .iter()
+                        .find(|group| {
+                            &group.step == step && group.members.contains(&set.requirement)
+                        })
                         .map_or(set.cardinality, |group| group.cardinality)
                         == RequirementCardinality::Optional
             }) || selected.skills.as_ref().is_some_and(|s| {

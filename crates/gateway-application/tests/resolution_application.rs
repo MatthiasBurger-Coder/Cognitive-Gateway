@@ -626,16 +626,19 @@ fn intrinsic_constraint_without_v1_mapping_is_not_silently_discarded() {
 
 #[test]
 fn task_composition_requires_current_catalog_output_and_external_evidence() {
+    use TaskCompositionGap::*;
     use gateway_application::resolution_candidates::CandidateOutcome;
     use gateway_process::EvidenceTypeId;
-    use TaskCompositionGap::*;
 
     let app = DeclarativeResolutionApplication;
     let input = input();
     let step = input.plan.steps()[0].id();
     let mut rules = rules();
     let output = BTreeSet::from([EvidenceTypeId::new("report").unwrap()]);
-    rules.processes.output_evidence.insert(step.clone(), output.clone());
+    rules
+        .processes
+        .output_evidence
+        .insert(step.clone(), output.clone());
     let resolved = app.resolve_plan(&input, &rules).unwrap();
     let pin = app.inspect_resolution(&resolved).unwrap();
     let catalog = catalog(&input);
@@ -662,7 +665,10 @@ fn task_composition_requires_current_catalog_output_and_external_evidence() {
         .unwrap()
     };
     let result = inspect(&input, &rules, Some(&policy), Some(&context));
-    assert_eq!(result, inspect(&input, &rules, Some(&policy), Some(&context)));
+    assert_eq!(
+        result,
+        inspect(&input, &rules, Some(&policy), Some(&context))
+    );
     assert_eq!(result.basis, pin.basis);
     assert_eq!(result.rule_fingerprint, pin.rule_fingerprint);
     let selected = result.composition.unwrap();
@@ -681,12 +687,16 @@ fn task_composition_requires_current_catalog_output_and_external_evidence() {
 
     let mut denied = policy.clone();
     denied.decision = PolicyDecision::Deny;
-    let gaps = inspect(&input, &rules, Some(&denied), Some(&context)).composition.unwrap_err();
+    let gaps = inspect(&input, &rules, Some(&denied), Some(&context))
+        .composition
+        .unwrap_err();
     assert!(gaps.contains(&Projection(ProjectionProblem::PolicyNotApproved)));
 
     let mut changed = rules.clone();
     changed.processes.output_evidence.clear();
-    let gaps = inspect(&input, &changed, Some(&policy), Some(&context)).composition.unwrap_err();
+    let gaps = inspect(&input, &changed, Some(&policy), Some(&context))
+        .composition
+        .unwrap_err();
     assert!(gaps.contains(&MissingOutputContract));
     assert!(gaps.contains(&StaleRules));
 
@@ -694,19 +704,26 @@ fn task_composition_requires_current_catalog_output_and_external_evidence() {
     foreign.scope = ContextScopeId::new("other-project").unwrap();
     foreign.plan_scope = foreign.scope.clone();
     foreign.situation_scope = foreign.scope.clone();
-    let gaps = inspect(&foreign, &rules, Some(&policy), Some(&context)).composition.unwrap_err();
+    let gaps = inspect(&foreign, &rules, Some(&policy), Some(&context))
+        .composition
+        .unwrap_err();
     assert!(gaps.contains(&StaleBasis));
     assert!(gaps.contains(&Projection(ProjectionProblem::StalePolicy)));
 
     let mut current = input.clone();
     composition::edit_skill(&mut current, "good", "description", json!("revised skill"));
     let revised = inspect(&current, &rules, Some(&policy), Some(&context));
-    assert_ne!(revised.basis.registry_fingerprint, pin.basis.registry_fingerprint);
+    assert_ne!(
+        revised.basis.registry_fingerprint,
+        pin.basis.registry_fingerprint
+    );
     assert!(revised.composition.unwrap_err().contains(&StaleBasis));
 
     current.registry = gateway_registry::Registry::default();
     current.index = current.registry.capability_index().unwrap();
-    let gaps = inspect(&current, &rules, Some(&policy), Some(&context)).composition.unwrap_err();
+    let gaps = inspect(&current, &rules, Some(&policy), Some(&context))
+        .composition
+        .unwrap_err();
     assert!(gaps.contains(&Requirement(
         input.plan.capability_requirements()[0].id().clone(),
         CandidateOutcome::UnknownCapability,
