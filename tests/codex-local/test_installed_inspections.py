@@ -1,14 +1,84 @@
 """Opt-in exercise of the registered project commands and actual local CG host."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 
 from test_gateway_hook import ROOT, hook
+
+
+class InspectionGeneration(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(hook, "ROOT", root))
+        spec = importlib.util.spec_from_file_location(
+            "inspections", ROOT / "scripts/install_codex_inspections.py")
+        self.installer = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, codex_gateway_hook=hook):
+            spec.loader.exec_module(self.installer)
+        self.base = root / "admission.json"
+        mapping = dict(repository=str(root), principal="me", session_id="s",
+                       scope=dict(project_id="p", workspace_id="w", binding_id="b"))
+        self.base.write_text(json.dumps(dict(mappings=[mapping])))
+        self.options = {"--admission": str(self.base), "--project": "p", "--workspace": "w",
+                        "--binding": "b", "--session": "s", "--principal": "me"}
+        self.enterContext(patch.object(hook, "launcher", return_value=(root / "cg", [], self.options)))
+        self.enterContext(patch.object(self.installer, "catalog_snapshot", return_value=root))
+        self.enterContext(patch.object(self.installer, "build", return_value={"dummy": True}))
+        self.verify = self.enterContext(patch.object(hook, "authorize"))
+
+    def select(self, route=hook.DEFAULT):
+        return hook.inspection_profile(self.options, route)
+
+    def test_partial_set_denies_every_route_and_rebuilds(self):
+        with self.assertRaisesRegex(hook.Blocked, "no active installation"):
+            self.select()
+        self.installer.main()
+        self.assertEqual(self.verify.call_count, 7)
+        path = self.select()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.unlink()
+        for route in hook.ROUTES.values():
+            with self.assertRaisesRegex(hook.Blocked, "missing " + hook.DEFAULT.capability):
+                self.select(route)
+        self.installer.main()
+        self.assertNotEqual(path, self.select())
+
+    def test_changed_inputs_and_malformed_admission(self):
+        self.installer.main()
+        original = self.base.read_text()
+        self.base.write_text(original + " ")
+        with self.assertRaisesRegex(hook.Blocked, "different revision"):
+            self.select()
+        self.base.write_text("invalid")
+        with self.assertRaisesRegex(hook.Blocked, "invalid inputs"):
+            self.select()
+        self.base.write_text(original)
+        self.select()
+        skill = self.base.parent / "catalog/skills/a.json"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("{}")
+        with self.assertRaisesRegex(hook.Blocked, "different revision"):
+            self.select()
+
+    def test_interruption_and_revocation_during_verification(self):
+        self.installer.main()
+        path = self.select()
+        with patch("os.replace", side_effect=OSError), self.assertRaises(OSError):
+            self.installer.main()
+        self.assertEqual(path, self.select())
+        self.verify.side_effect = lambda *a: path.unlink(missing_ok=True)
+        with self.assertRaisesRegex(hook.Blocked, "Review again"):
+            self.installer.main()
+        with self.assertRaisesRegex(hook.Blocked, "missing "):
+            self.select()
 
 
 @unittest.skipUnless(
@@ -88,7 +158,7 @@ class InstalledInspections(unittest.TestCase):
         _, _, options = hook.launcher()
         route = hook.DEFAULT
         profile = json.loads(
-            (hook.profile_root(options) / (route.capability + ".json")).read_text()
+            hook.inspection_profile(options, route).read_text()
         )
         step = profile["mappings"][0]["canonical"]["policy"]["steps"][
             "step-condition.0"

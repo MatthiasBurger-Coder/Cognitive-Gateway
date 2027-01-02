@@ -239,10 +239,76 @@ def profile_root(options):
     return base.parent / "codex-inspections" / digest.hexdigest()
 
 
+def inspection_pointer(dest):
+    key = hashlib.sha256(str(ROOT).encode()).hexdigest()
+    return dest.parent / ("active-" + key + ".json")
+
+
+def inspection_binding(options):
+    data = json.dumps([options, ROUTES], sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def private_inspection(path, *, folder=False):
+    info = path.stat()
+    require(path.resolve() == path and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077
+            and (path.is_dir() if folder else path.is_file() and info.st_nlink == 1),
+            "invalid private storage")
+
+
+def inspection_profile(options, route):
+    """Pin one complete set, including capabilities other than the requested one."""
+    try:
+        base = Path(options["--admission"])
+        select_mapping(json.loads(base.read_bytes()), options)
+        dest = profile_root(options)
+        pointer = inspection_pointer(dest)
+        try:
+            private_inspection(pointer)
+        except FileNotFoundError:
+            others = dest.parent.glob("[a-f0-9]" * 64)
+            if any(path != dest and any(path.glob("*.json")) for path in others):
+                raise Blocked("another revision present") from None
+            raise Blocked("no active installation") from None
+        current = json.loads(pointer.read_bytes())
+        require(current["revision"] == dest.name, "different revision")
+        require(current["binding"] == inspection_binding(options), "changed assignments or launch")
+        require(re.fullmatch("[a-f0-9]{32}", current["generation"]), "invalid generation")
+        folder = dest / current["generation"]
+        private_inspection(dest, folder=True)
+        private_inspection(folder, folder=True)
+        for assigned in ROUTES.values():
+            filename = assigned.capability + ".json"
+            path = folder / filename
+            try:
+                private_inspection(path)
+                actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            except FileNotFoundError:
+                raise Blocked("missing " + assigned.capability) from None
+            require(current["files"][filename] == actual, "changed " + assigned.capability)
+        return folder / (route.capability + ".json")
+    except Blocked as error:
+        reason = str(error)
+    except OSError:
+        reason = "unreadable inputs"
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        reason = "invalid inputs"
+    project = json.dumps(options["--project"][:80])
+    raise Blocked(f"CG project {project} {route.capability} denied, {reason}. "
+                  "Review admission, catalog and assignments before running install_codex_inspections.py.")
+
+
 def authorize(prompt, route=DEFAULT, profile=None):
     cg, args, options = launcher()
-    if profile is None:
-        profile = profile_root(options) / (route.capability + ".json")
+    installed = profile is None
+    if installed:
+        profile = inspection_profile(options, route)
+
+    def recheck():
+        if installed:
+            require(launcher()[2] == options and inspection_profile(options, route) == profile,
+                    "Inspection generation changed")
     require(
         profile.is_file(),
         "Missing or stale CG inspection profile. Run the operator installer after reviewing changes.",
@@ -316,6 +382,7 @@ def authorize(prompt, route=DEFAULT, profile=None):
     require(proposed == expected, "The request does not match the admitted plan")
 
     def invoke(operation, inputs):
+        recheck()
         request = dict(
             schema_version="1.0",
             operation=operation,
@@ -383,6 +450,7 @@ def authorize(prompt, route=DEFAULT, profile=None):
         "Catalog skill has changed. Reinstall the inspection profiles.",
     )
     skill = json.loads(source)
+    recheck()
     return dict(
         output["stable"],
         capability=route.capability,
