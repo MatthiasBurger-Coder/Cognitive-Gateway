@@ -681,7 +681,7 @@ def ordinary_model_environment(options, prompt):
     }
 
 
-def installed_ordinary(options, prompt):
+def installed_ordinary(options, prompt, *, snapshot=None):
     """Select a private advisory overlay without changing the MCP admission."""
     base = Path(options["--admission"])
     directory = base.parent / "ordinary"
@@ -698,6 +698,8 @@ def installed_ordinary(options, prompt):
     if max(p.stat().st_size for p in (base, marker, overlay)) >= 1_048_576:
         return None
     enabled = json.loads(marker.read_bytes())
+    if "source_evidence" in enabled and snapshot is not None:
+        snapshot["marker"] = enabled
     source, candidate = base.read_bytes(), overlay.read_bytes()
     if (
         enabled.get("launch") != options
@@ -706,11 +708,18 @@ def installed_ordinary(options, prompt):
     ):
         return None
     document = json.loads(candidate)
-    profile = select_mapping(document, options).pop("natural_language")
+    mapping = select_mapping(document, options)
+    profile = mapping.pop("natural_language")
     if document != json.loads(source) or profile.get("model") is not None:
         return None
     if profile["ordinary_model"]["port"] != 18093 or time.time() >= profile["capture"]["expires_at"]:
         return None
+    if "source_evidence" in enabled:
+        import runpy
+        checks = runpy.run_path(str(Path(__file__).with_name("profile_renewal.py")))
+        checks["validate"](ROOT, directory, mapping, profile, enabled["source_evidence"])
+        if snapshot is not None:
+            snapshot["overlay"] = candidate
     # Legacy markers do not authorize sending arbitrary prompts to Qwen.
     return directory if enabled.get("prompt_scope") == "all-ordinary" else None
 
@@ -776,8 +785,19 @@ class PromptWorkerError(Exception):
 
 class PromptContext(NamedTuple):
     outline: str | None
-    canonical_ir: dict
+    canonical_ir: dict | None
     reserved: bool = False
+    tracked_options: tuple | None = None
+
+
+def still_current(binding, prompt):
+    options, directory, marker = binding
+    try:
+        snapshot = {}
+        return (installed_ordinary(options, prompt, snapshot=snapshot) == directory
+                and snapshot.get("marker") == marker)
+    except OPTIONAL_ERRORS:
+        return False
 
 
 class FocusTurn:
@@ -916,19 +936,19 @@ def prompt_context(prompt, event=None):
     if not prompt.strip() or len(prompt.encode()) > 8192 or "\0" in prompt:
         return None
     cg, args, options = launcher()
+    snapshot = {}
     try:
-        ordinary = installed_ordinary(options, prompt)
+        ordinary = installed_ordinary(options, prompt, snapshot=snapshot)
+        marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
+        if not isinstance(marker, dict):
+            raise ValueError("Invalid ordinary marker")
+        if (snapshot or "source_evidence" in marker) and marker != snapshot.get("marker"):
+            raise ValueError("Profile changed")
     except OPTIONAL_ERRORS:
-        ordinary = None
+        forget_focus(event, options)
+        return None
     focus = None
     if event:
-        try:
-            marker = json.loads((ordinary / "enabled.json").read_bytes()) if ordinary else {}
-            if not isinstance(marker, dict):
-                raise ValueError("Invalid ordinary marker")
-        except OPTIONAL_ERRORS:
-            forget_focus(event, options)
-            return None
         if marker.get("prompt_scope") == "all-ordinary":
             focus = FocusTurn(ordinary, options, event, marker)
             if not focus.eligible:
@@ -959,9 +979,13 @@ def prompt_context(prompt, event=None):
         except OPTIONAL_ERRORS:
             pass
     admission = focus.admission(prompt) if focus else None
+    tracked = "source_evidence" in marker
+    if tracked and not admission:
+        admission = snapshot["overlay"]
     try:
         if admission:
-            env["CG_PROMPT_REQUEST"] = focus.request
+            if focus:
+                env["CG_PROMPT_REQUEST"] = focus.request
             with tempfile.NamedTemporaryFile(dir=ordinary) as private:
                 private.write(admission)
                 private.flush()
@@ -977,6 +1001,10 @@ def prompt_context(prompt, event=None):
             section = project_ir(result.pop("canonical_ir", None), None, prompt, binary, args, env, options)
     except PromptWorkerError as error:
         return PromptContext(None, error.outcome, focus is not None)
+    binding = (options, ordinary, marker) if tracked else None
+    if binding and not still_current(binding, prompt):
+        forget_focus(event, options)
+        return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
     item = result.get("interpretation") if isinstance(result, dict) else None
     if isinstance(item, dict) and "focus_target" in item and (
         not focus or not focus.previous or item["focus_target"] != focus.previous["target"]
@@ -987,7 +1015,7 @@ def prompt_context(prompt, event=None):
         item = section["outcome"]["task"]
     if focus and not focus.finish(prompt, item if outline else None):
         return PromptContext(None, delivery_outcome("rejected", "binding_mismatch"))
-    return PromptContext(outline, section, focus is not None) if section else outline
+    return PromptContext(outline, section, focus is not None, binding) if section or binding else outline
 
 
 def project_ir(envelope, focus, prompt, binary, args, env, options):
@@ -1300,11 +1328,12 @@ def ordinary_prompt(prompt, event=None):
     parts = []
     result = {}
     section = None
+    binding = None
     reserved = history_included = False
     try:
         outline = prompt_context(prompt, event)
         if isinstance(outline, PromptContext):
-            outline, section, reserved = outline
+            outline, section, reserved, binding = outline
         if outline:
             parts.append(outline)
     except OPTIONAL_ERRORS:
@@ -1321,6 +1350,11 @@ def ordinary_prompt(prompt, event=None):
         )
     finally:
         _HISTORY_DEADLINE.reset(token)
+    if binding and not still_current(binding, prompt):
+        forget_focus(event, binding[0])
+        parts = [history] if history_included else []
+        section = delivery_outcome("rejected", "binding_mismatch")
+        reserved = False
     if section:
         status = add_canonical_context(parts, section, result)
         if reserved:

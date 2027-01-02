@@ -1,0 +1,229 @@
+"""Use synthetic admissions and no external processes, model or credentials."""
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+renewal = load("profile_renewal")
+hook = load("codex_gateway_hook")
+installer = load("install_codex_ordinary")
+
+
+def write(path, data):
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def fixture(root):
+    root.mkdir(mode=0o700)
+    scope = dict(project_id=root.name, workspace_id="workspace", binding_id="binding")
+    resources = []
+    for label, relative in renewal.SOURCES.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(label)
+        doc = dict(path=relative, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        ref = dict(id=label, contract="cg.evidence", contract_version="1.0", revision="r1",
+                   digest="sha256:" + renewal.digest(doc))
+        origin = dict(reference=ref, source_id=label, source_revision="r1",
+                      freshness="current", sensitivity="NORMAL")
+        resources.append(dict(scope=scope, reference=ref, document=doc, provenance=[origin]))
+    return dict(repository=str(root), principal="operator", scope=scope, session_id="session",
+                canonical_scope=root.name, revision="v1", resources=resources)
+
+
+class Renewal(unittest.TestCase):
+    def setUp(self):
+        private = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.home())))
+        self.root = private / "project"
+        self.mapping = fixture(self.root)
+        self.base = private / "admission.json"
+        self.directory = private / "ordinary"
+        self.directory.mkdir(mode=0o700)
+        self.options = {"--admission": str(self.base), "--session": "session",
+                        "--workspace": "workspace", "--project": "project",
+                        "--principal": "operator", "--binding": "binding"}
+        self.enterContext(patch.object(hook, "ROOT", self.root))
+        self.enterContext(patch.object(installer, "ROOT", self.root))
+        self.enterContext(patch.object(hook, "launcher",
+                                       return_value=(private / "cg", ["--admission", str(self.base)],
+                                                     self.options)))
+        self.enterContext(patch.object(installer, "check_protocol"))
+        (self.root / "schemas").mkdir()
+        (self.root / "schemas/artifact-inspection-output.schema.json").write_text("{}")
+        write(self.base, dict(mappings=[self.mapping]))
+        for name in ("token", "cg-prompt"):
+            write(self.directory / name, {})
+        self.registry = self.directory / "state/registry.json"
+        self.registry.parent.mkdir(mode=0o700)
+        model = dict(model_version="v1", artifact_digest="a"*64, template_digest="b"*64,
+                     lifecycle="active", qualification_status="passed",
+                     qualification_suite="ordinary-candidate-v1")
+        self.registry_data = dict(aliases={"semantic-interpreter": installer.MODEL},
+                                  profiles={installer.MODEL: dict(profile=model, evidence=dict(passed=True))})
+        write(self.registry, self.registry_data)
+
+    def install(self):
+        installer._install(vars(hook), [], self.options, self.directory, self.base,
+                           vars(renewal), False, True)
+
+    def test_isolated_projects_and_unchanged_files(self):
+        other = self.root.parent / "control"
+        control = fixture(other)
+        before = renewal.evidence(other, control)
+        self.install()
+        marker = self.directory / "enabled.json"
+        original = marker.stat().st_mtime_ns
+        for relative in renewal.SOURCES.values():
+            path = self.root / relative
+            path.touch()
+            (self.root / "unrelated").write_text("new")
+            self.assertEqual(hook.installed_ordinary(self.options, "inspect"), self.directory)
+            self.assertEqual(original, marker.stat().st_mtime_ns)
+            old = path.read_bytes()
+            path.write_bytes(b"edited")
+            with self.assertRaisesRegex(ValueError, "confirmation_required"):
+                hook.installed_ordinary(self.options, "inspect")
+            self.assertEqual(renewal.evidence(other, control), before)
+            path.write_bytes(old)
+
+    def test_source_denials(self):
+        path = self.root / "QUALITY.md"
+        path.chmod(0)
+        with self.assertRaises(ValueError):
+            renewal.evidence(self.root, self.mapping)
+        path.unlink()
+        with self.assertRaises(ValueError):
+            renewal.evidence(self.root, self.mapping)
+        outside = self.root.parent / "outside"
+        outside.write_text("rules")
+        path.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            renewal.evidence(self.root, self.mapping)
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaises(ValueError):
+            renewal.evidence(self.root, self.mapping)
+        with self.assertRaisesRegex(ValueError, "invalid_path"):
+            renewal.source_digest(self.root, "../outside")
+
+    def test_metadata_and_identity_are_bound(self):
+        self.install()
+        for key, value in [("freshness", "stale"), ("source_id", "other"),
+                           ("sensitivity", "SECRET"), ("source_revision", "r2")]:
+            mapping = copy.deepcopy(self.mapping)
+            mapping["resources"][0]["provenance"][0][key] = value
+            with self.assertRaisesRegex(ValueError, "invalid_provenance"):
+                renewal.evidence(self.root, mapping)
+        for key in ["revision", "principal", "canonical_scope", "session_id"]:
+            self.assertNotEqual(renewal.evidence(self.root, self.mapping),
+                                renewal.evidence(self.root, dict(self.mapping, **{key: "changed"})))
+        self.mapping["resources"][0]["scope"] = {}
+        write(self.base, dict(mappings=[self.mapping]))
+        with self.assertRaisesRegex(ValueError, "invalid_reference"):
+            self.install()
+
+    def test_registry_drift_and_ambiguous_values(self):
+        self.install()
+        profile = self.registry_data["profiles"][installer.MODEL]["profile"]
+        profile["model_version"] = "v2"
+        write(self.registry, self.registry_data)
+        with self.assertRaisesRegex(ValueError, "wrong_model"):
+            hook.installed_ordinary(self.options, "inspect")
+        profile["lifecycle"] = "inactive"
+        write(self.registry, self.registry_data)
+        with self.assertRaisesRegex(ValueError, "unqualified_model"):
+            self.install()
+        self.registry.write_text('{"aliases": {}, "aliases": {}}')
+        with self.assertRaisesRegex(ValueError, "invalid_registry"):
+            hook.installed_ordinary(self.options, "inspect")
+
+    def test_change_during_probe_cannot_activate(self):
+        installer.check_protocol.side_effect = lambda *a: (self.root / "QUALITY.md").write_text("new")
+        with self.assertRaisesRegex(ValueError, "confirmation_required"):
+            self.install()
+        self.assertFalse((self.directory / "enabled.json").exists())
+
+    def test_change_during_inference_withholds_delivery(self):
+        self.install()
+        def change(*args):
+            (self.root / "QUALITY.md").write_text("changed")
+            return {"canonical_ir": {"version": "1.0", "outcome": {"status": "unsupported"}}}
+        with patch.object(hook, "describe_prompt", side_effect=change) as invoked:
+            result = hook.prompt_context("Inspect rules.")
+            self.assertEqual(result.canonical_ir["outcome"]["reason"], "binding_mismatch")
+            self.assertIsNone(hook.prompt_context("Inspect rules."))
+            invoked.assert_called_once()
+
+    def test_change_during_verification_history_discards_outline_and_task(self):
+        self.install()
+        for path in [*(self.root / p for p in renewal.SOURCES.values()), self.directory / "enabled.json"]:
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                def change(prompt):
+                    path.unlink()
+                    return "verified history"
+                section = hook.delivery_outcome("unsupported", "old_reason")
+                with patch.object(hook, "describe_prompt", return_value={}), \
+                        patch.object(hook, "project_ir", return_value=section), \
+                        patch.object(hook, "render_outline", return_value="old_outline"), \
+                        patch.object(hook, "suggest_verification", side_effect=change), \
+                        patch("builtins.print") as output:
+                    hook.ordinary_prompt("Inspect rules.")
+                value = output.call_args.args[0]
+                self.assertIn("verified history", value)
+                self.assertIn("binding_mismatch", value)
+                self.assertNotIn("old_reason", value)
+                self.assertNotIn("old_outline", value)
+                path.write_bytes(original)
+                path.chmod(0o600)
+
+    def test_only_newly_admitted_content_can_be_reinstalled(self):
+        self.install()
+        path = self.root / "QUALITY.md"
+        path.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "confirmation_required"):
+            self.install()
+        resource = self.mapping["resources"][0]
+        resource["document"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        resource["reference"].update(revision="r2", digest="sha256:" + renewal.digest(resource["document"]))
+        resource["provenance"][0]["source_revision"] = "r2"
+        write(self.base, dict(mappings=[self.mapping]))
+        self.install()
+        self.assertEqual(hook.installed_ordinary(self.options, "inspect"), self.directory)
+        path.write_text("changed again")
+        with self.assertRaisesRegex(ValueError, "confirmation_required"):
+            hook.installed_ordinary(self.options, "inspect")
+        with self.assertRaisesRegex(ValueError, "Disable"):
+            installer._install(vars(hook), [], self.options, self.directory, self.base,
+                               vars(renewal), False, False)
+
+    def test_window_and_project_lock(self):
+        self.assertEqual([renewal.renewal_due(1000000 + n, 1000000)
+                          for n in (432001, 432000, 431999, -1)], [False, True, True, True])
+        with renewal.locked(self.directory), renewal.locked(self.root):
+            with self.assertRaises(BlockingIOError):
+                with renewal.locked(self.directory):
+                    self.fail("overlapping maintenance")
+        with renewal.locked(self.directory):
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main()

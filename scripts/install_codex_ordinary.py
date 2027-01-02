@@ -113,29 +113,41 @@ def check_protocol(hook, binary, args, options, overlay):
                 raise ValueError("cg-prompt protocol check failed (invalid_proof_response)")
 
 
-def install(*, all_ordinary=False, conversation_focus=False):
+def install(*, all_ordinary=False, conversation_focus=False, track_sources=False):
     if not (all_ordinary or conversation_focus):
         raise ValueError("Choose --all-ordinary or --conversation-focus to enable local inference")
     hook = runpy.run_path(str(ROOT / "scripts/codex_gateway_hook.py"))
     _, args, options = hook["launcher"]()
     base = Path(options["--admission"])
     directory = base.parent / "ordinary"
+    checks = runpy.run_path(str(Path(__file__).with_name("profile_renewal.py")))
+    with checks["locked"](directory):
+        _install(hook, args, options, directory, base, checks, conversation_focus, track_sources)
+
+
+def _install(hook, args, options, directory, base, checks, conversation_focus, track_sources):
+    enabled = directory / "enabled.json"
+    if enabled.is_symlink():
+        raise ValueError("Invalid activation marker")
+    if enabled.exists():
+        if not enabled.is_file() or enabled.stat().st_size >= 1048576:
+            raise ValueError("Invalid activation marker")
+        if not track_sources and "source_evidence" in json.loads(enabled.read_bytes()):
+            raise ValueError("Disable the tracked profile before changing enrollment")
     for path in (base, directory, directory / "token", directory / "cg-prompt",
                  directory / "state/registry.json"):
         if path.resolve() != path or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
             raise ValueError("Expected private local installation")
     registry = json.loads((directory / "state/registry.json").read_bytes())
-    entry = registry["profiles"][MODEL]
-    model = entry["profile"]
-    if (registry["aliases"]["semantic-interpreter"] != MODEL or not entry["evidence"]["passed"]
-            or model["lifecycle"] != "active" or model["qualification_status"] != "passed"
-            or model["qualification_suite"] != "ordinary-candidate-v1"):
-        raise ValueError("Qualify and activate the ordinary model first")
+    checks["model_pin"](registry, MODEL)
+    model = registry["profiles"][MODEL]["profile"]
     source = base.read_bytes()
     doc = json.loads(source)
     mapping = hook["select_mapping"](doc, options)
     if "natural_language" in mapping:
         raise ValueError("Use the existing natural_language mapping directly")
+    if track_sources:
+        pin = checks["evidence"](ROOT, mapping)
     mapping["natural_language"] = profile(mapping, source, model, int(time.time()))
     overlay = json.dumps(doc).encode()
     check_protocol(hook, directory / "cg-prompt", args, options, overlay)
@@ -143,6 +155,11 @@ def install(*, all_ordinary=False, conversation_focus=False):
     marker["prompt_scope"] = "all-ordinary"
     if conversation_focus:
         marker["conversation_focus"] = os.urandom(16).hex()
+    if track_sources:
+        checks["validate"](ROOT, directory, mapping, mapping["natural_language"], pin)
+        if base.read_bytes() != source:
+            raise ValueError("Admission changed during validation")
+        marker["source_evidence"] = pin
     write_private(directory / "admission.json", overlay)
     write_private(directory / "enabled.json", json.dumps(marker).encode())
 
@@ -153,6 +170,8 @@ if __name__ == "__main__":
                         help="Send eligible ordinary prompts to local Qwen even without a project name")
     parser.add_argument("--conversation-focus", action="store_true",
                         help="Enable all ordinary prompts and one-turn private artifact focus")
+    parser.add_argument("--track-sources", action="store_true",
+                        help="Require the admitted rules and process files to stay current")
     args = parser.parse_args()
     if not (args.all_ordinary or args.conversation_focus):
         parser.error("choose --all-ordinary or --conversation-focus to enable local inference")
