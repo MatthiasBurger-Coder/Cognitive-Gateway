@@ -7,7 +7,7 @@ use std::{io::Read, path::Path};
 mod ci;
 mod decision;
 #[cfg(target_os = "linux")]
-pub use ci::observe_ci;
+pub use ci::{notify_ci, observe_ci};
 mod repair;
 pub use decision::decision_profile;
 

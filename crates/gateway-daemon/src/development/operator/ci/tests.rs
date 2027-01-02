@@ -10,6 +10,7 @@ fn watch() -> Watch {
         expires_at: 1_704_067_500,
         goal_branch: Some("main".into()),
         automation_actor: 7,
+        local_notification: false,
     }
 }
 
@@ -39,14 +40,78 @@ fn revocation_during_read_prevents_checkpoint_and_subsequent_reads() {
             "cutoff":w.cutoff,"expires_at":w.expires_at,"automation_actor":7}),
     );
     let clock = || Ok(w.cutoff);
-    let result = observe(&path, clock, |_, _| {
+    assert_eq!(
+        observe(&path, true, clock, |_, _| panic!("not enrolled")),
+        Err(SessionError::AuthorityDenied)
+    );
+    let result = observe(&path, false, clock, |_, _| {
         std::fs::remove_file(&path).unwrap();
         Ok(failure())
     });
     assert!(result.is_err());
     assert!(!path.exists());
-    assert!(observe(&path, clock, |_, _| panic!("revoked")).is_err());
+    assert!(observe(&path, false, clock, |_, _| panic!("revoked")).is_err());
     std::fs::remove_file(profile).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn local_notice_rechecks_revocation_then_reconciles_the_original_checkpoint() {
+    let w = watch();
+    let root = std::env::temp_dir().join(format!("cg661-{}", std::process::id()));
+    trusted_file::create_directory(&root).unwrap();
+    let profile = root.join("profile");
+    let path = root.join("watch");
+    let receipt = root.join("ci-11-15-2.receipt");
+    let target = receipt.with_extension("notice");
+    let private = |p: &Path, value: &Value| {
+        trusted_file::create_private(p, &serde_json::to_vec(value).unwrap()).unwrap()
+    };
+    private(&profile, &json!({"database":"","account":7,"verifier_app":ACTIONS_APP,
+        "token":"private-value","curl":"","git":"","checkout":"","workspace":"","assignment":w.assignment}));
+    let policy = json!({"profile":profile,"assignment":w.assignment,"revision":1,"goal_branch":"main",
+        "cutoff":w.cutoff,"expires_at":w.expires_at,"automation_actor":7,"local_notification":true});
+    private(&path, &policy);
+    let fetch = |_: Profile, _: &Assignment| Ok(failure());
+    let clock = || Ok(w.cutoff + 1);
+    let advisory = observe(&path, false, clock, fetch).unwrap();
+    assert_eq!(advisory["decision"], "NOTIFY");
+    assert!(!target.exists());
+    let checkpoint = std::fs::read(&receipt).unwrap();
+    for remove in [false,true] {
+        let calls = std::cell::Cell::new(0);
+        let revoke = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                if remove {
+                    std::fs::remove_file(&path).unwrap();
+                } else {
+                    return Ok(w.expires_at);
+                }
+            }
+            clock()
+        };
+        assert!(observe(&path, true, revoke, fetch).is_err());
+        assert_eq!(calls.get(), 3);
+        assert!(!target.exists());
+    }
+    private(&path, &policy);
+    let first = observe(&path, true, clock, fetch).unwrap();
+    assert_eq!(first["local_notification"], "PUBLISHED");
+    let notice: Value = read_private(&target).unwrap();
+    let saved: Value = serde_json::from_slice(&checkpoint).unwrap();
+    assert_eq!(notice, saved["notice"]);
+    assert_eq!(notice["task_dispatch"], false);
+    assert!(!notice.to_string().contains("private-value"));
+    let replay = observe(&path, true, || Ok(w.cutoff + 2), fetch).unwrap();
+    assert_eq!(replay["local_notification"], "ALREADY_PRESENT");
+    assert_eq!(std::fs::read(&receipt).unwrap(), checkpoint);
+    std::fs::write(&target, b"{").unwrap();
+    assert_eq!(observe(&path, true, clock, fetch), Err(SessionError::OutcomeUnknown));
+    assert_eq!(std::fs::read(&target).unwrap(), b"{");
+    for file in [profile, path, receipt, target] {
+        std::fs::remove_file(file).unwrap();
+    }
     std::fs::remove_dir(root).unwrap();
 }
 
@@ -94,14 +159,15 @@ fn terminal_receipt_survives_reopen_conflicts_and_regression() {
     pending["status"] = json!("in_progress");
     pending["conclusion"] = Value::Null;
     assert_eq!(
-        assess(&w, &pending, now, &path).unwrap()["decision"],
+        assess(&w, &pending, now, &path).unwrap().0["decision"],
         "MONITOR"
     );
-    let report = assess(&w, &failure(), now, &path).unwrap();
+    let (report, notice) = assess(&w, &failure(), now, &path).unwrap();
+    assert!(notice.is_none());
     assert_eq!(report["decision"], "NOTIFY");
     assert_eq!(report["dispatch"], false);
     let bytes = std::fs::read(&path).unwrap();
-    let replay = assess(&watch(), &failure(), now + 1, &path).unwrap();
+    let (replay, _) = assess(&watch(), &failure(), now + 1, &path).unwrap();
     assert_eq!(replay["decision"], "NO_ACTION");
     assert_eq!(replay["reason"], "replay");
     assert!(assess(&w, &pending, now, &path).is_err());
@@ -118,6 +184,7 @@ fn bounded_freshness_and_deterministic_relevance() {
     assert_eq!(timestamp("2024-02-29T00:00:00Z"), Some(1_709_164_800));
     assert!(timestamp("2100-02-29T00:00:00Z").is_none());
     let mut w = watch();
+    w.local_notification = true;
     let now = w.cutoff;
     let root = std::env::temp_dir().join(format!("cg659-goal-{}", std::process::id()));
     trusted_file::create_directory(&root).unwrap();
@@ -135,7 +202,9 @@ fn bounded_freshness_and_deterministic_relevance() {
         w.goal_branch = branch.map(str::to_owned);
         let mut run = failure();
         run["triggering_actor"]["id"] = json!(actor);
-        assert_eq!(assess(&w, &run, now, &path).unwrap()["reason"], reason);
+        let (report, notice) = assess(&w, &run, now, &path).unwrap();
+        assert_eq!(report["reason"], reason);
+        assert!(notice.is_none());
         std::fs::remove_file(&path).unwrap();
     }
     std::fs::remove_dir(root).unwrap();

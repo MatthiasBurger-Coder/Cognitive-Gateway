@@ -3,6 +3,7 @@ use super::*;
 use crate::session_store::now_seconds;
 use serde_json::json;
 use std::io::Write;
+mod notification;
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +15,8 @@ struct Watch {
     expires_at: i64,
     goal_branch: Option<String>,
     automation_actor: u64,
+    #[serde(default)]
+    local_notification: bool,
 }
 
 impl Watch {
@@ -45,19 +48,30 @@ fn branch(s: &str) -> bool {
 
 /// Read a single pinned attempt, recheck admission and persist only a terminal disposition.
 pub fn observe_ci(path: &Path) -> Result<Value> {
-    observe(path, now_seconds, |profile, assignment| {
-        let reader = CurlReader::new(profile.curl, Some(profile.token))
-            .map_err(|_| SessionError::InvalidInput)?;
-        current_run(&reader, assignment)
-    })
+    observe(path, false, now_seconds, fetch_run)
+}
+
+/// Publish only to the enrolled local operator's private directory.
+pub fn notify_ci(path: &Path) -> Result<Value> {
+    observe(path, true, now_seconds, fetch_run)
+}
+
+fn fetch_run(profile: Profile, assignment: &Assignment) -> Result<Value> {
+    let reader = CurlReader::new(profile.curl, Some(profile.token))
+        .map_err(|_| SessionError::InvalidInput)?;
+    current_run(&reader, assignment)
 }
 
 fn observe(
     path: &Path,
+    notify: bool,
     clock: impl Fn() -> Result<i64>,
     fetch: impl FnOnce(Profile, &Assignment) -> Result<Value>,
 ) -> Result<Value> {
     let watch: Watch = read_private(path)?;
+    if notify && !watch.local_notification {
+        return Err(SessionError::AuthorityDenied);
+    }
     let profile = read_profile(&watch.profile)?;
     watch.admit(&profile, clock()?)?;
     let run = fetch(profile, &watch.assignment)?;
@@ -73,7 +87,14 @@ fn observe(
         "ci-{}-{}-{}.receipt",
         task.repository, task.ci_run, task.attempt
     ));
-    assess(&watch, &run, now, &receipt)
+    let (mut report, notice) = assess(&watch, &run, now, &receipt)?;
+    if notify {
+        report["local_notification"] = match notice {
+            Some(message) => json!(notification::publish(path, &watch, &receipt, &message, clock)?),
+            None => json!("NOT_APPLICABLE"),
+        };
+    }
+    Ok(report)
 }
 
 fn current_run(reader: &impl GitHubReader, t: &Assignment) -> Result<Value> {
@@ -123,7 +144,7 @@ fn current_run(reader: &impl GitHubReader, t: &Assignment) -> Result<Value> {
     Ok(run.clone())
 }
 
-fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
+fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<(Value, Option<Value>)> {
     let updated = timestamp(run["updated_at"].as_str().ok_or(STALE)?).ok_or(STALE)?;
     if !(w.cutoff..=now).contains(&updated) {
         return Err(STALE);
@@ -160,9 +181,21 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
     let task = &w.assignment;
     let report = json!({"decision":decision, "reason":reason, "attempt_key":task.key()?,
         "watch_revision":w.revision, "observed_at":now, "dispatch":false});
-    let receipt = json!({"report":report, "assignment":task, "cutoff":w.cutoff,
+    let mut receipt = json!({"report":report, "assignment":task, "cutoff":w.cutoff,
         "expires_at":w.expires_at, "goal_branch":w.goal_branch, "automation_actor":w.automation_actor,
         "actor":actor, "original_actor":original, "head":head, "updated_at":updated, "conclusion":run["conclusion"]});
+    let notice = if w.local_notification {
+        receipt["local_notification"] = json!(true);
+        if decision == "NOTIFY" {
+            let message = notification::message(w, updated, &run["conclusion"])?;
+            receipt["notice"] = message.clone();
+            Some(message)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if terminal {
         let bytes = serde_json::to_vec(&receipt).map_err(|_| SessionError::InvalidInput)?;
         if bytes.len() > 1_048_576 {
@@ -176,14 +209,14 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
                         std::fs::File::open(path.parent().unwrap()).and_then(|dir| dir.sync_all())
                     })
                     .map_err(|_| SessionError::Unavailable)?;
-                return Ok(report);
+                return Ok((report, notice));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err(SessionError::Unavailable),
         }
     } else {
         match trusted_file::open(path, trusted_file::Policy::Private) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((report, None)),
             _ => return Err(STALE),
         }
     }
@@ -193,10 +226,11 @@ fn assess(w: &Watch, run: &Value, now: i64, path: &Path) -> Result<Value> {
     if previous != receipt || !(updated..=now).contains(&observed) {
         return Err(STALE);
     }
-    Ok(
+    Ok((
         json!({"decision":"NO_ACTION","reason":"replay","attempt_key":task.key()?,
         "watch_revision":w.revision,"observed_at":observed,"dispatch":false}),
-    )
+        notice,
+    ))
 }
 
 // GitHub Actions emits whole UTC seconds. Reject offsets and invalid calendar dates.
