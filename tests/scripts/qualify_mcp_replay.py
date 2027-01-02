@@ -121,6 +121,7 @@ def check_spans(request, names, outcome):
             opened.append(row["operation"])
             stack.append(row)
         else:
+            require(stack)
             start = stack.pop()
             require(all(start[k] == row[k] for k in ("operation", "parent", "span")))
             require(type(row["elapsed_us"]) is int and row["elapsed_us"] >= 0)
@@ -134,7 +135,9 @@ def check_spans(request, names, outcome):
 def replay(root):
     args, scope, task, admission, trace = enroll(root, root, "codex")
     frames = fixture(scope, admission)
-    baseline, _ = exchange(args[:args.index("--method-log")], frames)
+    baseline, control = exchange(args[:args.index("--method-log")], frames)
+    require(len(control) == len(baseline) and all(
+        row.get("event") == "local_call_finished" and "span" not in row for row in control))
     replies, logs = exchange(args, frames)
     require(len(replies) == len(baseline) == 9)
     methods = [row for row in logs if "span" in row]
@@ -165,10 +168,12 @@ def replay(root):
     require(len(by_request) == len(groups))
     checks = []
     seen = set()
-    for frame, baseline_reply, reply, delivery in zip(
-            (f for f in frames if "id" in f), baseline, replies, deliveries, strict=True):
+    for frame, baseline_reply, reply, delivery, original in zip(
+            (f for f in frames if "id" in f), baseline, replies, deliveries, control, strict=True):
         correlation = reply["_meta"].pop("cg/correlation_id")
-        baseline_reply["_meta"].pop("cg/correlation_id")
+        require(baseline_reply["_meta"].pop("cg/correlation_id") == original["correlation_id"])
+        require(original["failure_class"] == delivery["failure_class"])
+        require(original["delivery"] == "accepted")
         require(baseline_reply == reply and delivery["correlation_id"] == correlation)
         require(delivery["delivery"] == "accepted")
         require(re.fullmatch(r"cg-[0-9]+-[0-9]+-[1-9][0-9]*", correlation))
