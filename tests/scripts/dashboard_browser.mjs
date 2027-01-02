@@ -76,6 +76,10 @@ async function checkDashboard() {
   await waitFor("document.readyState==='complete' && document.getElementById('key')");
   await evaluate("document.getElementById('key').value="+JSON.stringify(token)+";document.querySelector('form').requestSubmit()");
   if (process.argv.includes("--decision")) return checkDecision();
+  if (process.argv.includes("--impact")) {
+    const {checkImpact}=await import("./dashboard_impact.mjs");
+    return checkImpact({home,evaluate,waitFor,send});
+  }
   await waitFor("document.querySelector('#nav-memory')!==null");
   assert(await evaluate("document.body.innerText.includes('Kein Treffer bestätigt')"));
   if (process.env.CG_TEST_SCREENSHOT) {

@@ -91,7 +91,7 @@ def browser():
         write(home / "access.json", dict(access, views=["impact"], learning_digest=events.digest(study)))
         with running([home]) as server:
             params = dict(port=server.server_port, token=server.token, home=tmp)
-            subprocess.run(["node", str(Path(__file__).with_name("dashboard_impact.mjs"))],
+            subprocess.run(["node", str(Path(__file__).with_name("dashboard_browser.mjs")), "--impact"],
                            input=json.dumps(params), text=True, check=True, timeout=60)
 
 
