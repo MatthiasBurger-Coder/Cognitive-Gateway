@@ -699,9 +699,13 @@ fn wait_for_dispatch(events: &Events, worker: &CallWorker) -> DispatchState {
         // Check completion first, then read the event history one last time.
         let finished = worker.is_finished();
         let expired = Instant::now() >= until;
-        if events.0.lock().unwrap().iter().any(|e| {
-            e.kind == EventKind::Sent && e.correlation == correlation
-        }) {
+        if events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == EventKind::Sent && e.correlation == correlation)
+        {
             return DispatchState::Sent;
         }
         if finished {
@@ -783,17 +787,26 @@ fn cancellation_timeout_backpressure_disable_and_effect_uncertainty() {
         };
         let state = wait_for_dispatch(&events, &thread);
         let probes = (state == DispatchState::Sent).then(|| {
-            (host.session_state().is_err(), host.invoke(&request()).err().map(|f| f.code))
+            (
+                host.session_state().is_err(),
+                host.invoke(&request()).err().map(|f| f.code),
+            )
         });
         if cancel || state == DispatchState::Watchdog {
             context.cancel();
         }
         let failure = collect_failure(thread, &state);
         assert_eq!(
-            state, DispatchState::Sent,
-            "cancel={cancel}, result={:?}, effect={:?}", failure.code, failure.effect
+            state,
+            DispatchState::Sent,
+            "cancel={cancel}, result={:?}, effect={:?}",
+            failure.code,
+            failure.effect
         );
-        assert_eq!(probes, Some((true, Some(ConnectorFailureCode::Backpressure))));
+        assert_eq!(
+            probes,
+            Some((true, Some(ConnectorFailureCode::Backpressure)))
+        );
         assert_eq!(
             failure.code,
             if cancel {
@@ -825,7 +838,12 @@ fn cancellation_timeout_backpressure_disable_and_effect_uncertainty() {
     let state = wait_for_dispatch(&events, &thread);
     let disabled = host.lifecycle(&target(), ConnectorLifecycleCommand::Disable);
     let failure = collect_failure(thread, &state);
-    assert_eq!(state, DispatchState::Sent, "disable result={:?}", failure.code);
+    assert_eq!(
+        state,
+        DispatchState::Sent,
+        "disable result={:?}",
+        failure.code
+    );
     assert_eq!(disabled.unwrap(), ConnectorLifecycleState::Disabled);
     assert_eq!(failure.code, ConnectorFailureCode::Cancelled);
 }
