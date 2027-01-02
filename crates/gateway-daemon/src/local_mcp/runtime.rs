@@ -182,22 +182,23 @@ impl Server {
             }
             response["error"]["data"]["correlation_id"] = json!(correlation);
         }
-        let (bytes, class, replacement) = match bounded_json(&response, self.limits.outbound_bytes() - 1) {
-            Ok(bytes) => (bytes, failure_class(&response), None),
-            Err(_) => {
-                self.metrics.rejected += 1;
-                let mut fallback =
-                    diagnostic(response["id"].clone(), "CG_LIMIT_EXCEEDED", correlation);
-                let bytes = match bounded_json(&fallback, self.limits.outbound_bytes() - 1) {
-                    Ok(bytes) => bytes,
-                    Err(_) => {
-                        fallback["id"] = Value::Null;
-                        bounded_json(&fallback, self.limits.outbound_bytes() - 1)?
-                    }
-                };
-                (bytes, FailureClass::Runtime, Some(fallback))
-            }
-        };
+        let (bytes, class, replacement) =
+            match bounded_json(&response, self.limits.outbound_bytes() - 1) {
+                Ok(bytes) => (bytes, failure_class(&response), None),
+                Err(_) => {
+                    self.metrics.rejected += 1;
+                    let mut fallback =
+                        diagnostic(response["id"].clone(), "CG_LIMIT_EXCEEDED", correlation);
+                    let bytes = match bounded_json(&fallback, self.limits.outbound_bytes() - 1) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            fallback["id"] = Value::Null;
+                            bounded_json(&fallback, self.limits.outbound_bytes() - 1)?
+                        }
+                    };
+                    (bytes, FailureClass::Runtime, Some(fallback))
+                }
+            };
         let delivery = transport.send(bytes, timeout);
         let class = if delivery.is_err() {
             FailureClass::Transport

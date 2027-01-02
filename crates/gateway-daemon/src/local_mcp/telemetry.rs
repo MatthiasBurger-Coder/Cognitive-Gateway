@@ -70,16 +70,36 @@ fn approved_code(response: &Value) -> Option<&'static str> {
     };
     use FacadeError::*;
     [
-        PolicyDenied, ConsentRequired, EvidenceRequired, ScopeDenied, SensitivityDenied,
-        Cancelled, Timeout, LimitExceeded, Internal, InvalidInput, UnsupportedVersion,
-        UnsupportedCapability, ReferenceUnavailable, StaleRevision, ProcessBlocked,
-        DuplicateCommand, InvalidSessionState, OutcomeUnknown,
+        PolicyDenied,
+        ConsentRequired,
+        EvidenceRequired,
+        ScopeDenied,
+        SensitivityDenied,
+        Cancelled,
+        Timeout,
+        LimitExceeded,
+        Internal,
+        InvalidInput,
+        UnsupportedVersion,
+        UnsupportedCapability,
+        ReferenceUnavailable,
+        StaleRevision,
+        ProcessBlocked,
+        DuplicateCommand,
+        InvalidSessionState,
+        OutcomeUnknown,
     ]
     .into_iter()
     .map(FacadeError::code)
     .chain([
-        "CONNECTOR_RATE_LIMITED", "CG_OVERLOADED", "CG_PARSE_ERROR", "CG_INVALID_REQUEST",
-        "CG_UNKNOWN_METHOD", "CG_INVALID_PARAMS", "CG_SESSION_UNAVAILABLE", "CG_UNKNOWN_OPERATION",
+        "CONNECTOR_RATE_LIMITED",
+        "CG_OVERLOADED",
+        "CG_PARSE_ERROR",
+        "CG_INVALID_REQUEST",
+        "CG_UNKNOWN_METHOD",
+        "CG_INVALID_PARAMS",
+        "CG_SESSION_UNAVAILABLE",
+        "CG_UNKNOWN_OPERATION",
     ])
     .find(|&code| code == raw)
 }
@@ -95,11 +115,17 @@ impl Diagnostic {
         if !host_id(correlation) {
             return None;
         }
-        let code = failure.map(TransportError::code).or_else(|| approved_code(response));
+        let code = failure
+            .map(TransportError::code)
+            .or_else(|| approved_code(response));
         let severity = match class {
             FailureClass::None => Severity::Info,
-            FailureClass::Validation | FailureClass::Policy | FailureClass::Runtime => Severity::Warning,
-            FailureClass::Application if code == Some("CONNECTOR_RATE_LIMITED") => Severity::Warning,
+            FailureClass::Validation | FailureClass::Policy | FailureClass::Runtime => {
+                Severity::Warning
+            }
+            FailureClass::Application if code == Some("CONNECTOR_RATE_LIMITED") => {
+                Severity::Warning
+            }
             FailureClass::Application | FailureClass::Transport => Severity::Error,
         };
         Some(Self {
@@ -108,7 +134,11 @@ impl Diagnostic {
             diagnostic_code: code,
             legacy: Legacy::LocalCallFinished {
                 correlation_id: correlation.to_owned(),
-                delivery: if failure.is_none() { Delivery::Accepted } else { Delivery::Unknown },
+                delivery: if failure.is_none() {
+                    Delivery::Accepted
+                } else {
+                    Delivery::Unknown
+                },
                 failure_class: class,
                 elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
             },
@@ -139,8 +169,14 @@ mod tests {
     use serde_json::json;
 
     fn project(response: Value) -> Value {
-        let diagnostic = Diagnostic::finished("cg-10-20-30", failure_class(&response), None,
-            Duration::from_millis(5), &response).unwrap();
+        let diagnostic = Diagnostic::finished(
+            "cg-10-20-30",
+            failure_class(&response),
+            None,
+            Duration::from_millis(5),
+            &response,
+        )
+        .unwrap();
         serde_json::to_value(diagnostic).unwrap()
     }
 
@@ -154,9 +190,12 @@ mod tests {
             ("CG_INVALID_PARAMS", "validation", "warning"),
         ] {
             let event = project(json!({"error":{"data":{"code":code},"message":"PRIVATE"}}));
-            assert_eq!(event,json!({"schema_version":1,"severity":severity,"diagnostic_code":code,
+            assert_eq!(
+                event,
+                json!({"schema_version":1,"severity":severity,"diagnostic_code":code,
                 "event":"local_call_finished","correlation_id":"cg-10-20-30",
-                "failure_class":class,"elapsed_ms":5,"delivery":"accepted"}));
+                "failure_class":class,"elapsed_ms":5,"delivery":"accepted"})
+            );
         }
         let limited = project(json!({"result":{"structuredContent":{"diagnostics":[
             {"code":"CONNECTOR_RATE_LIMITED","reason":"PRIVATE"}]}}}));
@@ -173,18 +212,41 @@ mod tests {
     #[test]
     fn stderr_preserves_exact_fields_and_delivery_uncertainty() {
         let response = json!({"error":{"data":{"code":"CG_TIMEOUT"}}});
-        let diagnostic = Diagnostic::finished("cg-1-2-3-busy-4", FailureClass::Transport,
-            Some(TransportError::Io), Duration::ZERO, &response).unwrap();
+        let diagnostic = Diagnostic::finished(
+            "cg-1-2-3-busy-4",
+            FailureClass::Transport,
+            Some(TransportError::Io),
+            Duration::ZERO,
+            &response,
+        )
+        .unwrap();
         let stderr: Value = serde_json::from_slice(&diagnostic.stderr().unwrap()).unwrap();
-        assert_eq!(stderr,json!({"event":"local_call_finished","correlation_id":"cg-1-2-3-busy-4",
-            "failure_class":"transport","elapsed_ms":0,"delivery":"unknown"}));
-        assert_eq!(serde_json::to_value(diagnostic).unwrap()["diagnostic_code"], "CG_TRANSPORT_IO");
+        assert_eq!(
+            stderr,
+            json!({"event":"local_call_finished","correlation_id":"cg-1-2-3-busy-4",
+            "failure_class":"transport","elapsed_ms":0,"delivery":"unknown"})
+        );
+        assert_eq!(
+            serde_json::to_value(diagnostic).unwrap()["diagnostic_code"],
+            "CG_TRANSPORT_IO"
+        );
         let closed = Diagnostic::closed(TransportError::Timeout);
-        assert_eq!(serde_json::from_slice::<Value>(&closed.stderr().unwrap()).unwrap(),
-            json!({"event":"local_transport_closed","code":"CG_TRANSPORT_TIMEOUT","failure_class":"transport"}));
-        for raw in ["PRIVATE", "cg-1-2-3-extra", "cg--2-3", "cg-1-2-3-busy-4-5",
-            "cg-1-2-3\n", &"1".repeat(105)] {
-            assert!(Diagnostic::finished(raw, FailureClass::None, None, Duration::ZERO, &response).is_none());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&closed.stderr().unwrap()).unwrap(),
+            json!({"event":"local_transport_closed","code":"CG_TRANSPORT_TIMEOUT","failure_class":"transport"})
+        );
+        for raw in [
+            "PRIVATE",
+            "cg-1-2-3-extra",
+            "cg--2-3",
+            "cg-1-2-3-busy-4-5",
+            "cg-1-2-3\n",
+            &"1".repeat(105),
+        ] {
+            assert!(
+                Diagnostic::finished(raw, FailureClass::None, None, Duration::ZERO, &response)
+                    .is_none()
+            );
         }
     }
 }
