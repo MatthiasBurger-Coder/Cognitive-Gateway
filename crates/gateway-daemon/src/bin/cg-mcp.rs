@@ -51,7 +51,9 @@ fn main() {
     }
     let mut format = DiagnosticFormat::Legacy;
     if let Some(pair) = args
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .position(|p| p[0] == "--diagnostic-format")
     {
         let index = pair * 2;
