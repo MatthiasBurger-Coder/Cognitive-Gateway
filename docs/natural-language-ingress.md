@@ -137,9 +137,69 @@ tracked projection. Ordinary interaction remains available. Review the
 changed file separately, have the admission owner confirm the new revision
 and update the source reference and provenance, then rerun the installer
 with the same options. A locally computed hash cannot grant approval.
-Timestamp-only changes do not require new evidence. To opt out remove
-`ordinary/enabled.json` while the installer is stopped. This option does
-not schedule renewal, regenerate inspection profiles or grant permissions.
+Timestamp-only changes do not require new evidence. A tracked installation
+creates a private `ordinary/enabled.json` enrollment and a separate
+`active-<enrollment>.json` marker. Existing installations without this
+identifier require one reviewed opt-in before scheduling. Each marker pins
+the exact admission and a complete `overlay-<sha256>.json`. A prompt that
+crosses an activation must start a fresh turn.
+
+#### Optional Linux user service
+
+Use a separate user unit per explicitly enrolled, trusted, operator-maintained
+checkout. Review the script and protect the checkout from untrusted changes.
+Save this example as `~/.config/systemd/user/cg-ordinary-pilot.service`,
+substituting the absolute repository path. The unit runs in the user manager
+from its startup, normally the first login. With lingering enabled, the user
+manager may start earlier and outlive a login.
+
+```ini
+[Unit]
+Description=Check the enrolled ordinary profile
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /absolute/project/scripts/install_codex_ordinary.py --maintain
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now cg-ordinary-pilot.service
+journalctl --user -u cg-ordinary-pilot.service
+```
+
+The service checks at startup and hourly. With at most 432000 seconds
+remaining, including after downtime, it verifies the same binding, approved
+source bytes, capture shape, qualified registry, local service readiness and
+both protocol probes before publishing a new 30-day capture. The service
+never runs inference or installs inspection grants. Expired captures cannot
+deliver a task. A disabled project stays disabled across restarts.
+
+Read the local journal for the project, failure reason, delivery status and
+action. The private `maintenance.json` records an incident. The first
+transient failure schedules retries at one, five and fifteen minutes from
+that failure. Missed slots coalesce, and a restart keeps the deadlines.
+A new reason gets a new warning. Missing approval requires operator review.
+After repair wait for the next check or reinstall with the reviewed inputs.
+A successful check clears the incident.
+
+To stop automatic checks use
+`systemctl --user disable --now cg-ordinary-pilot.service`. To stop delivery
+also remove `ordinary/enabled.json` with the manual installer stopped. A
+worker cannot recreate that file. To roll back a renewal, stop the service,
+verify the same enrollment, unexpired previous capture, unchanged admission,
+sources and qualified pins, then atomically replace the active JSON marker
+with its sibling `active-<enrollment>.previous` on the same filesystem.
+Keep files private (mode 0600) and the profile directory mode 0700. The hook
+rechecks validity before use. If any binding changed, leave delivery off and
+repeat the reviewed installation. Keep old overlays until all in-flight turns
+and rollback needs are resolved.
 
 ### Independent interpretation and session authority
 
