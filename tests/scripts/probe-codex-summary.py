@@ -1,5 +1,6 @@
 """Exercise visible summary independently of the Codex loopback model input."""
 import hashlib
+import io
 from http.server import HTTPServer
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 fixture = runpy.run_path(str(Path(__file__).with_name("probe-inspection-denial.py")))
 require = fixture["require"]
@@ -42,52 +44,117 @@ def ordinary_fixture(work, admission):
     return directory
 
 
-def probe(binary, work, home, server):
+PROMPT = "Record this fixture message."
+
+
+class Receiver(fixture["Receiver"]):
+    """Retry one real transport failure or continue an empty local MCP inventory."""
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        data = json.loads(raw)
+        items = data["input"]
+        # Exclude automatic thread titles from the user-turn observations.
+        if any(tool.get("name") == "exec_command" for tool in data.get("tools", [])):
+            self.server.turns.append(items)
+            if len(self.server.turns) == 1:
+                if self.server.scenario == "retry":
+                    self.send_error(503)
+                    return
+                if self.server.scenario == "continuation":
+                    call = dict(type="function_call", id="fc_fixture", call_id="call_fixture",
+                                name="list_mcp_resources", arguments="{}")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for event in (
+                        dict(type="response.created", response=dict(id="resp_tool")),
+                        dict(type="response.output_item.done", output_index=0, item=call),
+                        dict(type="response.completed", response=dict(id="resp_tool", output=[call])),
+                    ):
+                        self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                    return
+        self.rfile = io.BytesIO(raw)
+        super().do_POST()
+
+
+def terminal(binary, work, home, env, server):
+    session = home / "session"
+    session.mkdir(mode=0o700)
+    env.update(SCREENDIR=str(session), LANG="C.UTF-8")
+
+    def screen(*args):
+        subprocess.run(["screen", *args], cwd=work, env=env, check=True, timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    screen("-dmS", "summary", "-c", "/dev/null", binary, "--no-daemon", "--no-alt-screen",
+           "--sandbox", "read-only", PROMPT)
+    try:
+        until = time.monotonic() + 12
+        dump = home / "screen"
+        while time.monotonic() < until:
+            time.sleep(0.25)
+            screen("-S", "summary", "-X", "hardcopy", str(dump))
+            time.sleep(0.1)
+            if dump.exists():
+                view = dump.read_text(errors="replace")
+                if server.turns and "Recorded." in view:
+                    return view
+        raise AssertionError("terminal completion missing")
+    finally:
+        screen("-S", "summary", "-X", "quit")
+
+
+def probe(binary, work, home, server, case):
     env = fixture["environment"](home)
     version = subprocess.check_output([binary, "--version"], env=env, cwd=home, text=True).strip()
     require(version == "codex-cli 0.180.0", "client version")
     admission = fixture["configure"](work, home, binary, env, server.server_port)
     directory = ordinary_fixture(work, admission)
     server.requests, server.home, server.case = [], home, "thread"
-    prompt = "Record this fixture message."
-    expected_calls = 0
-    for case in ("visible", "disabled", "foreign"):
-        server.requests.clear()
-        if case == "foreign":
-            admission.write_text(admission.read_text() + " ")
-        else:
-            expected_calls += 1
-        reply = subprocess.run([binary, "exec", "--ephemeral", "--sandbox", "read-only", "-"],
-                               cwd=work, env=dict(env, CG_CODEX_SUMMARY="0" if case == "disabled" else "1"),
-                               input=prompt, text=True, capture_output=True, timeout=30)
-        require(reply.returncode == 0 and len(server.requests) == 1, "ordinary delivery")
-        items = server.requests[0][1]
-        visible = (reply.stderr + reply.stdout).count(NOTICE)
-        calls = (directory / "calls").read_text().count("x")
-        print(version, case, "notice", visible, "worker calls", calls,
-              "context", "service_unavailable" in json.dumps(items))
-        require(calls == expected_calls, "unexpected worker count")
-        require(visible == int(case == "visible"), "unexpected visible notice count")
-        require(NOTICE not in json.dumps(items), "notice leaked into context")
+    server.turns, server.scenario = [], case
+    if case == "foreign":
+        base = json.loads(admission.read_bytes())
+        base["mappings"][0]["scope"]["workspace_id"] = "elsewhere"
+        admission.write_text(json.dumps(base))
+    if case == "disabled":
+        env["CG_CODEX_SUMMARY"] = "0"
+    if case == "retry":
+        settings = home / "config.toml"
+        settings.write_text(settings.read_text().replace("request_max_retries=0", "request_max_retries=1"))
+    view = terminal(binary, work, home, env, server)
+    visible = view.count(NOTICE)
+    log = directory / "calls"
+    calls = log.read_text().count("x") if log.exists() else 0
+    print(version, case, "notice", visible, "worker calls", calls, "turn requests", len(server.turns))
+    require(calls == int(case != "foreign"), "unexpected worker count")
+    require(visible == view.count("CG |") == int(case not in ("disabled", "foreign")),
+            "unexpected visible notice count")
+    require(len(server.turns) == (2 if case in ("retry", "continuation") else 1), "request count")
+    if case == "continuation":
+        require(any(i.get("type") == "function_call_output" and i.get("call_id") == "call_fixture"
+                    for i in server.turns[-1]), "missing tool continuation")
+    for items in server.turns:
+        require("CG |" not in json.dumps(items), "notice leaked into context")
         require(("service_unavailable" in json.dumps(items)) == (case != "foreign"), "context")
-        require(sum(i.get("role") == "user" and prompt in json.dumps(i) for i in items) == 1,
+        require(sum(i.get("role") == "user" and PROMPT in json.dumps(i) for i in items) == 1,
                 "original prompt")
 
 
 def main():
     require({name for _, name in socket.if_nameindex()} == {"lo"}, "loopback only")
-    with tempfile.TemporaryDirectory(dir=Path.home()) as tmp, HTTPServer(
-            ("127.0.0.1", 0), fixture["Receiver"]) as server:
-        home, work = Path(tmp) / "home", Path(tmp) / "work"
-        home.mkdir(mode=0o700)
-        work.mkdir(mode=0o700)
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
-        thread.start()
-        try:
-            probe(Path(sys.argv[1]).resolve(strict=True), work, home, server)
-        finally:
-            server.shutdown()
-            thread.join()
+    for case in ("visible", "disabled", "foreign", "retry", "continuation"):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp, HTTPServer(
+                ("127.0.0.1", 0), Receiver) as server:
+            home, work = Path(tmp) / "home", Path(tmp) / "work"
+            home.mkdir(mode=0o700)
+            work.mkdir(mode=0o700)
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+            thread.start()
+            try:
+                probe(Path(sys.argv[1]).resolve(strict=True), work, home, server, case)
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":
