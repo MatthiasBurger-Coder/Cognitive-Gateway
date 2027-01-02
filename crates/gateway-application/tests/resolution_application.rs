@@ -21,6 +21,9 @@ fn rules() -> CompositionRules {
     r
 }
 fn catalog(input: &ResolutionSnapshotInput) -> DefinitionCatalog {
+    catalog_with_skills(input, &["good"])
+}
+fn catalog_with_skills(input: &ResolutionSnapshotInput, skills: &[&str]) -> DefinitionCatalog {
     DefinitionCatalog::new(
         input
             .registry
@@ -39,7 +42,7 @@ fn catalog(input: &ResolutionSnapshotInput) -> DefinitionCatalog {
                 WorkflowId::new("synthetic-workflow").unwrap(),
                 "explicit fixture mapping",
                 AgentId::new("alpha").unwrap(),
-                [SkillId::new("good").unwrap()],
+                skills.iter().map(|id| SkillId::new(*id).unwrap()),
                 PolicyId::new("fixture-policy").unwrap(),
             )
             .unwrap(),
@@ -581,16 +584,12 @@ fn paused_and_noop_work_never_becomes_an_execution_context() {
     assert!(resolved.report.alternatives[0][0].binding.is_none());
 }
 
-#[test]
-fn intrinsic_constraint_without_v1_mapping_is_not_silently_discarded() {
+fn with_constraints(change: impl Fn(&mut Vec<serde_json::Value>)) -> ResolutionSnapshotInput {
     let mut fixture = input();
     let edit = |text: String| {
         let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
         for capability in value["provided_capabilities"].as_array_mut().unwrap() {
-            capability["constraints"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("special-restriction"));
+            change(capability["constraints"].as_array_mut().unwrap());
         }
         value.to_string()
     };
@@ -608,6 +607,12 @@ fn intrinsic_constraint_without_v1_mapping_is_not_silently_discarded() {
         .collect::<Vec<_>>();
     fixture.registry = gateway_registry::Registry::from_documents(agents, skills).unwrap();
     fixture.index = fixture.registry.capability_index().unwrap();
+    fixture
+}
+
+#[test]
+fn intrinsic_constraint_without_v1_mapping_is_not_silently_discarded() {
+    let fixture = with_constraints(|constraints| constraints.push(json!("special-restriction")));
     let mut r = rules();
     r.applicability.semantics.insert(
         "special-restriction".into(),
@@ -730,4 +735,111 @@ fn task_composition_requires_current_catalog_output_and_external_evidence() {
     )));
     assert!(gaps.contains(&StaleBasis));
     assert_eq!(resolved.snapshot.input().instance, input.instance);
+}
+
+fn inspect_minimality(
+    input: &ResolutionSnapshotInput,
+    mut rules: CompositionRules,
+    skills: &[&str],
+    approvals: &[&str],
+) -> Result<TaskComposition, Vec<TaskCompositionGap>> {
+    let app = DeclarativeResolutionApplication;
+    let step = input.plan.steps()[0].id();
+    rules.processes.output_evidence.insert(
+        step.clone(),
+        BTreeSet::from([gateway_process::EvidenceTypeId::new("report").unwrap()]),
+    );
+    let resolved = app.resolve_plan(input, &rules).unwrap();
+    assert_eq!(resolved.report.outcome, ResolutionOutcome::Resolved);
+    let pin = app.inspect_resolution(&resolved).unwrap();
+    let catalog = catalog_with_skills(input, skills);
+    let mapping = mapping(&resolved);
+    let mut policy = policy(&resolved);
+    let context = context(OperatingMode::Hardening, skills, approvals);
+    policy.approved_capabilities = context.approved_capability_ids().iter().cloned().collect();
+    // Isolate the additional task check from the general v1 projection guards.
+    assert_eq!(
+        project(&resolved, &catalog, Some(&mapping), Some(&context), Some(&policy)).status,
+        ProjectionStatus::CompatibleV1Shape
+    );
+    app.inspect_task_composition(
+        input,
+        &pin,
+        &rules,
+        ProjectionInputs {
+            step,
+            mapping: Some(&mapping),
+            catalog: &catalog,
+            context: Some(&context),
+            policy: Some(&policy),
+        },
+    )
+    .unwrap()
+    .composition
+}
+
+#[test]
+fn task_composition_refuses_excess_approvals_even_when_context_and_policy_agree() {
+    // The usual read-only fixture rejects extra approvals in the earlier projection.
+    let input = with_constraints(Vec::clear);
+    let result = inspect_minimality(
+        &input,
+        rules(),
+        &["good"],
+        &["architecture.dependency-analysis", "nested"],
+    );
+    assert_eq!(result, Err(vec![TaskCompositionGap::ExcessApprovals]));
+}
+
+#[test]
+fn task_composition_refuses_a_selected_optional_skill() {
+    let input = input();
+    let mut rules = rules();
+    let mut skills = composition::skill_rules();
+    skills.roots.insert(SkillId::new("nested-provider").unwrap(), RequirementCardinality::Optional);
+    rules.skills.insert(input.plan.steps()[0].id().clone(), skills);
+    let result = inspect_minimality(
+        &input,
+        rules,
+        &["good", "nested-provider"],
+        &["architecture.dependency-analysis"],
+    );
+    assert_eq!(result, Err(vec![TaskCompositionGap::OptionalWork]));
+}
+
+#[test]
+fn task_composition_uses_group_cardinality_for_selected_alternatives() {
+    let mut input = input();
+    let original = &input.plan.capability_requirements()[0];
+    let other = CapabilityRequirement::new(
+        CapabilityRequirementId::new("other").unwrap(),
+        CapabilityId::new("nested").unwrap(),
+        RequirementCardinality::Mandatory,
+        original.originating_delta_item().clone(),
+        "alternative outside the process activity",
+    )
+    .unwrap();
+    let members = vec![original.id().clone(), other.id().clone()];
+    let step = input.plan.steps()[0].clone().with_capability_requirements(members.clone()).unwrap();
+    input.alternatives.push(RequirementAlternatives {
+        step: step.id().clone(),
+        members: members.into_iter().collect(),
+        cardinality: RequirementCardinality::Mandatory,
+    });
+    input.plan = Plan::new(
+        input.plan.id().clone(),
+        input.desired.id().clone(),
+        input.delta.id().clone(),
+        vec![original.clone(), other],
+        vec![step],
+    ).unwrap();
+    let inspect = |current: &ResolutionSnapshotInput| inspect_minimality(
+        current,
+        rules(),
+        &["good"],
+        &["architecture.dependency-analysis"],
+    );
+    assert!(inspect(&input).is_ok());
+    input.alternatives[0].cardinality = RequirementCardinality::Optional;
+    assert_eq!(inspect(&input), Err(vec![TaskCompositionGap::OptionalWork]));
 }
