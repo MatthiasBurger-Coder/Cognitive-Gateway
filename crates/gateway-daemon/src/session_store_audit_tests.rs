@@ -418,7 +418,12 @@ fn empty_audit_collection_preserves_legacy_journal_wire() {
 }
 
 mod activity {
-    use super::*;
+    use super::{
+        CapabilityClass, CapabilityDefinition, CapabilityId, ClientOwnerId, CurrentAuthorityPort,
+        ExecutionProfile, OperatingMode, OwnerBinding, PlanStepId, PolicyDefinition, PolicyId,
+        PostgresSessionStore, RecordRef, RequestedExecution, ResolvedStepPolicyInput, Revision,
+        SessionError, SessionId, SessionJournalPort, owner,
+    };
     use crate::operator::{self, Failure, activity as api};
     use gateway_policy::{Approval, PolicyAuthority, ProcessReadiness, StepFacts};
     use serde_json::json;

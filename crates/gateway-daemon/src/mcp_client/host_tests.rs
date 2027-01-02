@@ -719,7 +719,12 @@ fn tool_schema_does_not_release_metadata_revoked_inside_mapping() {
 
 mod operator_api {
     use super::{Deny, DiscoveryAdmission, HostConfig, configuration};
-    use crate::{mcp_client::McpConnectorHost, operator::*};
+    use crate::{
+        mcp_client::McpConnectorHost,
+        operator::{
+            Authority, Binding, Failure, HEALTH_READ, HealthPolicy, LIMITS_READ, Request, handle,
+        },
+    };
     use gateway_application::connectors::{
         ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget,
     };

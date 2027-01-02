@@ -34,8 +34,8 @@ function activityResponse(pathname,respond) {
   const row={recorded_at_ms:now*1000-1,revision:"40",operation:"effect",stage:"pre_effect",decision:"denied"};
   const body={source:"session_policy_audit",revision:"42",observed_at:now,expires_at:now+15,
     partial:kind==="partial",events:[row]};
-  if (kind==="partial") body.events=Array(50).fill(row);
-  if (kind==="over") body.events=Array(51).fill(row);
+  if (kind==="partial") body.events=new Array(50).fill(row);
+  if (kind==="over") body.events=new Array(51).fill(row);
   if (kind==="empty") body.events=[];
   if (kind==="payload") row.secret="PRIVATE_CANARY";
   if (kind==="wrong") row.decision="allowed";
