@@ -116,6 +116,11 @@ def probe(binary, work, home, server, case):
         base = json.loads(admission.read_bytes())
         base["mappings"][0]["scope"]["workspace_id"] = "elsewhere"
         admission.write_text(json.dumps(base))
+    if case == "restricted":
+        marker = directory / "enabled.json"
+        policy = json.loads(marker.read_bytes())
+        del policy["prompt_scope"]
+        marker.write_text(json.dumps(policy))
     if case == "disabled":
         env["CG_CODEX_SUMMARY"] = "0"
     if case == "retry":
@@ -126,8 +131,9 @@ def probe(binary, work, home, server, case):
     log = directory / "calls"
     calls = log.read_text().count("x") if log.exists() else 0
     print(version, case, "notice", visible, "worker calls", calls, "turn requests", len(server.turns))
-    require(calls == int(case != "foreign"), "unexpected worker count")
-    require(visible == view.count("CG |") == int(case not in ("disabled", "foreign")),
+    enrolled = case not in ("foreign", "restricted")
+    require(calls == int(enrolled), "unexpected worker count")
+    require(visible == view.count("CG |") == int(enrolled and case != "disabled"),
             "unexpected visible notice count")
     require(len(server.turns) == (2 if case in ("retry", "continuation") else 1), "request count")
     if case == "continuation":
@@ -135,14 +141,15 @@ def probe(binary, work, home, server, case):
                     for i in server.turns[-1]), "missing tool continuation")
     for items in server.turns:
         require("CG |" not in json.dumps(items), "notice leaked into context")
-        require(("service_unavailable" in json.dumps(items)) == (case != "foreign"), "context")
-        require(sum(i.get("role") == "user" and PROMPT in json.dumps(i) for i in items) == 1,
+        require(("service_unavailable" in json.dumps(items)) == enrolled, "context")
+        require(sum(part.get("text") == PROMPT for item in items if item.get("role") == "user"
+                    for part in item["content"]) == 1,
                 "original prompt")
 
 
 def main():
     require({name for _, name in socket.if_nameindex()} == {"lo"}, "loopback only")
-    for case in ("visible", "disabled", "foreign", "retry", "continuation"):
+    for case in ("visible", "disabled", "foreign", "restricted", "retry", "continuation"):
         with tempfile.TemporaryDirectory(dir=Path.home()) as tmp, HTTPServer(
                 ("127.0.0.1", 0), Receiver) as server:
             home, work = Path(tmp) / "home", Path(tmp) / "work"
