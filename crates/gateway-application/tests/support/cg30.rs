@@ -234,7 +234,11 @@ fn ranked_case(case: RankedCase) {
             _: &StrategyPolicy,
         ) -> Result<ReplayMeasurements, PatternError> {
             Ok(if row.trace.as_str() == "trace-second" {
-                ReplayMeasurements { cost: Some(0), latency_ms: Some(8), recurrence: Some(false) }
+                ReplayMeasurements {
+                    cost: Some(0),
+                    latency_ms: Some(8),
+                    recurrence: Some(false),
+                }
             } else {
                 ReplayMeasurements::default()
             })
@@ -304,8 +308,8 @@ fn ranked_case(case: RankedCase) {
             .collect(),
     };
     if matches!(case, RankedCase::Replay) {
-        use gateway_application::evaluation::{ExportError, export_snapshot};
         use StrategyReplayError::*;
+        use gateway_application::evaluation::{ExportError, export_snapshot};
         let scope = template.fingerprint().scope();
         let snapshot = export_snapshot(&memory, scope, history.at, "fixture-revision").unwrap();
         let first = promotion::id("first");
@@ -329,40 +333,79 @@ fn ranked_case(case: RankedCase) {
         assert_eq!(report.source_revision, "fixture-revision");
         assert_eq!(report.baseline_version, "static/v1");
         assert_eq!(report.candidate_version, "paired-success/v1");
-        assert_eq!(report.baseline.selection.selected, ReasoningStrategy::MultiPass);
-        assert_eq!(report.candidate.selection.selected, ReasoningStrategy::Direct);
+        assert_eq!(
+            report.baseline.selection.selected,
+            ReasoningStrategy::MultiPass
+        );
+        assert_eq!(
+            report.candidate.selection.selected,
+            ReasoningStrategy::Direct
+        );
         assert_eq!(report.restored, pin.baseline);
         assert_eq!(report.baseline, report.restored);
         assert_eq!(
-            session.plan_ranked(&adapter, &evidence, &policy, &history).unwrap(),
+            session
+                .plan_ranked(&adapter, &evidence, &policy, &history)
+                .unwrap(),
             (report.candidate, report.comparison)
         );
-        assert_eq!(report.observations[&first], (OutcomeClass::Failure, ReplayMeasurements::default()));
-        assert_eq!(report.observations[&second], (OutcomeClass::Success,
-            ReplayMeasurements { cost: Some(0), latency_ms: Some(8), recurrence: Some(false) }));
+        assert_eq!(
+            report.observations[&first],
+            (OutcomeClass::Failure, ReplayMeasurements::default())
+        );
+        assert_eq!(
+            report.observations[&second],
+            (
+                OutcomeClass::Success,
+                ReplayMeasurements {
+                    cost: Some(0),
+                    latency_ms: Some(8),
+                    recurrence: Some(false)
+                }
+            )
+        );
         traces.2.set(FeedbackFault::MissingEvidence);
-        assert_eq!(replay(&history, &pin), Err(Feedback(PatternError::InvalidExecution)));
+        assert_eq!(
+            replay(&history, &pin),
+            Err(Feedback(PatternError::InvalidExecution))
+        );
         traces.2.set(FeedbackFault::MissingRow);
         assert_eq!(replay(&history, &pin), Err(Incomplete));
         traces.2.set(FeedbackFault::None);
         pin.pairs.get_mut(&key).unwrap().swap(0, 1);
-        assert_eq!(replay(&history, &pin), Err(Feedback(PatternError::InvalidExecution)));
+        assert_eq!(
+            replay(&history, &pin),
+            Err(Feedback(PatternError::InvalidExecution))
+        );
         pin.pairs.get_mut(&key).unwrap().swap(0, 1);
-        let unpaired = StrategyHistory { minimum_pairs: 2, ..history };
+        let unpaired = StrategyHistory {
+            minimum_pairs: 2,
+            ..history
+        };
         assert_eq!(replay(&unpaired, &pin), Err(InvalidPin));
         pin.baseline.policy_revision = promotion::id("stale");
         assert_eq!(replay(&history, &pin), Err(InvalidPin));
         pin.baseline.policy_revision = policy.revision.clone();
-        memory.curate(scope, &first, 2, MemoryChange {
-            action: MemoryAction::Forget,
-            reason: promotion::id("withdraw"),
-            at: UnixTimestamp::new(21),
-            replacement: None,
-            successor: None,
-        }).unwrap();
+        memory
+            .curate(
+                scope,
+                &first,
+                2,
+                MemoryChange {
+                    action: MemoryAction::Forget,
+                    reason: promotion::id("withdraw"),
+                    at: UnixTimestamp::new(21),
+                    replacement: None,
+                    successor: None,
+                },
+            )
+            .unwrap();
         let after = StrategyHistory {
-            memory: &memory, source: &traces, situation: template.fingerprint(),
-            runtime: &promotion::id("fixture-runtime-v1"), at: UnixTimestamp::new(21),
+            memory: &memory,
+            source: &traces,
+            situation: template.fingerprint(),
+            runtime: &promotion::id("fixture-runtime-v1"),
+            at: UnixTimestamp::new(21),
             minimum_pairs: 1,
         };
         let reads = traces.1.get();

@@ -150,11 +150,17 @@ impl<S: MemoryStore, P: StrategyTraceSource> StrategyHistory<'_, S, P> {
         let mut digests = BTreeSet::new();
         let mut successes = [0; 2];
         if let Some(check) = &replay {
-            let mut rows: Vec<_> = group.successes.iter().chain(&group.failures)
-                .map(|r| r.basis.memory()).collect();
+            let mut rows: Vec<_> = group
+                .successes
+                .iter()
+                .chain(&group.failures)
+                .map(|r| r.basis.memory())
+                .collect();
             rows.sort_by(|a, b| a.id.cmp(&b.id));
             if report.metrics.eligible_count != rows.len()
-                || !rows.into_iter().eq(check.snapshot.items.iter().map(|item| &item.eligibility))
+                || !rows
+                    .into_iter()
+                    .eq(check.snapshot.items.iter().map(|item| &item.eligibility))
             {
                 return Ok(HistoryComparison::Incomplete);
             }
@@ -180,7 +186,9 @@ impl<S: MemoryStore, P: StrategyTraceSource> StrategyHistory<'_, S, P> {
                     return Err(PatternError::InvalidExecution);
                 }
                 let metrics = self.source.measurements(record, policy)?;
-                check.observations.insert(id.clone(), (record.outcome, metrics));
+                check
+                    .observations
+                    .insert(id.clone(), (record.outcome, metrics));
             }
             let pair = cases.entry(case).or_insert([false; 2]);
             if std::mem::replace(&mut pair[index], true) {
@@ -226,23 +234,39 @@ impl StrategySession {
         {
             return Err(InvalidPin);
         }
-        let baseline = self.plan_adaptive(adapter, evidence, policy).map_err(Planning)?;
+        let baseline = self
+            .plan_adaptive(adapter, evidence, policy)
+            .map_err(Planning)?;
         if baseline != pin.baseline || baseline.primary != StrategyEligibility::Eligible {
             return Err(InvalidPin);
         }
-        let mut check = ReplayCheck { snapshot, pin, observations: BTreeMap::new() };
+        let mut check = ReplayCheck {
+            snapshot,
+            pin,
+            observations: BTreeMap::new(),
+        };
         let mut comparison = Err(Incomplete);
-        let candidate = self.plan_with_preference(adapter, evidence, policy, |alternative| {
-            comparison = revalidate_snapshot(history.memory, snapshot, history.at)
-                .map_err(Snapshot)
-                .and_then(|()| history.compare(policy, &self.contract, alternative, Some(&mut check)).map_err(Feedback));
-            comparison.as_ref().is_ok_and(HistoryComparison::prefers_fallback)
-        }).map_err(Planning)?;
+        let candidate = self
+            .plan_with_preference(adapter, evidence, policy, |alternative| {
+                comparison = revalidate_snapshot(history.memory, snapshot, history.at)
+                    .map_err(Snapshot)
+                    .and_then(|()| {
+                        history
+                            .compare(policy, &self.contract, alternative, Some(&mut check))
+                            .map_err(Feedback)
+                    });
+                comparison
+                    .as_ref()
+                    .is_ok_and(HistoryComparison::prefers_fallback)
+            })
+            .map_err(Planning)?;
         let comparison = comparison?;
         if !matches!(comparison, HistoryComparison::Paired { .. }) {
             return Err(Incomplete);
         }
-        let restored = self.plan_adaptive(adapter, evidence, policy).map_err(Planning)?;
+        let restored = self
+            .plan_adaptive(adapter, evidence, policy)
+            .map_err(Planning)?;
         if restored != baseline {
             return Err(InvalidPin);
         }
