@@ -245,6 +245,48 @@ impl<A: PromotionAuthority, S: PromotionStore> ReflexEngine<A, S> {
     pub fn new(promotion: PromotionApplication<A, S>) -> Self {
         Self { promotion }
     }
+    /// Advisory nomination only. No reservation or permission follows from
+    /// this version. Run always reads fresh inputs and rechecks every step.
+    pub fn preview(
+        &self,
+        cohort: &ReferenceId,
+        budget: ReflexBudget,
+        inputs: &mut impl ReflexInputs,
+    ) -> Result<ProcedureVersion, ReflexFailure> {
+        let started = inputs.now();
+        let situation = inputs.situation()?;
+        let (_, registry) = self
+            .promotion
+            .inspect()
+            .map_err(|_| ReflexFailure::RegistryUnavailable)?;
+        let procedure = match_active(&registry, &situation.fingerprint)?;
+        let now = inputs.now();
+        check_budget(budget, started, started, now, 0, 0)?;
+        if procedure.steps().len() > budget.max_iterations.min(budget.max_resource_units) as usize {
+            return Err(ReflexFailure::BudgetExhausted);
+        }
+        if !situation.blockers.is_empty() {
+            return Err(ReflexFailure::Blocked);
+        }
+        evidence_gate(
+            procedure,
+            &situation.observations,
+            now,
+            budget.max_evidence_age_seconds,
+            false,
+        )?;
+        let version = ProcedureVersion::of(procedure);
+        registry
+            .eligible(
+                &version,
+                procedure.fingerprint().scope(),
+                cohort,
+                ExecutionMode::Active,
+                now,
+            )
+            .map_err(|_| ReflexFailure::Inactive)?;
+        Ok(version)
+    }
     /// No model, planner or raw capability dispatch occurs inside this service.
     /// Runtime adapters must enforce host cancellation/time/resource limits during
     /// a synchronous dispatch; elapsed limits are also checked before/after it.

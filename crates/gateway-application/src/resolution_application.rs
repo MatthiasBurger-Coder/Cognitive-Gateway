@@ -1,4 +1,7 @@
 //! Provider-neutral resolver API and inspection-only CG-09/CG-10 boundaries.
+mod task;
+pub use task::*;
+
 use crate::{
     resolution::{LifecycleReadiness, ResolutionBasis, ResolutionOutcome},
     resolution_artifact::{self, ArtifactError, ArtifactLimits},
@@ -252,6 +255,14 @@ impl DeclarativeResolutionApplication {
         input: ProjectionInputs<'_>,
     ) -> Result<ProjectionCompatibility, ResolutionApplicationError> {
         let inspection = self.inspect_resolution(resolution)?;
+        Self::check_projection(resolution, &inspection, input)
+    }
+
+    fn check_projection(
+        resolution: &ResolvedPlan,
+        inspection: &ResolutionInspection,
+        input: ProjectionInputs<'_>,
+    ) -> Result<ProjectionCompatibility, ResolutionApplicationError> {
         let mut problems = BTreeSet::new();
         let basis = inspection.basis.clone();
         if !inspection.plan.steps().iter().any(|s| s.id() == input.step) {

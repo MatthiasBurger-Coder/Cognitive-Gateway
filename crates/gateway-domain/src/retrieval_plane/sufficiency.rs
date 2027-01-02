@@ -19,6 +19,15 @@ pub enum SufficiencyFinding {
 }
 
 impl SufficiencyFinding {
+    /// Adding more evidence cannot resolve a retained quality violation.
+    #[must_use]
+    pub const fn blocks_coverage(self) -> bool {
+        matches!(
+            self,
+            Self::Contaminated | Self::Conflicting | Self::Stale | Self::Untrusted
+        )
+    }
+
     /// Stable audit code; callers must not include retrieved text in a reason.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -156,14 +165,7 @@ pub fn assess_sufficiency_with_threshold(
         .saturating_sub(validated_evidence.len() as u64);
     let covered =
         missing_evidence_count == 0 && missing_evidence.is_empty() && missing_provenance.is_empty();
-    let blocked = [
-        SufficiencyFinding::Contaminated,
-        SufficiencyFinding::Conflicting,
-        SufficiencyFinding::Stale,
-        SufficiencyFinding::Untrusted,
-    ]
-    .into_iter()
-    .any(|finding| findings.contains(&finding));
+    let blocked = findings.iter().any(|finding| finding.blocks_coverage());
     let coverage = if covered && !blocked {
         SufficiencyFinding::Sufficient
     } else if !validated_evidence.is_empty() {

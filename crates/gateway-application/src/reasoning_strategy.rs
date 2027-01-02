@@ -7,6 +7,11 @@ use gateway_domain::{
 };
 use std::collections::BTreeSet;
 
+mod adaptive;
+pub use adaptive::*;
+mod history;
+pub use history::*;
+
 /// Adapter support is a declared capability matrix, not a permission grant.
 pub trait ReasoningAdapter {
     fn supported_strategies(&self) -> BTreeSet<ReasoningStrategy>;
@@ -90,8 +95,22 @@ pub fn select_strategy(
     contract: &ReasoningStrategyContract,
     evidence: &SufficiencyAssessment,
 ) -> Result<StrategySelection, StrategyDispatchError> {
+    select_supported(
+        contract,
+        evidence,
+        &adapter.supported_strategies(),
+        &adapter.capabilities(),
+    )
+}
+
+fn select_supported(
+    contract: &ReasoningStrategyContract,
+    evidence: &SufficiencyAssessment,
+    supported: &BTreeSet<ReasoningStrategy>,
+    capabilities: &BTreeSet<ReasoningCapability>,
+) -> Result<StrategySelection, StrategyDispatchError> {
     let selection = contract
-        .select(&adapter.supported_strategies(), &adapter.capabilities())
+        .select(supported, capabilities)
         .map_err(StrategyDispatchError::Contract)?;
     if contract.verification() == gateway_domain::VerificationExpectation::EvidenceBacked
         && (!evidence.findings.contains(&SufficiencyFinding::Sufficient)
@@ -145,7 +164,25 @@ impl StrategySession {
         if self.terminal {
             return Err(StrategyDispatchError::Terminal);
         }
-        let result = dispatch_strategy(adapter, step, &self.contract, evidence, &mut self.usage);
+        let selection = select_strategy(adapter, &self.contract, evidence)?;
+        self.dispatch(adapter, step, evidence, selection)
+    }
+
+    fn dispatch(
+        &mut self,
+        adapter: &dyn ReasoningAdapter,
+        step: &BudgetedCompiledStep,
+        evidence: &SufficiencyAssessment,
+        selection: StrategySelection,
+    ) -> Result<StrategyDecision, StrategyDispatchError> {
+        let result = dispatch_strategy(
+            adapter,
+            step,
+            &self.contract,
+            evidence,
+            &mut self.usage,
+            selection,
+        );
         if matches!(
             result,
             Err(StrategyDispatchError::InvalidReport)
@@ -165,8 +202,8 @@ fn dispatch_strategy(
     contract: &ReasoningStrategyContract,
     evidence: &SufficiencyAssessment,
     usage: &mut StrategyUsage,
+    selection: StrategySelection,
 ) -> Result<StrategyDecision, StrategyDispatchError> {
-    let selection = select_strategy(adapter, contract, evidence)?;
     usage
         .validate(contract.budget())
         .map_err(StrategyDispatchError::Contract)?;
