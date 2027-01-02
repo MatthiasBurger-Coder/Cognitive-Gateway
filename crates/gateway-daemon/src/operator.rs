@@ -66,7 +66,12 @@ pub struct HealthPolicy {
 }
 
 impl HealthPolicy {
-    fn check(&self, principal: &ReferenceId, target: &ConnectorTarget, read: Read) -> Result<(), Failure> {
+    fn check(
+        &self,
+        principal: &ReferenceId,
+        target: &ConnectorTarget,
+        read: Read,
+    ) -> Result<(), Failure> {
         let step = &self.step;
         let required = match read {
             Read::Health => HEALTH_READ,
@@ -77,7 +82,9 @@ impl HealthPolicy {
             || step.process != ProcessReadiness::Eligible
             || step.capabilities.len() != 1
             || !step.capabilities.iter().any(|(id, definition)| {
-                id.as_str() == required && definition.id() == id && definition.class() == CapabilityClass::Inspect
+                id.as_str() == required
+                    && definition.id() == id
+                    && definition.class() == CapabilityClass::Inspect
             })
             || PolicyEngine::evaluate(&self.authority, &step.as_input()).decision
                 != PolicyDecision::Allow
@@ -153,7 +160,12 @@ fn target(raw: &str) -> Result<ConnectorTarget, Failure> {
 
 fn snapshot(binding: Binding<'_>, expected: Option<&str>, read: Read) -> Result<Value, Failure> {
     let limits = match read {
-        Read::Limits => Some(binding.host.admitted_limits().map_err(|_| Failure::Denied)?),
+        Read::Limits => Some(
+            binding
+                .host
+                .admitted_limits()
+                .map_err(|_| Failure::Denied)?,
+        ),
         Read::Health => None,
     };
     let revision = binding.revision.to_string();

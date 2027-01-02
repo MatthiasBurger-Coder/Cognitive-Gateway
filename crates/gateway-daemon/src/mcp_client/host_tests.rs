@@ -732,7 +732,10 @@ mod operator_api {
     use serde_json::json;
     use std::cell::Cell;
     use std::collections::BTreeMap;
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     fn policy(capability: &str, class: CapabilityClass) -> HealthPolicy {
         let id = CapabilityId::new(capability).unwrap();
@@ -888,7 +891,8 @@ mod operator_api {
             Arc::new(DiscoveryAdmission(admitted)),
             Box::new(Deny),
             Arc::new(()),
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     #[test]
@@ -908,10 +912,14 @@ mod operator_api {
         };
         let admitted = Arc::new(AtomicBool::new(true));
         deployment.host = limits_host(config, admitted.clone());
-        let denied = handle(9443, &deployment, Request {
-            expected_revision: Some("41"),
-            ..limits()
-        });
+        let denied = handle(
+            9443,
+            &deployment,
+            Request {
+                expected_revision: Some("41"),
+                ..limits()
+            },
+        );
         assert_eq!(denied.status, 403);
         assert_eq!(denied.body, json!({"code":"denied"}));
         assert_eq!(deployment.limits_audit.take(), Some(Err(Failure::Denied)));
@@ -926,30 +934,37 @@ mod operator_api {
         assert_eq!(deployment.authorized.take(), Some(LIMITS_READ));
         assert!(response.headers.contains(&("Cache-Control", "no-store")));
         let observed = response.body["observed_at"].as_u64().unwrap();
-        assert_eq!(response.body, json!({
-            "source": "mcp_host",
-            "revision": "42",
-            "observed_at": observed,
-            "expires_at": observed + 15,
-            "limits": {
-                "inbound_frame_bytes": 2048,
-                "outbound_frame_bytes": 1024,
-                "message_bytes": 2048,
-                "inventory_bytes": 8192,
-                "items": 17,
-                "pages": 3,
-                "events_per_request": 19,
-                "call_timeout_ns": 5_000_123,
-                "shutdown_ns": 456,
-            }
-        }));
+        assert_eq!(
+            response.body,
+            json!({
+                "source": "mcp_host",
+                "revision": "42",
+                "observed_at": observed,
+                "expires_at": observed + 15,
+                "limits": {
+                    "inbound_frame_bytes": 2048,
+                    "outbound_frame_bytes": 1024,
+                    "message_bytes": 2048,
+                    "inventory_bytes": 8192,
+                    "items": 17,
+                    "pages": 3,
+                    "events_per_request": 19,
+                    "call_timeout_ns": 5_000_123,
+                    "shutdown_ns": 456,
+                }
+            })
+        );
         assert_eq!(deployment.limits_audit.take(), Some(Ok(())));
         assert_eq!(deployment.last.take(), None);
         admitted.store(false, Ordering::Release);
-        let revoked = handle(9443, &deployment, Request {
-            expected_revision: Some("41"),
-            ..limits()
-        });
+        let revoked = handle(
+            9443,
+            &deployment,
+            Request {
+                expected_revision: Some("41"),
+                ..limits()
+            },
+        );
         assert_eq!(revoked.status, 403);
         assert_eq!(revoked.body, json!({"code":"denied"}));
         assert_eq!(deployment.limits_audit.take(), Some(Err(Failure::Denied)));
@@ -967,13 +982,62 @@ mod operator_api {
         deployment.host = limits_host(configuration(), Arc::new(AtomicBool::new(true)));
         deployment.policy = policy(LIMITS_READ, CapabilityClass::Inspect);
         for (request, status, failure) in [
-            (Request { session_cookie: None, ..limits() }, 401, Failure::Unauthenticated),
-            (Request { method: "POST", ..limits() }, 400, Failure::Invalid),
-            (Request { origin: Some("https://else"), ..limits() }, 403, Failure::Denied),
-            (Request { raw_target: "/operator/v1/scopes/else/connectors/example.records/limits", ..limits() }, 403, Failure::Denied),
-            (Request { raw_target: "/operator/v1/scopes/scope/connectors/else/limits", ..limits() }, 403, Failure::Denied),
-            (Request { raw_target: "/operator/v1/scopes/../connectors/example.records/limits", ..limits() }, 400, Failure::Invalid),
-            (Request { expected_revision: Some("41"), ..limits() }, 409, Failure::Stale),
+            (
+                Request {
+                    session_cookie: None,
+                    ..limits()
+                },
+                401,
+                Failure::Unauthenticated,
+            ),
+            (
+                Request {
+                    method: "POST",
+                    ..limits()
+                },
+                400,
+                Failure::Invalid,
+            ),
+            (
+                Request {
+                    origin: Some("https://else"),
+                    ..limits()
+                },
+                403,
+                Failure::Denied,
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/else/connectors/example.records/limits",
+                    ..limits()
+                },
+                403,
+                Failure::Denied,
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/scope/connectors/else/limits",
+                    ..limits()
+                },
+                403,
+                Failure::Denied,
+            ),
+            (
+                Request {
+                    raw_target: "/operator/v1/scopes/../connectors/example.records/limits",
+                    ..limits()
+                },
+                400,
+                Failure::Invalid,
+            ),
+            (
+                Request {
+                    expected_revision: Some("41"),
+                    ..limits()
+                },
+                409,
+                Failure::Stale,
+            ),
         ] {
             let response = handle(9443, &deployment, request);
             assert_eq!(response.status, status);
