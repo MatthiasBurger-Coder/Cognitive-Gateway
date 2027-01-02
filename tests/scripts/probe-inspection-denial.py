@@ -20,7 +20,8 @@ Receiver = runpy.run_path(str(ROOT / "tests/scripts/qualify-ordinary-input.py"))
 def configure(work, home, binary, env, port):
     subprocess.run(["git", "init", "-q"], env=env, cwd=work, check=True)
     (work / "scripts").mkdir()
-    for name in ("codex_gateway_hook.py", "codex_hook_supervisor.py", "codex_hook_supervisor.sh"):
+    for name in ("codex_gateway_hook.py", "codex_hook_supervisor.py", "codex_hook_supervisor.sh",
+                 "diagnose_codex_inspections.py", "profile_renewal.py"):
         shutil.copyfile(ROOT / "scripts" / name, work / "scripts" / name)
     config = work / ".codex"
     config.mkdir()
@@ -83,20 +84,35 @@ def probe(binary, work, home, server):
                               cwd=work, env=env, input=prompt, text=True,
                               capture_output=True, timeout=30)
 
-    for count, reason in enumerate(("no active installation", "another revision present"), 1):
+    diagnostics = home / "diagnostics"
+    diagnostics.mkdir(mode=0o700)
+    count = 0
+    for reason in ("no active installation", "another revision present"):
         try:
             hook["inspection_profile"](options, hook["DEFAULT"])
         except hook["Blocked"] as error:
             require(reason in str(error), "unexpected fixture denial")
         else:
             raise AssertionError("fixture cannot authorize inspections")
-        reply = submit("CG: Abhängigkeiten")
-        markers = list((work / "target/codex-gateway").glob("*"))
-        require(len(markers) == count, "missing fresh turn marker")
-        require(not server.requests, "blocked turn reached receiver")
-        print(version, reason, "turn markers", count, "requests", len(server.requests),
-              "exit", reply.returncode)
-        if count == 1:
+        for repeat in range(2):
+            reply = submit("CG: Abhängigkeiten")
+            count += 1
+            markers = list((work / "target/codex-gateway").glob("*"))
+            require(len(markers) == count, "missing fresh turn marker")
+            require(not server.requests, "blocked turn reached receiver")
+            observation = subprocess.run(
+                [sys.executable, "-IB", "scripts/diagnose_codex_inspections.py",
+                 hook["DEFAULT"].capability, "--diagnostics", diagnostics],
+                cwd=work, env=env, capture_output=True, text=True, timeout=10)
+            require(observation.returncode == 2 and not observation.stderr, "operator status")
+            if repeat:
+                require(not observation.stdout, "duplicate warning")
+            else:
+                require(reason in observation.stdout and str(work) not in observation.stdout
+                        and "fixture" not in observation.stdout, "bounded warning")
+            print(version, reason, "turn markers", count, "requests", len(server.requests),
+                  "exit", reply.returncode, "warnings", len(observation.stdout.splitlines()))
+        if count == 2:
             old = hook["profile_root"](options) / ("a" * 32)
             old.mkdir(parents=True)
             (old / (hook["DEFAULT"].capability + ".json")).write_text("{}")
@@ -112,7 +128,7 @@ def probe(binary, work, home, server):
 
 def main():
     require({name for _, name in socket.if_nameindex()} == {"lo"}, "loopback only")
-    with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as server:
+    with tempfile.TemporaryDirectory(dir=Path.home()) as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as server:
         home, work = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir(mode=0o700)
         work.mkdir(mode=0o700)
