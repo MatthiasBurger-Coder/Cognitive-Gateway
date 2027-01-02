@@ -22,7 +22,7 @@ fn failure() -> Value {
 fn revocation_during_read_prevents_checkpoint_and_subsequent_reads() {
     let w = watch();
     let root = std::env::temp_dir().join(format!("cg659-watch-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
+    trusted_file::create_directory(&root).unwrap();
     let profile = root.join("profile");
     let path = root.join("watch");
     let private = |p: &Path, value: Value| {
@@ -87,7 +87,9 @@ fn scoped_attempt_requires_profile_origin_and_current_source() {
 fn terminal_receipt_survives_reopen_conflicts_and_regression() {
     let w = watch();
     let now = w.cutoff + 1;
-    let path = std::env::temp_dir().join(format!("cg659-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("cg659-{}", std::process::id()));
+    trusted_file::create_directory(&root).unwrap();
+    let path = root.join("receipt");
     let mut pending = failure();
     pending["status"] = json!("in_progress");
     pending["conclusion"] = Value::Null;
@@ -108,6 +110,7 @@ fn terminal_receipt_survives_reopen_conflicts_and_regression() {
     assert!(assess(&w, &changed, now, &path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
 
 #[test]
@@ -116,7 +119,9 @@ fn bounded_freshness_and_deterministic_relevance() {
     assert!(timestamp("2100-02-29T00:00:00Z").is_none());
     let mut w = watch();
     let now = w.cutoff;
-    let path = std::env::temp_dir().join(format!("cg659-goal-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("cg659-goal-{}", std::process::id()));
+    trusted_file::create_directory(&root).unwrap();
+    let path = root.join("receipt");
     for date in ["2023-12-31T23:59:59Z", "2024-01-01T00:00:01Z", "unknown"] {
         let mut run = failure();
         run["updated_at"] = json!(date);
@@ -133,4 +138,5 @@ fn bounded_freshness_and_deterministic_relevance() {
         assert_eq!(assess(&w, &run, now, &path).unwrap()["reason"], reason);
         std::fs::remove_file(&path).unwrap();
     }
+    std::fs::remove_dir(root).unwrap();
 }
