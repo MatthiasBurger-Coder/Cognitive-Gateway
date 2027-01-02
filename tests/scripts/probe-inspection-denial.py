@@ -96,6 +96,9 @@ def probe(binary, work, home, server):
             raise AssertionError("fixture cannot authorize inspections")
         for repeat in range(2):
             reply = submit("CG: Abhängigkeiten")
+            require(reply.returncode == 0, "unexpected denied-turn client exit")
+            require(any("UserPromptSubmit" in line and "blocked" in line.casefold().split()
+                        for line in reply.stderr.splitlines()), "missing client denial signal")
             count += 1
             markers = list((work / "target/codex-gateway").glob("*"))
             require(len(markers) == count, "missing fresh turn marker")
