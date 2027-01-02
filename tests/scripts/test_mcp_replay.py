@@ -32,3 +32,24 @@ class ReplayControls(unittest.TestCase):
                        dict(incomplete=True), dict(conflict=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_spans(self.request | change, "delivery", "denied")
+
+    def test_handle_cannot_start_as_a_second_root_after_delivery(self):
+        events = self.request["events"]
+        second = [dict(row, operation="handle", span=3, sequence=row["sequence"] + 2)
+                  for row in events]
+        with self.assertRaises(ValueError):
+            check_spans(self.request | dict(events=events + second), "delivery handle", "denied")
+
+    def test_correct_order_cannot_hide_a_handle_bypassing_its_worker(self):
+        start, end = self.request["events"]
+        events = [
+            start,
+            dict(start, operation="worker", span=2, sequence=2, parent=1),
+            dict(end, operation="worker", span=2, sequence=3, parent=1),
+            dict(start, operation="handle", span=4, sequence=4, parent=1),
+            dict(end, operation="handle", span=4, sequence=5, parent=1),
+            dict(end, sequence=6),
+        ]
+        with self.assertRaises(ValueError):
+            check_spans(self.request | dict(events=events, first_failure=3),
+                        "delivery worker handle", "denied")

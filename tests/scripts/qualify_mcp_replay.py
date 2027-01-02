@@ -109,15 +109,25 @@ def exchange(args, frames):
 def check_spans(request, names, outcome):
     require(not any(request[k] for k in ("incomplete", "duplicate", "conflict")))
     events = request["events"]
-    require(len(events) == 2 * len(names.split()))
+    operations = names.split()
+    require(operations.count("delivery") == 1 and len(events) == 2 * len(operations))
+    parents = {
+        "delivery": None,
+        "worker": "delivery",
+        "handle": "worker" if "worker" in operations else "delivery",
+        "dispatch": "handle",
+        "tool": "handle",
+        "facade": "tool",
+        "output_check": "tool",
+    }
     stack, opened = [], []
     for sequence, row in enumerate(events, 1):
         require(row["context"] == request["context"] and row["sequence"] == sequence)
         if row["outcome"] is None:
             require(row["elapsed_us"] is None and row["span"] == sequence)
             require(row["parent"] == (stack[-1]["span"] if stack else None))
-            if row["operation"] in ("facade", "output_check"):
-                require(stack and stack[-1]["operation"] == "tool")
+            require(row["operation"] in parents)
+            require(parents[row["operation"]] == (stack[-1]["operation"] if stack else None))
             opened.append(row["operation"])
             stack.append(row)
         else:
@@ -127,7 +137,7 @@ def check_spans(request, names, outcome):
             require(type(row["elapsed_us"]) is int and row["elapsed_us"] >= 0)
             expected = "returned" if row["operation"] == "output_check" else outcome
             require(row["outcome"] == expected)
-    require(not stack and opened == names.split())
+    require(not stack and opened == operations)
     first = next((e["sequence"] for e in events if e["outcome"] not in (None, "returned")), None)
     require(request["first_failure"] == first)
 
