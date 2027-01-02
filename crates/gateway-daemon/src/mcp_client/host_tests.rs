@@ -723,13 +723,53 @@ mod operator_api {
     use gateway_application::connectors::{
         ConnectorApplicationPort, ConnectorLifecycleCommand, ConnectorTarget,
     };
-    use gateway_domain::ReferenceId;
+    use gateway_application::policy_application::ResolvedStepPolicyInput;
+    use gateway_domain::{
+        CapabilityClass, CapabilityDefinition, CapabilityId, ExecutionProfile, OperatingMode,
+        PlanStepId, PolicyDefinition, PolicyId, ReferenceId,
+    };
+    use gateway_policy::{Approval, PolicyAuthority, ProcessReadiness, StepFacts};
     use serde_json::json;
     use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    fn policy(capability: &str, class: CapabilityClass) -> HealthPolicy {
+        let id = CapabilityId::new(capability).unwrap();
+        let authority = PolicyAuthority {
+            capabilities: BTreeMap::from([(id.clone(), CapabilityDefinition::new(id.clone(), class))]),
+            policies: vec![
+                PolicyDefinition::new(PolicyId::new("fixture").unwrap(), "Fixture", [id.clone()])
+                    .unwrap(),
+            ],
+            ..Default::default()
+        };
+        let step = ResolvedStepPolicyInput {
+            step: PlanStepId::new("inspect").unwrap(),
+            capabilities: authority.capabilities.clone(),
+            operating_mode: OperatingMode::Development,
+            execution_profile: ExecutionProfile::FullPath,
+            process: ProcessReadiness::Eligible,
+            resolved: true,
+            has_prerequisites: false,
+            constraints: Default::default(),
+            preconditions: Default::default(),
+            facts: StepFacts {
+                authorizations: BTreeMap::from([(id.clone(), Approval::Granted)]),
+                consents: BTreeMap::from([(id, Approval::Granted)]),
+                ..Default::default()
+            },
+        };
+        HealthPolicy {
+            principal: ReferenceId::new("private-principal").unwrap(),
+            target: configuration().target,
+            authority,
+            step,
+        }
+    }
 
     struct Deployment {
         host: McpConnectorHost,
-        revoked: Cell<bool>,
+        policy: HealthPolicy,
         audit_down: Cell<bool>,
         last: Cell<Option<Result<(), Failure>>>,
     }
@@ -749,12 +789,15 @@ mod operator_api {
             _: &ConnectorTarget,
         ) -> Result<Binding<'_>, Failure> {
             assert_eq!(principal.as_str(), "private-principal");
-            if self.revoked.get() {
-                return Err(Failure::Denied);
-            }
             // Deliberately return the same host even for a different scope.
             Ok(Binding {
                 host: &self.host,
+                policy: HealthPolicy {
+                    principal: self.policy.principal.clone(),
+                    target: self.policy.target.clone(),
+                    authority: self.policy.authority.clone(),
+                    step: self.policy.step.clone(),
+                },
                 revision: 42,
             })
         }
@@ -776,7 +819,7 @@ mod operator_api {
     fn deployment() -> Deployment {
         Deployment {
             host: build(configuration()).unwrap(),
-            revoked: Cell::new(false),
+            policy: policy(HEALTH_READ, CapabilityClass::Inspect),
             audit_down: Cell::new(false),
             last: Cell::new(None),
         }
@@ -796,7 +839,7 @@ mod operator_api {
 
     #[test]
     fn local_snapshot_requires_live_authority_and_audit_each_time() {
-        let deployment = deployment();
+        let mut deployment = deployment();
         let response = handle(9443, &deployment, read());
         assert_eq!(response.status, 200);
         let observed = response.body["observed_at"].as_u64().unwrap();
@@ -820,15 +863,46 @@ mod operator_api {
             handle(9443, &deployment, read()).body["state"],
             "unavailable"
         );
-        deployment.revoked.set(true);
+        deployment.policy.step.facts.authorizations.clear();
         assert_eq!(handle(9443, &deployment, read()).status, 403);
         assert_eq!(deployment.last.get(), Some(Err(Failure::Denied)));
-        deployment.revoked.set(false);
+        deployment.policy = policy(HEALTH_READ, CapabilityClass::Inspect);
         deployment.audit_down.set(true);
         let response = handle(9443, &deployment, read());
         assert_eq!(response.status, 503);
         assert_eq!(response.body, json!({"code": "unavailable"}));
         assert_eq!(deployment.host.health_snapshot().attempts, 0);
+    }
+
+    #[test]
+    fn cg09_requires_the_exact_current_inspection_before_revision_disclosure() {
+        let mut deployment = deployment();
+        let denied = |deployment: &Deployment| {
+            let request = Request { expected_revision: Some("41"), ..read() };
+            let response = handle(9443, deployment, request);
+            assert_eq!(response.status, 403);
+            assert_eq!(response.body, json!({"code": "denied"}));
+            assert_eq!(deployment.last.take(), Some(Err(Failure::Denied)));
+        };
+        deployment.policy = policy("repository.read", CapabilityClass::Inspect);
+        denied(&deployment);
+        deployment.policy = policy(HEALTH_READ, CapabilityClass::Mutate);
+        denied(&deployment);
+        let changes: [fn(&mut HealthPolicy); 8] = [
+            |p| p.principal = ReferenceId::new("other").unwrap(),
+            |p| p.target.scope = gateway_domain::ContextScopeId::new("other").unwrap(),
+            |p| p.authority.policies.clear(),
+            |p| p.step.capabilities.clear(),
+            |p| p.step.process = ProcessReadiness::Blocked,
+            |p| p.step.process = ProcessReadiness::NotApplicable,
+            |p| p.step.resolved = false,
+            |p| p.step.preconditions = ["missing".to_owned()].into(),
+        ];
+        for change in changes {
+            deployment.policy = policy(HEALTH_READ, CapabilityClass::Inspect);
+            change(&mut deployment.policy);
+            denied(&deployment);
+        }
     }
 
     #[test]

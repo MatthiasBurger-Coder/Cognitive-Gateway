@@ -1,8 +1,10 @@
-//! Read-only operator API. The deployment owns TLS, session storage and CG-09.
+//! Read-only operator API. The deployment owns TLS, sessions and policy facts.
 //! This adapter starts no listener and supplies no default authority.
 use crate::mcp_client::McpConnectorHost;
 use gateway_application::{connector_resilience::ConnectorHealth, connectors::ConnectorTarget};
-use gateway_domain::{ContextScopeId, NonEmptyText, ReferenceId};
+use gateway_application::policy_application::ResolvedStepPolicyInput;
+use gateway_domain::{CapabilityClass, ContextScopeId, NonEmptyText, ReferenceId};
+use gateway_policy::{PolicyAuthority, PolicyDecision, PolicyEngine, ProcessReadiness};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,8 +47,39 @@ impl Failure {
     }
 }
 
+/// Required capability identifier. This contract registers no catalog entry.
+pub const HEALTH_READ: &str = "operator.connector.health.read";
+
+/// Fresh server-side inputs for the exact object. Never accept these from HTTP.
+pub struct HealthPolicy {
+    pub principal: ReferenceId,
+    pub target: ConnectorTarget,
+    pub authority: PolicyAuthority,
+    pub step: ResolvedStepPolicyInput,
+}
+
+impl HealthPolicy {
+    fn check(&self, principal: &ReferenceId, target: &ConnectorTarget) -> Result<(), Failure> {
+        let step = &self.step;
+        if self.principal != *principal
+            || self.target != *target
+            || step.process != ProcessReadiness::Eligible
+            || step.capabilities.len() != 1
+            || !step.capabilities.iter().any(|(id, definition)| {
+                id.as_str() == HEALTH_READ && definition.class() == CapabilityClass::Inspect
+            })
+            || PolicyEngine::evaluate(&self.authority, &step.as_input()).decision
+                != PolicyDecision::Allow
+        {
+            return Err(Failure::Denied);
+        }
+        Ok(())
+    }
+}
+
 pub struct Binding<'a> {
     pub host: &'a McpConnectorHost,
+    pub policy: HealthPolicy,
     /// Current public deployment revision of this binding.
     pub revision: u64,
 }
@@ -150,6 +183,7 @@ pub fn handle(port: u16, authority: &impl Authority, request: Request<'_>) -> Re
         if binding.host.configured_target() != object {
             return Err(Failure::Denied);
         }
+        binding.policy.check(identity, object)?;
         snapshot(binding, request.expected_revision)
     })();
     let audited = authority.audit_health_read(
