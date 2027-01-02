@@ -13,7 +13,9 @@ fn main() {
     }));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
-        eprintln!("Optional --method-sample-every N (1..65535) with --method-log stderr only, without assignment.");
+        eprintln!(
+            "Optional --method-sample-every N (1..65535) with --method-log stderr only, without assignment."
+        );
         eprintln!(
             "Optional --diagnostic-format json-v1 or --diagnostic-format console-v1 for stderr."
         );
@@ -93,13 +95,19 @@ fn main() {
             }
             path
         });
-    let sample = args.as_chunks::<2>().0.iter()
+    let sample = args
+        .as_chunks::<2>()
+        .0
+        .iter()
         .position(|pair| pair[0] == "--method-sample-every")
         .map(|pair| {
             if method_log.as_deref() != Some("stderr") || assignment.is_some() {
                 fail();
             }
-            let every = args.remove(pair * 2 + 1).parse::<std::num::NonZeroU16>().unwrap_or_else(|_| fail());
+            let every = args
+                .remove(pair * 2 + 1)
+                .parse::<std::num::NonZeroU16>()
+                .unwrap_or_else(|_| fail());
             args.remove(pair * 2);
             every
         });

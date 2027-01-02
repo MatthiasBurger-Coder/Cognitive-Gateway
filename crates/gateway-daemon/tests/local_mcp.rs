@@ -200,15 +200,34 @@ fn method_sampling_requires_explicit_unassigned_stderr() {
         vec!["--method-sample-every", "2"],
         vec!["--method-log", "stderr", "--method-sample-every", "0"],
         vec!["--method-log", "stderr", "--method-sample-every", "65536"],
-        vec!["--method-log", "/private/mirror", "--method-sample-every", "2"],
-        vec!["--method-log", "stderr", "--method-assignment", "/assignment", "--method-sample-every", "2"],
+        vec![
+            "--method-log",
+            "/private/mirror",
+            "--method-sample-every",
+            "2",
+        ],
+        vec![
+            "--method-log",
+            "stderr",
+            "--method-assignment",
+            "/assignment",
+            "--method-sample-every",
+            "2",
+        ],
     ] {
         let output = run(&[&BINDING[..], &options].concat(), b"");
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
     }
-    let args = [&BINDING[..], &["--method-log", "stderr", "--method-sample-every", "2"]].concat();
-    let output = interactive_with_args(&args, include_str!("../../../tests/fixtures/local-mcp/lifecycle.jsonl"));
+    let args = [
+        &BINDING[..],
+        &["--method-log", "stderr", "--method-sample-every", "2"],
+    ]
+    .concat();
+    let output = interactive_with_args(
+        &args,
+        include_str!("../../../tests/fixtures/local-mcp/lifecycle.jsonl"),
+    );
     assert!(output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 6);
 }

@@ -107,7 +107,10 @@ impl MethodLog {
         self.dropped.load(Relaxed)
     }
     pub(super) fn request(&self, request: u64) -> Span {
-        if self.sample_every.is_some_and(|n| !request.is_multiple_of(u64::from(n.get()))) {
+        if self
+            .sample_every
+            .is_some_and(|n| !request.is_multiple_of(u64::from(n.get())))
+        {
             return Trace::default().enter(Operation::Delivery);
         }
         let trace = self
@@ -236,10 +239,13 @@ mod tests {
             assert_eq!(span.enabled(), request % 3 == 0);
             span.finish(Outcome::Returned);
         }
-        let ids = rx.try_iter().map(|record| match record {
-            Record::Method(event) => event.context.request,
-            _ => panic!("unexpected diagnostic"),
-        }).collect::<Vec<_>>();
+        let ids = rx
+            .try_iter()
+            .map(|record| match record {
+                Record::Method(event) => event.context.request,
+                _ => panic!("unexpected diagnostic"),
+            })
+            .collect::<Vec<_>>();
         assert_eq!(ids, [3, 3, 6, 6]);
         assert_eq!(log.dropped(), 0);
     }
